@@ -76,23 +76,18 @@ compilation; host tests do not compile the ESP/NimBLE/NVS/FreeRTOS shells.
 
 Use the narrowest relevant checks, then the full contract before handoff:
 
-`scripts/check-local.sh --firmware` orchestrates the full local handoff below, protocol harness and
-Linux sanitizers (pinned Docker on macOS). Omit `--firmware` only when firmware build evidence is
-not applicable. Standalone entries remain available for diagnosis and focused iteration.
-
-```bash
-scripts/run-mock-tests.sh
-scripts/run-mock-tests.sh --require-all
-scripts/repo-lint.sh
-scripts/run-sanitizer-tests.sh
-scripts/test-build-contracts.sh
-scripts/test-pr-gates.sh
-tools/agent-config/selftest.sh
-scripts/idf-docker.sh ./scripts/ci-build-verify.sh "$(cat version.txt)" "$(git rev-parse HEAD)"
-```
-
-Run edited-format syntax, relative Markdown links and `git diff --check`. Use only a generated
-throwaway RSA key for signer tests. [Development](docs/DEVELOPMENT.md) explains build contracts.
+`scripts/check-local.sh --candidate --firmware` orchestrates the full committed-candidate handoff
+(host checks, protocol harness, Linux sanitizers via pinned Docker on macOS, and four-target
+verification) and writes the pre-push receipt. Omit `--firmware` only when firmware build
+evidence is not applicable; omit `--candidate` only for uncommitted local runs. Use only a
+generated throwaway RSA key for signer tests, and check syntax, relative Markdown links and
+`git diff --check`. [Host tests](test/README.md#run-it) owns standalone host/lint/gate checks
+(`run-mock-tests.sh` including `--require-all`, `repo-lint.sh`, `run-sanitizer-tests.sh`,
+`test-build-contracts.sh`, `test-pr-gates.sh`, `tools/agent-config/selftest.sh`); four-target
+build verification runs
+`scripts/idf-docker.sh ./scripts/ci-build-verify.sh "$(cat version.txt)" "$(git rev-parse HEAD)"`
+(`<display-version> <source-sha>`). [Development](docs/DEVELOPMENT.md) owns build and verification
+contracts.
 Report host, four-target build, disposable signing, remote CI, USB/hardware, OTA, live vehicle/API
 and browser/visual evidence separately. Mark unexercised boundaries **not run**; compilation never
 proves signed delivery, hardware, pairing, key reuse, sleep/wake or release acceptance.

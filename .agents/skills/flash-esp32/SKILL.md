@@ -8,20 +8,15 @@ additional authorization. Canonical skills live under `.agents/skills/`; hooks e
 
 # flash-esp32 — build & USB-flash the firmware
 
-Builds the ESP-IDF project (in Docker) and, only from an explicitly verified **signed** app and
-after the user explicitly approves this physical-board mutation, flashes a connected ESP32 board (esp32 / esp32s3 / esp32c3 / esp32c6 — set `TARGET`;
-the compile block defaults to esp32s3, the operator-run local signing block needs the same TARGET set
-in its own shell, the signed-preview block requires it explicitly, and every flash path refuses a port
-whose detected chip differs) over USB from the host. NVS is left untouched, so the stored pairing, private key, VIN
-and WiFi survive the flash (no re-pair needed). Use it only when the user asks for a build or
-flash; editing anything under `main/` does not itself authorize hardware access —
-including the embedded web UI (`main/www/` — `index.html` + `style.css` + `app.js`, spliced into
-one page at build time, plus the separate captive-portal `setup.html`), which is compiled into the
-app binary. A successful local compile is not a flashable artifact:
-`CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n` by design.
-
-> This flashes over **USB**. For a remote, no-cable update use OTA (**Check for firmware updates**
-> in the web UI's **Firmware** row). USB flashing requires physical access and the board plugged in.
+Builds the ESP-IDF project in Docker and, only from a verified **signed** app with explicit user
+approval, USB-flashes a connected board (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`) from the host.
+Set `TARGET` (`esp32s3` default for compile; required explicitly in the local signing and
+signed-preview blocks; flash paths refuse mismatched chips). NVS stays untouched, preserving
+pairing, private key, VIN, and WiFi. Editing `main/` — including the compiled-in web UI
+(`main/www/`: `index.html`, `style.css`, `app.js`, and captive-portal `setup.html`) — does not
+authorize hardware access, and local compiles are unsigned
+(`CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES=n`) and unflashable. For cable-free updates, use
+web UI **Firmware → Check for firmware updates** (OTA).
 
 > **Authorization boundary.** A build request authorizes no signing-key use or USB write. A review,
 > merge, release, or prior flash authorizes no new flash. Before `write-flash`/`write_flash` or
@@ -38,15 +33,17 @@ contract; the exact artifact/key/port checks below remain mandatory. Run the mul
 through a scratch script as [Development](../../../docs/DEVELOPMENT.md#running-workflow-shell-blocks)
 describes.
 
-Every app-only path below retains the installed bootloader. Before its write, collect a fresh
-`BOOT_IMAGE` for the explicitly identified board using the
+Every app-only path below retains the installed bootloader. Establish the
+[installed-layout proof](../../../docs/DEVELOPMENT.md#installed-layout-proof) first, then collect a
+fresh local `BOOT_IMAGE` for the approved target/port via the
 [retained-bootloader preflight](../usb-recovery/SKILL.md#retained-bootloader-compatibility).
-The read must be in the approved target/port plan, with the project layout established first;
-keep the collected file local. For a local build set `APP="$SIGNED_APP"` for that preflight;
-leave `BOOTLOADER` unset because these paths do not replace it. Bootloaders whose ESP-IDF version
-esptool does not report need the shared preflight's exact reviewed reference match. Unknown/unreadable metadata,
-a wrong chip or an older-IDF app stops before writing; broader recovery needs separate scope.
-The checks below repeat the shared offline comparison against those collected bytes.
+If you run that external preflight snippet directly, leave `BOOTLOADER` unset and pass
+`APP="$SIGNED_APP"` (local) or `APP`; the flash blocks below invoke
+[`scripts/check-bootloader-compat.py`](../../../scripts/check-bootloader-compat.py) directly with
+`BOOT_IMAGE` and `--app "$SIGNED_APP"` (local) or `--app "$APP"` (PR preview). Bootloaders
+without an esptool-reported ESP-IDF version require an exact reviewed reference match; unknown
+metadata, a wrong chip, or an older-IDF app stops before writing (broader recovery needs
+separate scope).
 
 ## Local tree: compile first; signing is an explicit flash gate
 
@@ -68,16 +65,14 @@ else
 fi
 ```
 
-To flash that local tree, the operator must provide an existing RSA-3072 development key. The
-skill must **not** generate one silently: changing the key changes the board's TOFU OTA trust
-anchor, so public Pages OTA will fail until a real CI-signed image is USB-flashed again. Keep the
-private-key path out of agent scratch scripts. An explicitly authorized agent may use only the
-standalone host-signer exception in [AGENTS.md](../../../AGENTS.md#secrets-and-delivery); the
-multi-line block below is operator-run. Verification uses the approved public digest without
-opening the private PEM again; its minimal environment excludes key and token variables.
-Set `DISPLAY_VERSION` to the compile's actual display version and
-`BENCH_SIGNING_PUBLIC_KEY_DIGEST_FILE` to the selected key's approved public digest file
-([production pin](../../../scripts/ota-signing-public-key.sha256) for that authority).
+To flash a local build, the operator must supply an existing RSA-3072 development key (never
+auto-generate one — changing keys alters the board's TOFU OTA trust anchor until a CI-signed
+image is USB-flashed). Keep the private-key path out of agent scratch scripts; an authorized
+agent may use only the standalone `espsecure.py` exception in
+[AGENTS.md](../../../AGENTS.md#secrets-and-delivery), while the multi-line block below is
+operator-run. Verification checks `DISPLAY_VERSION` against
+`BENCH_SIGNING_PUBLIC_KEY_DIGEST_FILE` ([production pin](../../../scripts/ota-signing-public-key.sha256)
+for that authority) in a minimal env without reopening the PEM.
 
 ```bash
 set -euo pipefail
@@ -138,14 +133,8 @@ if ! esptool --chip "$TARGET" -p "$PORT" --before no-reset --after hard-reset \
 fi
 ```
 
-> On macOS, native S3/C3/C6 USB commonly appears as `/dev/cu.usbmodem*`; classic ESP32
-> boards use a USB-UART bridge, often `/dev/cu.usbserial-*`. Bind `PORT` to the identified
-> physical board before this block; a node name or bridge label does not establish identity.
-
-> **Linux host** (e.g. Raspberry Pi): `ioreg` and `/dev/cu.*` are macOS-only. Ports appear as
-> `/dev/ttyACM*` (native USB / WCH bridge) or `/dev/ttyUSB*` (CP210x/CH340). Inspect them and set
-> exactly one `PORT=/dev/...`; ambiguity is a hard stop. Install esptool via `pipx install
-> esptool` (no brew).
+Bind `PORT` to the identified physical board before flashing; see
+[Picking the right serial port](#picking-the-right-serial-port) for macOS/Linux port names and host `esptool` setup.
 
 **Success looks like:** `Hash of data verified.` for the app write, then
 `Flash memory region erased successfully …` for the otadata erase and
@@ -153,15 +142,12 @@ fi
 the device rejoins WiFi in a few seconds; reload the board's IP address to see UI changes (every
 board requests the same mDNS name, so `tesla-key-esp32.local` can reach another board).
 
-> ⚠️ **A local (unsigned) build crash-loops at boot — flash a _signed_ image.** Since the
-> signed-OTA config landed (`CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT` in
-> `sdkconfig.defaults`), the running app `abort()`s at startup when it carries no signature
-> block. So a plain `idf.py build` image still flashes fine (`Hash of data verified.`) but then
-> **reboot-loops before `app_main`** (`check_signature_on_update_check`, on every target).
-> The opt-in preview producer uploads `firmware-unsigned`, which cannot be flashed. Use either
-> the explicit local signing gate above or the opt-in, Environment-approved `signed-pr-preview`
-> workflow below. A disposable development key becomes that board's OTA trust anchor until a real
-> CI-signed image is USB-flashed again. Full detail: `docs/SECURITY.md`.
+> ⚠️ **Unsigned local builds boot-loop (`abort()` before `app_main`).** With
+> `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT` in `sdkconfig.defaults`, an unsigned image
+> flashes (`Hash of data verified.`) then fails `check_signature_on_update_check` on every
+> target. Never flash `firmware-unsigned`; use the local signing gate above (sets a dev TOFU
+> trust anchor) or `signed-pr-preview` below. See
+> [Security](../../../docs/SECURITY.md#signed-ota-images).
 
 ## Flashing a specific PR / branch onto a real board (use the *signed* CI artifact)
 
@@ -184,14 +170,12 @@ EXPECTED_SHA=$(printf '%s' "$PR_JSON" | jq -r .head.sha)
 [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
   echo "REFUSING: current PR head SHA is unavailable or malformed" >&2; exit 1;
 }
-[ "$(printf '%s' "$PR_JSON" | jq -r .state)" = open ] \
-  && [ "$(printf '%s' "$PR_JSON" | jq -r .head.repo.full_name)" \
-       = "$(printf '%s' "$PR_JSON" | jq -r .base.repo.full_name)" ] \
-  && printf '%s' "$PR_JSON" | jq -e 'any(.labels[]; .name == "signed-preview")' >/dev/null || {
+printf '%s' "$PR_JSON" | jq -e \
+  '.state == "open" and .head.repo.full_name == .base.repo.full_name and any(.labels[]; .name == "signed-preview")' >/dev/null || {
   echo "REFUSING: PR is closed, forked or no longer approved for signed preview" >&2; exit 1;
 }
-[ "$(gh run view "$RUNID" --json workflowName --jq .workflowName)" = signed-pr-preview ] \
-  && [ "$(gh run view "$RUNID" --json conclusion --jq .conclusion)" = success ] || {
+gh run view "$RUNID" --json workflowName,conclusion \
+  | jq -e '.workflowName == "signed-pr-preview" and .conclusion == "success"' >/dev/null || {
   echo "REFUSING: run is not a successful signed-pr-preview" >&2; exit 1;
 }
 
@@ -239,9 +223,9 @@ printf '%s\n' "$APP_INFO" | grep -qx "Detected image type: $FAMILY" \
 # The suffix map is owned by scripts/ci-sign-artifacts.sh and mirrored by build-pages.sh,
 # main/ota_update.cpp and main/logic/target.hpp.
 
-# 2) Flash only the signed app, then erase otadata as the final activation step. This requires an
-#    already-installed project bootloader/partition table; use the Web Serial installer for a
-#    blank board. Bootloader, partition table and nvs@0x9000 remain untouched here.
+# Flash only the signed app, then erase otadata as the final activation step. This requires an
+# already-installed project bootloader/partition table; use the Web Serial installer for a
+# blank board. Bootloader, partition table and nvs@0x9000 remain untouched here.
 : "${PORT:?detect and set the intended serial PORT first}"
 # Detect the chip on the chosen port and refuse a target mismatch before writing.
 esptool chip-id --help >/dev/null 2>&1 && CHIP_CMD=chip-id || CHIP_CMD=chip_id
@@ -254,7 +238,6 @@ case "$CHIP_RAW" in ESP32-S3*) DETECTED=esp32s3 ;; ESP32-C3*) DETECTED=esp32c3 ;
 [ "$DETECTED" = "$TARGET" ] || {
   echo "REFUSING: selected port is $DETECTED, requested target is $TARGET" >&2; exit 1;
 }
-esptool image-info "$APP" || exit 1
 python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "${BOOT_IMAGE:?collect the retained bootloader for this board first}" --app "$APP"
 if ! esptool --chip "$TARGET" -p "$PORT" -b 460800 --before default-reset --after no-reset \
     write-flash 0x20000 "$APP"; then
@@ -271,22 +254,22 @@ fi
   a local build reports only the `version.txt` **floor** (`cat version.txt`).
 - **Never flash `tesla-key-esp32<sfx>-<ver>-merged.bin`** to preserve NVS — the merged image is a
   single full-flash blob spanning `0x0` and **wipes `nvs@0x9000`** (forces a full re-pair).
-- Optional integration verification uses the global `$tesla-key-e2e-evcc` skill only with its
-  separate live-device, cluster and vehicle scope. It is not required for USB bench acceptance.
 
 ## Picking the right serial port
 
 Boards may expose native USB, a UART bridge, or both. Examples are interface descriptions,
 not a board-selection rule:
 
-| `/dev` node (example)        | USB product name              | What it is                     |
-|------------------------------|-------------------------------|--------------------------------|
-| `/dev/cu.usbmodem<SERIAL>`   | USB Single Serial (WCH)       | UART bridge |
-| `/dev/cu.usbmodem<NNNN>`     | USB JTAG/serial debug unit    | S3/C3/C6 native USB |
+| Host / node (example) | USB product / bridge | What it is |
+|---|---|---|
+| macOS `/dev/cu.usbmodem<SERIAL>` | USB Single Serial (WCH) | UART bridge |
+| macOS `/dev/cu.usbmodem<NNNN>` | USB JTAG/serial debug unit | S3/C3/C6 native USB |
+| macOS `/dev/cu.usbserial-*` | Classic ESP32 USB-UART bridge | UART bridge |
+| Linux `/dev/ttyACM*` / `/dev/ttyUSB*` | Native USB or WCH / CP210x / CH340 | `ioreg` & `/dev/cu.*` are macOS-only; install `esptool` via `pipx install esptool` |
 
 The exact node name is device/cable-specific. Collect the passive USB parent/interface mapping
 using [$deploy-bench](../deploy-bench/SKILL.md#2-find-the-physical-bench-without-probing-every-board),
-bind the intended board's physical identity, and set its explicit `PORT` before any serial probe.
+bind the intended board's physical identity, and set one explicit `PORT` before any serial probe.
 
 Either interface can be valid. Stop if the intended board remains ambiguous; never select by
 bridge preference, drop `-p "$PORT"`, or accept esptool's first auto-detected responder.
@@ -304,10 +287,9 @@ bridge preference, drop `-p "$PORT"`, or accept esptool's first auto-detected re
   `pipx install esp-idf-monitor` → `esp-idf-monitor -p <PORT>`.
 - **First build only** is slow (managed_components fetch + full compile). A `build/` dir
   already present means subsequent flashes are incremental and fast.
-- **NVS is preserved** because the signed app write targets only `app@0x20000` and the activation
-  step erases only `otadata@0xf000/0x2000`; neither touches `nvs@0x9000/0x6000`. This project skill
-  never wipes NVS. If the user separately requests an NVS-destructive operation, stop and hand off
-  to the installed global `$nvs-backup`/`$nvs-delete` workflow; do not create a project copy.
+- **NVS is preserved** — writes hit only `app@0x20000` and `otadata@0xf000/0x2000`, never
+  `nvs@0x9000/0x6000`. For an NVS wipe, hand off to the global `$nvs-backup`/`$nvs-delete`
+  workflow (do not create a project copy).
 - **Artifacts are host-owned** thanks to `-u $(id -u):$(id -g)` — no root-owned files in the
   worktree. `build/`, `managed_components/`, `sdkconfig` are all gitignored.
 

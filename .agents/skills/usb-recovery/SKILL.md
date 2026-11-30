@@ -8,64 +8,52 @@ additional authorization. Canonical skills live under `.agents/skills/`; hooks e
 
 # usb-recovery — no-build emergency reflash of a bricked / OTA-refusing board
 
-Last-resort recovery for a board that **won't OTA and won't come back from a normal reflash**.
-It builds **nothing** — it USB-writes an *already-published, signed* CI image to the app slot
-and erases `otadata`, deliberately leaving `nvs@0x9000` untouched so the pairing, private key,
-VIN and WiFi survive (no NFC re-enrol).
+Last-resort recovery for a board that won't OTA or recover via normal reflash. It builds
+**nothing** — it USB-writes an *already-published, signed* CI image to `ota_0@0x20000` and erases
+`otadata@0xf000/0x2000`, leaving `nvs@0x9000` untouched so pairing, private key, VIN, and WiFi
+survive. Typical causes are an unsigned-app boot loop or a verified signing-authority mismatch
+(`download or image validation failed` alone does not prove key mismatch; rule out transport,
+chip/revision, and corruption first).
 
-When `$deploy-bench` delegates steps 1 and 3, its existing authorization, granted directly or
-through `$deploy`, covers the selected board's bounded preflight/read/reset and app/otadata write.
-`$deploy-bench` also names its passive HTTP acceptance scope. Reuse those approvals; the separate
-approval prompts below apply outside that delegated bench scope. All artifact, layout, NVS and
-failure-stop checks remain mandatory.
+When `$deploy-bench` delegates steps 1 and 3 (directly or via `$deploy`), reuse its board-specific
+bounded preflight/read/reset, app/otadata write, and passive HTTP acceptance approvals; all
+artifact, layout, NVS, and failure-stop checks remain mandatory.
 
-> **Destructive recovery boundary.** Diagnosis or a request to review recovery does not authorize a
-> USB write. Before any mutation, identify the exact physical board/port/chip, target, signed image
-> provenance and the minimal write set (`app@0x20000` plus `otadata@0xf000/0x2000` erase), then
-> obtain explicit user approval. Never write, erase, dump, print, archive, or upload
-> `nvs@0x9000/0x6000`. NVS contains WiFi, VIN, MQTT configuration, the vehicle private key, and BLE
-> sessions and is secret material. Bootloader/partition-table recovery is a broader destructive
-> scope requiring a second explicit approval after evidence that those regions are damaged.
+> **Destructive recovery boundary.** Diagnosis or review does not authorize a USB write. Before
+> writing, identify the exact board/port/chip, target, signed image provenance, and minimal write
+> set (`app@0x20000` + `otadata@0xf000/0x2000` erase), then obtain explicit user approval. Never
+> write, erase, dump, print, archive, or upload `nvs@0x9000/0x6000` (secret WiFi, VIN, MQTT,
+> vehicle key, and BLE sessions). Bootloader/partition-table recovery requires a second explicit
+> approval after evidence of damage.
 > The USB-write approval does not authorize live verification.
 > Before any HTTP request, obtain separate explicit user approval for the exact recovered device/IP and the named HTTP methods and endpoints.
 > `POST /ota/check` is state-changing and must be named explicitly in that live approval.
 
-Typical uses are an unsigned-app boot loop or an evidenced signing-authority mismatch.
-`download or image validation failed` alone is not proof of key mismatch; rule out transport,
-chip/revision and corruption.
-The signed app and final otadata erase recover firmware while preserving NVS.
-
 > ### Which path do I need?
-> - **OTA still works** — `/ota/check` → `update_available` and `offer_id`, then
->   `/ota/update?offer=<checked-ID>` installs and reboots
->   onto the new version → **not this skill**; just OTA (or use [`$ship`](../ship/SKILL.md)).
-> - **Board boots but reports the wrong / old version and OTA is refused** ("download or image
->   validation failed", with transport ruled out) → **this skill**.
-> - **Board is dead / bootlooping** (e.g. after an unsigned local flash) → **this skill**.
-> - **You want to wipe pairing too** (start completely clean) → *do not use this skill*. Stop and
->   hand off to the installed global `$nvs-backup`/`$nvs-delete` workflow with separate explicit
->   authorization. Do not create a project copy and do not provide a whole-flash erase shortcut.
+> - **OTA still works** (`/ota/check` → `offer_id` → `/ota/update?offer=...`) → use OTA or
+>   [`$ship`](../ship/SKILL.md), not this skill.
+> - **Boots old version and refuses OTA** (`download or image validation failed`, transport ruled
+>   out) or **dead / boot-looping** → **this skill**.
+> - **Wipe pairing too** → stop and hand off to the global `$nvs-backup`/`$nvs-delete` workflow with
+>   separate explicit authorization (no project copy or whole-flash erase shortcut).
 
-For builds or previews use `$flash-esp32`; for authorized merge/main delivery use `$ship`.
-`$deploy-bench` reuses steps 1 and 3 to put an already-published image on an identified bench.
-This recovery uses existing published bytes only; all selection, retained-bootloader, signature,
-port/target, region and activation checks below remain mandatory. Later blocks read variables set
-by earlier ones; run them through a scratch script as
+For builds/previews use [`$flash-esp32`](../flash-esp32/SKILL.md); for merge/main delivery use
+[`$ship`](../ship/SKILL.md); [`$deploy-bench`](../deploy-bench/SKILL.md) reuses steps 1 and 3.
+Run these stateful blocks through a scratch script as
 [Development](../../../docs/DEVELOPMENT.md#running-workflow-shell-blocks) describes.
 
 ## Host prerequisites
 
-`esptool` runs on the **host** (`brew install esptool`) — Docker on macOS has no USB
-passthrough. There is no `timeout` on macOS. Native-USB targets (s3/c3/c6) enumerate as
-`/dev/cu.usbmodem*`, the classic esp32's UART bridge as `/dev/cu.usbserial-*` — but **don't
-just pick a node and assume the chip**; step 3 below probes for the port and the chip identity
-together, which matters more here than in a normal flash since a wrong guess writes firmware.
+`esptool` runs on the **host** (`brew install esptool`; Docker on macOS has no USB passthrough, and
+macOS lacks `timeout`). Identify the physical port in step 3 via
+[`$deploy-bench`](../deploy-bench/SKILL.md#2-find-the-physical-bench-without-probing-every-board)
+before probing.
 
 ## Partition map (from [`partitions.csv`](../../../partitions.csv)) — what recovery touches
 
 | Region          | Offset                         | Size      | Recovery action                                   |
 |-----------------|--------------------------------|-----------|---------------------------------------------------|
-| bootloader      | `0x1000` esp32 / `0x0` s3·c3·c6 | —         | leave alone (never signature-checked); rewrite only if also damaged; read once in step 3, because its ESP-IDF version bounds the app |
+| bootloader      | `0x1000` esp32 / `0x0` s3·c3·c6 | —         | leave alone (never signature-checked); rewrite only if also damaged; read in step 3 when retained, because its ESP-IDF version bounds the app |
 | partition-table | `0x8000`                       | —         | leave alone; rewrite only if also damaged         |
 | **nvs**         | `0x9000`                       | `0x6000`  | **NEVER touch** — holds pairing / key / VIN / WiFi |
 | **otadata**     | `0xf000`                       | `0x2000`  | **ERASE** — a blank `otadata` cleanly boots `ota_0` |
@@ -74,18 +62,15 @@ together, which matters more here than in a normal flash since a wrong guess wri
 | **ota_0 (app)** | `0x20000`                      | `0x1f0000`| **write the signed app here**                     |
 | ota_1           | `0x210000`                     | `0x1f0000`| leave alone                                       |
 
-The minimal, pairing-preserving recovery is exactly two writes: **signed app → `0x20000`** and
-**erase `otadata`**. Because `nvs@0x9000` is never in the write set, pairing survives.
-
-> ⚠️ **Never flash `tesla-key-esp32<sfx>-<ver>-merged.bin` for a recovery-with-pairing.** The
-> merged image is a single full-flash blob that spans `0x0` and **overwrites `nvs@0x9000`**,
-> forcing a full NFC re-pair. It's for a deliberate clean install only.
+> ⚠️ **Never flash `tesla-key-esp32<sfx>-<ver>-merged.bin` for a recovery-with-pairing** — it
+> spans `0x0`, **overwrites `nvs@0x9000`**, and forces a full NFC re-pair.
 
 ## 1. Get the published, SIGNED image (never a local `build/*.bin`)
 
-Pick the target and its image suffix (`""` / `-s3` / `-c3` / `-c6`, matching
-`image_suffix()` in [`ci-sign-artifacts.sh`](../../../scripts/ci-sign-artifacts.sh) and
-`TESLA_OTA_IMG_SUFFIX` in [`main/ota_update.cpp`](../../../main/ota_update.cpp)):
+Pick the target (`""` / `-s3` / `-c3` / `-c6`, matching
+[`ci-sign-artifacts.sh`](../../../scripts/ci-sign-artifacts.sh) and [`main/ota_update.cpp`](../../../main/ota_update.cpp));
+both options below verify signatures against the production pin via
+[`scripts/check-firmware-artifacts.py`](../../../scripts/check-firmware-artifacts.py):
 
 ```bash
 set -euo pipefail
@@ -176,11 +161,6 @@ else ACTUAL_DIGEST=sha256:$(shasum -a 256 "$APP" | awk '{print $1}'); fi
 # A Release asset can be replaced. Bind these bytes to the unique build run and its metadata by
 # comparing them with the exact signed artifact produced by that run. Expiry is a hard stop; a
 # durable standalone Release path needs a future signed provenance manifest published with it.
-SIGNED_ROWS=$(gh api "repos/:owner/:repo/actions/runs/$RUNID/artifacts" \
-  --jq ".artifacts[] | select(.expired == false and .name == \"$SIGNED_ART\") | .name")
-[ "$(printf '%s\n' "$SIGNED_ROWS" | awk 'NF {n++} END {print n+0}')" -eq 1 ] || {
-  echo "REFUSING: source run lacks exactly one unexpired $SIGNED_ART artifact" >&2; exit 1;
-}
 PROVENANCE_DIR=$(mktemp -d "${TMPDIR:-/tmp}/tesla-release-provenance.XXXXXX")
 gh run download "$RUNID" -n "$SIGNED_ART" -D "$PROVENANCE_DIR"
 PROVENANCE_META="$PROVENANCE_DIR/dist/build-metadata.txt"
@@ -204,17 +184,10 @@ fi
   echo "REFUSING: Release bytes differ from the source-SHA-bound signed artifact" >&2; exit 1;
 }
 python3 scripts/check-firmware-artifacts.py --app-only --target "$TARGET" --version "$VERSION" --app "$APP" --signed-app --expected-public-key-digest scripts/ota-signing-public-key.sha256
-APP_INFO=$(esptool image-info "$APP")
-printf '%s\n' "$APP_INFO"
-printf '%s\n' "$APP_INFO" | grep -qx "Detected image type: $FAMILY" \
-  && printf '%s\n' "$APP_INFO" | grep -qx "App version: $VERSION" || {
-  echo "REFUSING: release app target/version does not match selection" >&2; exit 1;
-}
 ```
 
-**Option B — exact signed artifact from a specific successful main `build` run.** The run also
-contains unsigned and independent-rebuild evidence. Pages is served from branch-backed
-`gh-pages:/`, not a run artifact; selecting the first Actions artifact is forbidden:
+**Option B — exact signed artifact from a specific successful main `build` run** (never `firmware-unsigned`,
+Pages, or an inferred first Actions artifact):
 
 ```bash
 set -euo pipefail
@@ -223,12 +196,13 @@ set -euo pipefail
 [ "${SFX+x}" = x ] || { echo "REFUSING: image suffix is unset" >&2; exit 1; }
 : "${RUNID:?set RUNID to a specific successful main build run}"
 [[ "$RUNID" =~ ^[1-9][0-9]*$ ]] || { echo "REFUSING: RUNID must be numeric" >&2; exit 1; }
-RUN_SHA=$(gh run view "$RUNID" --json headSha --jq .headSha)
+RUN_JSON=$(gh run view "$RUNID" --json headSha,workflowName,headBranch,conclusion,event)
+RUN_SHA=$(printf '%s' "$RUN_JSON" | jq -r .headSha)
 [[ "$RUN_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "REFUSING: malformed run SHA" >&2; exit 1; }
-[ "$(gh run view "$RUNID" --json workflowName --jq .workflowName)" = build ] \
-  && [ "$(gh run view "$RUNID" --json headBranch --jq .headBranch)" = main ] \
-  && [ "$(gh run view "$RUNID" --json conclusion --jq .conclusion)" = success ] \
-  && [[ "$(gh run view "$RUNID" --json event --jq .event)" =~ ^(push|workflow_dispatch)$ ]] || {
+printf '%s' "$RUN_JSON" | jq -e '
+  .workflowName == "build" and .headBranch == "main" and .conclusion == "success" and
+  (.event == "push" or .event == "workflow_dispatch")
+' >/dev/null || {
   echo "REFUSING: selected run is not a successful main build" >&2; exit 1;
 }
 ARTS=$(gh api "repos/:owner/:repo/actions/runs/$RUNID/artifacts" \
@@ -261,11 +235,17 @@ APP="$CI_DIR/tesla-key-esp32$SFX.bin"
   echo "REFUSING: signed target app exceeds the policy limit" >&2; exit 1;
 }
 python3 scripts/check-firmware-artifacts.py --app-only --target "$TARGET" --version "$VERSION" --app "$APP" --signed-app --expected-public-key-digest scripts/ota-signing-public-key.sha256
+```
+
+Confirm the selected app's ESP descriptor matches `$FAMILY` and `$VERSION` (after Option A or B):
+
+```bash
+set -euo pipefail
 APP_INFO=$(esptool image-info "$APP")
 printf '%s\n' "$APP_INFO"
 printf '%s\n' "$APP_INFO" | grep -qx "Detected image type: $FAMILY" \
   && printf '%s\n' "$APP_INFO" | grep -qx "App version: $VERSION" || {
-  echo "REFUSING: signed artifact target/version does not match metadata" >&2; exit 1;
+  echo "REFUSING: signed app target/version does not match metadata" >&2; exit 1;
 }
 ```
 
@@ -332,13 +312,11 @@ step-3 command below — **still never `nvs@0x9000`**.
 
 ## 3. Recovery flash — signed app + erase otadata (NVS preserved)
 
-Identify the intended physical board and set its **exact** port. Never pick the first enumerated
-node: two same-target boards cannot be distinguished by chip family. Unplug all other boards (or
-map the USB serial/product to the intended board), then probe only that explicit character device
-and cross-check the detected chip against `$TARGET`.
-
-Immediately before the commands, reconfirm that the user approved this exact board, port, target,
-signed app, `0x20000` app write and `0xf000/0x2000` otadata erase. Any ambiguity is a hard stop:
+Identify the physical board and set its **exact** `PORT` via
+[`$deploy-bench`](../deploy-bench/SKILL.md#2-find-the-physical-bench-without-probing-every-board)
+(native USB `/dev/cu.usbmodem*` vs classic UART `/dev/cu.usbserial-*`; never guess or pick the
+first node, since two same-target boards share chip family). Reconfirm explicit user approval for
+this board, port, target, signed app, `0x20000` write, and `0xf000/0x2000` erase before running:
 
 ```bash
 # esptool v5 renamed chip_id → chip-id (v5 still accepts the old spelling; v4 only has it).
@@ -374,36 +352,22 @@ if [ "$DETECTED" != "$TARGET" ]; then
 fi
 ```
 
-This explicit-port cross-check is not optional. With two boards on USB, a naive first-responder
-pick can select the wrong device even when both share the same chip family.
-
 ### Retained-bootloader compatibility
 
-First complete the shared [installed-layout proof](../../../docs/DEVELOPMENT.md#installed-layout-proof)
-for this same board and signed image. This prerequisite applies to standalone recovery as well as
-delegated bench delivery: establish table integrity, protected NVS/otadata ranges, app location and
-capacity, and boot selection before any app-only step-3 write. Reuse valid collected evidence or obtain the
-missing bounded table-read scope; never infer compatibility from the chip or app signature. Unknown
-or incompatible layout stops the app-only path for a separately authorized recovery plan.
+Complete the shared [installed-layout proof](../../../docs/DEVELOPMENT.md#installed-layout-proof)
+first (table integrity, protected NVS/otadata ranges, app capacity, boot selection) before any
+app-only write; never infer layout compatibility from chip or signature.
 
-The shared checker accepts stable `vMAJOR.MINOR[.PATCH]` descriptors only. Prerelease, development,
-dirty or unknown suffixes stop instead of being treated as equal to a stable release. This
-metadata comparison does not replace signed-artifact validation or prove runtime compatibility.
-Bootloaders whose ESP-IDF version esptool does not report require an exact match to the
-independently checked [reference catalog](../../../scripts/bootloader-references.json), including its bound toolchain
-and source/run/artifact provenance. Only the exact image or a complete project bootloader region
-with an all-`0xff` suffix is accepted. Partial padding, altered bytes and unknown references stop;
-there is no caller-supplied version override. The [reference contract](../../../docs/DEVELOPMENT.md#retained-bootloader-references)
-owns catalog updates. This adds no physical read or write scope.
-
-**ESP-IDF compatibility with the bootloader that stays.** ESP-IDF's bootloader boots apps built by
-the same or a newer ESP-IDF, never by an older one (ESP-IDF v6.1 `api-guides/bootloader.rst`,
-"Bootloader Compatibility"). The minimal flow keeps the installed bootloader, so a board installed
-from a v6.1-built release (web installer or merged image) must not receive a 5.x-built app, however
-valid its provenance; a board that was only ever OTA-updated keeps its older bootloader. Read the
-bootloader region — read-only, and it ends below the partition table, far from `nvs@0x9000` — and
-compare both ESP-IDF versions through `scripts/check-bootloader-compat.py`; with the step-2 support bootloader in the write set, compare against
-that one instead. A board with no auto-reset needs BOOT held and the input `NO_AUTO_RESET=1`:
+ESP-IDF bootloaders boot apps from the same or newer ESP-IDF only (never older). For both
+bootloader and app, [`scripts/check-bootloader-compat.py`](../../../scripts/check-bootloader-compat.py)
+accepts only stable `vMAJOR.MINOR[.PATCH]` ESP-IDF SDK version descriptors (not firmware
+`-dev.N`/`-PR-N` app versions; metadata checks never replace signature validation). Bootloaders
+without an esptool-reported ESP-IDF version must match an exact entry in
+[`scripts/bootloader-references.json`](../../../scripts/bootloader-references.json) (exact image or
+all-`0xff` suffix; see [reference contract](../../../docs/DEVELOPMENT.md#retained-bootloader-references)).
+When retaining the installed bootloader (`BOOTLOADER` unset), read its pre-table region (far from
+`nvs@0x9000`); when step 2 provides `BOOTLOADER`, check against it instead. No-auto-reset boards
+need BOOT held and `NO_AUTO_RESET=1`:
 
 ```bash
 set -euo pipefail
@@ -431,7 +395,6 @@ else
   }
 fi
 python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "$BOOT_IMAGE" --app "$APP"
-
 ```
 
 **s3 / c3 / c6 / classic esp32** (auto-reset works):
@@ -521,17 +484,14 @@ sleep 2
 curl -fsS "http://$DEVICE_IP/ota/status" | jq .
 ```
 
-- `version` / `platform` must read the flashed `VERSION` and `FAMILY` (not the `version.txt` floor
-  that an unstamped local build reports); the loop above requires both.
-- `paired:true` reports the firmware's VCSEC-session presence result. It does not prove private-key
-  or other configuration preservation, complete NVS integrity, or a successful vehicle handshake.
-  The prescribed app/otadata write ranges do not overlap NVS; assess this status field only as
-  session-presence evidence.
-- Interpret `/ota/status` against the selected recovery version and retained channel. An older
-  valid recovery candidate can legitimately report a newer offer; that alone is not a recovery
-  failure. An up-to-date result does not demonstrate OTA signature verification: a same-version
-  candidate can be rejected before that check. A later successful OTA requires its own separately
-  authorized run and evidence.
+- `version` / `platform` must match the flashed `VERSION` and `FAMILY` (not the `version.txt`
+  floor); the loop above checks both.
+- `paired:true` shows VCSEC-session presence only — it does not prove private-key/config
+  preservation, full NVS integrity, or a live vehicle handshake (the prescribed write ranges do not
+  overlap NVS).
+- Interpret `/ota/status` against the recovered version and channel: a valid older recovery image
+  can legitimately report a newer offer, while an up-to-date result does not verify OTA signatures
+  (a subsequent OTA requires its own separate approval and evidence).
 
 To confirm the live device is otherwise healthy (BLE up, no evcc timeouts), propose
 global `$tesla-key-e2e-evcc` skill and obtain its separate explicit live-test approval.

@@ -8,18 +8,13 @@ additional authorization. Canonical skills live under `.agents/skills/`; hooks e
 
 # pr-hygiene — screen commits, PRs and docs for private data and non-English text
 
-`$skill-audit` and `$project-review` audit whether code, config and docs **agree with each
-other**. Neither looks at whether the PR's own words — its title, body, commit messages, and any
-documentation prose it touches — are safe to publish. This project's own history has produced
-both failure modes: a PR body quoting the tester's real LAN IP, MAC addresses and a real Tesla
-VIN as "example" values, and a run of early PR bodies written entirely in German. `$pr-hygiene`
-is the dedicated gate for exactly those two concerns, checked at PR creation,
-every push, and merge (PRs limited exclusively to `.github/workflows/renovate.yaml` and/or
-`.github/renovate.json`, or solely to a diff-verified digest-only `tools/browser/Dockerfile` bump,
-are exempt at merge/check via `gate_is_renovate_maintenance_pr`) — never assume a clean `$skill-audit` or `$project-review` also covers it;
-their scope is coherence. `$project-review` does check that repository documentation is in
-English, but neither screens the PR title, body or commit messages for language, and neither
-screens any content for private data.
+`$skill-audit` and `$project-review` audit code/config/doc coherence, not whether PR titles, bodies,
+commits, or touched doc prose leak private data or non-English text. `$pr-hygiene` is the
+dedicated gate for both, checked at PR creation, every push, and merge (exempt at merge/check
+only via `gate_is_renovate_maintenance_pr` for `.github/workflows/renovate.yaml`,
+`.github/renovate.json`, or digest-only `tools/browser/Dockerfile` bumps) — never infer
+readiness from `$skill-audit` or `$project-review`. `$project-review` checks repo doc language,
+but neither screens PR titles/bodies/commits for language or screens any content for private data.
 
 ## What counts as a finding
 
@@ -77,42 +72,27 @@ Work in this order — a single read-only pass: enumerate → check → report �
    A language flag needs an actual non-English sentence, not a single loanword or a proper noun.
 4. **Report, do not correct.** Every finding gets its exact location and the minimal fix (a
    generic replacement value, or a translation) — proposed, not applied, during an audit-only run.
-5. **Report gate readiness without editing anything.** If and only if nothing is found, provide
-   the exact record a separately authorized PR-body update would need:
+5. **Report gate readiness and stop.** If and only if nothing is found, provide the exact record
+   for a separately authorized PR-body update, then stop without self-invocation, edits, or
+   re-audits (a later independent run verifies any authorized fix on the new head):
 
    ```
    - [x] `$pr-hygiene` clean — content gate @ <full-40-hex-sha>
    ```
 
-### Termination — one report-only pass
-
-A `$pr-hygiene` invocation reads, checks, reports, and stops. It does not invoke itself, edit a
-finding, or re-audit an edit. A separately authorized implementation may address accepted
-findings (redact the value, translate the prose); an independent later run verifies the result
-against the new head.
-
 ## The PR gate
 
-[`tools/agent-hooks/require-pr-gates.sh`](../../../tools/agent-hooks/require-pr-gates.sh), invoked
-by the project hook configuration, requires a uniquely present `$pr-hygiene` record stamped with
-the exact commit being published at PR creation, push and merge, except for strict Renovate
-maintenance and diff-verified digest-only `tools/browser/Dockerfile` updates at merge/check.
-This exception depends only on the complete changed-file list and unified diff, not the PR author.
-`$skill-audit` gates create/push. Ordinary merges additionally require
-`$local-checks`, `$project-review` and the applicable conditional reviews (`$feature-docs` and
-`$vehicle-command-audit`). The aggregate `--check` used by the `pr-policy` workflow requires every applicable record, `$skill-audit` included. There is no
-file marker; pass state lives only in the PR body and is parsed by the neutral core, using the
-same CommonMark task-list record mechanism as the other gates (see `$skill-audit`'s *The PR gate*
-section for the exact recognized/rejected command shapes — duplicate, dynamic, hidden, fenced,
-quoted-example, HTML, blockquote, stale-head and ambiguous records fail closed there exactly as
-they do here).
+[`tools/agent-hooks/require-pr-gates.sh`](../../../tools/agent-hooks/require-pr-gates.sh) requires
+a unique `$pr-hygiene` record stamped with the exact current head at PR creation, push, and merge
+(exempt at merge/check only via `gate_is_renovate_maintenance_pr`, regardless of author). Ordinary
+merges also require `$local-checks`, `$project-review`, and applicable conditional gates
+(`$feature-docs`, `$vehicle-command-audit`); `pr-policy`'s aggregate `--check` requires every
+applicable record including `$skill-audit`. Records live only in the PR body and follow the same
+recognized/rejected rules as `$skill-audit`'s *The PR gate* (fenced, quoted, HTML, dynamic,
+ambiguous, duplicate, or stale-head forms fail closed).
 
-For a new PR, a separately authorized publisher supplies the record in the one exact body source;
-for an existing PR, a separately authorized PR-body edit precedes push; for a merge, the record
-must still match the exact head being merged. Any new commit stales the record, at every
-checkpoint. `$pr-hygiene` is **not** a subset of `$project-review` or `$skill-audit` and neither of
-those establishes its readiness — confidentiality and language are a separate axis from
-coherence, so a clean full review does not imply a clean `$pr-hygiene` run.
+For a new PR, supply the record in the initial body; for an existing PR, update the body before
+push; any new commit invalidates the stamp at every checkpoint.
 
 ## Report structure
 

@@ -48,19 +48,18 @@ a real Linux browser: on macOS it delegates that gate to Docker, never native Ch
 
 ## Local reuse and focused checks
 
-`scripts/check-local.sh --firmware` runs the complete local handoff: agent/repository checks, full
-host, protocol, Linux sanitizers and the pinned four-target disposable-signing/reproducibility path.
-Omit `--firmware` only when firmware compilation is not applicable.
+`scripts/check-local.sh --candidate --firmware` runs the full candidate handoff: agent/repo checks,
+host/protocol/Linux sanitizer suites, and the pinned four-target disposable-signing/reproducibility
+path (omit `--firmware` when firmware compilation is inapplicable).
 
 Use `scripts/with-host-python.sh python3 scripts/run-local-checks.py --require-all` to share one
-successful full local host run between iteration and the candidate handoff. `--force`
-reruns it. The coordinator binds actual working-tree inputs and runtime and never certifies CI,
-review, signing or hardware.
-See [Development](../../../docs/DEVELOPMENT.md#validate-a-change) for limits and cancellation.
+full local host run between iteration and candidate handoff (`--force` reruns); it binds actual
+tree inputs and never certifies CI, review, signing, or hardware. See
+[Development](../../../docs/DEVELOPMENT.md#validate-a-change) for limits and cancellation.
 
 For focused local iteration, use `run-mock-tests.sh --require-all --profile runtime` or
-`--profile browser`. Use the full local handoff before a deploy push. Protected main, manual
-publication and eligible signed previews run their own complete acceptance checks.
+`--profile browser`. Run the full candidate handoff before pushing; protected main, manual
+publication, and signed previews run their own acceptance checks.
 
 ## Boundaries and Guidelines
 

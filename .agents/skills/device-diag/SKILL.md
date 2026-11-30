@@ -9,14 +9,13 @@ Invoke `$device-diag`. Read [AGENTS.md](../../../AGENTS.md). Prefer existing log
 This skill is read-only and cache-only: diagnose and hand off, without wake, commands, pairing,
 configuration, signing, flash/OTA, explicit NVS operations or crash/log deletion.
 
-An approved `GET /status` can make the firmware persist a missing or invalid `paired_at` date
-when a session exists and the clock is authoritative. This is autonomous metadata stamping, not
-an explicit configuration or identity operation. Prefer collected evidence when even that storage
-side effect must be avoided; do not describe a live status read as guaranteeing unchanged NVS.
+An approved `GET /status` can persist a missing or invalid `paired_at` timestamp when a session
+exists and the clock is authoritative (autonomous metadata stamping, not config/identity mutation);
+prefer collected evidence when even that NVS write must be avoided.
 
-Before live HTTP, require explicit user approval for the identified board/host and read endpoints.
-A generic diagnosis request grants none. Default requests do not change `verbose`/`clear`; those
-parameters, a serial session that can toggle reset, and any recovery need separate scope.
+Before live HTTP, require explicit user approval for the board/host and read endpoints; a generic
+diagnosis request grants none. Changing `verbose`/`clear`, reset-capable serial sessions, and
+recovery need separate scope.
 
 [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) owns pairing lifecycle and invalidation.
 [API](../../../docs/API.md#management) owns status fields/units/presence;
@@ -110,7 +109,7 @@ at 300 s inside it. Missing post-reboot climate is expected until an awake-car r
 boots seed no window. Reported odometer is required and otherwise last-known. An SMP `rc=6` alone
 means disabled NimBLE Security Manager, not heap exhaustion; confirm context before diagnosing OOM.
 
-Heap logs distinguish excused OTA allocation from recovery, the five-restart cap from success,
-postponed OTA/identity restart from write-failed breadcrumb degradation. Re-derive their exact lines
-in `main/logic/heap_watchdog.hpp`/`main/heap_supervisor.cpp`; neither postponement nor later healthy heap proves a
-previously blocked gate passed.
+Heap logs distinguish excused OTA allocations from recovery, the five-restart cap from success,
+and postponed restarts from write-failed breadcrumbs (`main/logic/heap_watchdog.hpp`,
+`main/heap_supervisor.cpp`); neither postponement nor a later healthy sample proves a prior gate
+passed.

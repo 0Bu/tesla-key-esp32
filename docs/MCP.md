@@ -92,14 +92,16 @@ A command uses the same envelope. This request changes charging current.
 | `-32602` | Unknown tool or invalid/missing argument |
 | `-32603` | Pre-effect allocation failure, HTTP `503` |
 
-An invalid or duplicate ID correlates as `id:null`. A separate unique valid ID is retained
-where the parser can correlate it. Pre-effect reply allocation errors use `id:null`.
-The shared admission/exception fallback can return flat `503` JSON or plain text.
+An invalid or duplicate ID correlates as `id:null`; a separate unique valid ID is retained where
+parseable. Pre-effect reply allocation errors use `id:null`. Before MCP dispatch, if the vehicle
+runtime is not Ready, `POST /mcp` returns flat HTTP `503`
+`{"error":"vehicle runtime unavailable","retryable":false}` (not JSON-RPC); the shared
+admission/exception fallback can also return flat `503` JSON or plain text
+([HTTP reply classes](API.md#response-classes)).
 
-A post-command degraded reply uses HTTP `200`, the original ID, one text block,
-`reply_degraded:true` and an `outcome`. Known success has `isError:false`. Uncertain execution or
-incomplete identity recovery has `isError:true`. Partial sends end the reply.
-[HTTP reply classes](API.md#response-classes)
+A post-command degraded reply returns HTTP `200`, the original ID, one text block,
+`reply_degraded:true` and an `outcome` (`isError:false` on known success; `isError:true` on
+uncertain execution or incomplete identity recovery). Partial sends end the reply.
 
 ## Client integration
 

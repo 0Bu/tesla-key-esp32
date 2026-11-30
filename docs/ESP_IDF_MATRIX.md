@@ -139,56 +139,42 @@ Other domains wait for charging or a command. Invalid MQTT domains clear once pe
 
 ### Warm-restart snapshot (N02)
 
-N02 is not implemented. A separately reviewed change could keep the last vehicle telemetry in
-`RTC_NOINIT_ATTR` memory, reusing the [`heap_trend.cpp`](../main/heap_trend.cpp) adoption pattern.
+N02 is unimplemented. A separately reviewed change could retain ~0.5 KB of fixed-size charge,
+climate, drive, tire, and closure fields (no VIN, key, session, Wi-Fi, or MQTT material) in
+`RTC_NOINIT_ATTR` via the [`heap_trend.cpp`](../main/heap_trend.cpp) adoption pattern:
 
-- **Contents:** fixed-size charge, climate, drive, tire and closure fields, about 0.5 KB. No VIN,
-  key, session, Wi-Fi or MQTT material.
-- **Identity binding:** a changed VIN, a pairing reset or a new key adopts nothing.
-- **Age and evcc:** carry the true sample age across the restart, or discard the snapshot.
-  Outside the active window, any valid charge, climate or drive cache is served regardless of its
-  age, including to evcc (`logic/charge_control.hpp`, `logic/vehicle_data.hpp`). A restored domain must therefore stay off
-  `/api/1/vehicles/{VIN}/vehicle_data` until a fresh sample replaces it, or carry an explicit
-  restored marker that evcc-facing reads refuse.
-- **Contract change:** restored values marked by their age would replace the `{}` clearing. That
-  changes the [Architecture](ARCHITECTURE.md) and [API](API.md) contracts.
-- **Cost and proof:** the snapshot reduces the RTC fast-memory heap on esp32c3 and esp32c6.
-  On esp32s3, `RTC_NOINIT_ATTR` uses RTC slow memory by default; it consumes the fast-memory
-  heap only with `CONFIG_ESP32S3_RTCDATA_IN_FAST_MEM=y`
+- **Identity & age:** Reject adoption on a changed VIN, pairing reset, or new key. Carry true sample
+  age or discard; because `logic/charge_control.hpp` and `logic/vehicle_data.hpp` serve valid caches
+  outside the active window regardless of age, restored domains must stay off
+  `/api/1/vehicles/{VIN}/vehicle_data` (or carry a restored marker refused by evcc reads) until
+  refreshed. Replacing `{}` clearing changes [Architecture](ARCHITECTURE.md) and [API](API.md).
+- **Cost & proof:** Shrinks RTC fast-memory heap on `esp32c3` and `esp32c6`. On `esp32s3`,
+  `RTC_NOINIT_ATTR` uses RTC slow memory unless `CONFIG_ESP32S3_RTCDATA_IN_FAST_MEM=y`
   ([placement](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_system/ld/esp32s3/sections.ld.in),
-  [heap reservation](https://github.com/espressif/esp-idf/blob/v6.1/components/heap/port/esp32s3/memory_layout.c)).
-  The default S3 diagnostic ring occupies 7680 B of the 8 KiB slow bank. Check the linked
-  RTC headroom before allocating a snapshot there.
-  Measure the cost for the effective configuration. Proof needs host tests, all four target builds
-  and an on-hardware OTA between two different builds.
+  [heap reservation](https://github.com/espressif/esp-idf/blob/v6.1/components/heap/port/esp32s3/memory_layout.c));
+  the default S3 diagnostic ring uses 7680 B of the 8 KiB slow bank, so check linked RTC headroom.
+  Requires host tests, all four target builds, and on-hardware OTA between two different builds.
 
 ### Retention placement
 
-The v6.1 linker scripts place DRAM `.noinit` directly after `.dram0.data`
+v6.1 linker scripts place DRAM `.noinit` right after `.dram0.data`
 ([`esp32/sections.ld.in`](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_system/ld/esp32/sections.ld.in),
 [`esp32s3/sections.ld.in`](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_system/ld/esp32s3/sections.ld.in),
 [`ld.dram.sections`](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_system/ld/ld.dram.sections)).
 
-- **Why the address can move.** On esp32s3, esp32c3 and esp32c6, IRAM and DRAM share one region,
-  so DRAM also starts after an IRAM-sized offset. The `.noinit` address therefore moves whenever
-  `.dram0.data` changes size, or IRAM does on those three targets. How often an OTA moves it is
-  not measured.
-- **Effect on the heap trend.** Retention requires the actual `s_persist_raw` address and size
-  to remain compatible and its bytes to survive boot loading and startup. Adoption then checks
-  magic, layout fingerprint and CRC; otherwise the ring starts empty. Comparing `_noinit_start`
-  alone is insufficient when other `.noinit` objects can move within the section. Compare the
-  retained object's range in both release ELFs and verify adoption on the device; this has not
-  been measured across different builds. [API](API.md) owns the diagnostic contract.
-- **`.rtc_noinit` address.** It follows only other RTC sections (`.rtc.text`, `.rtc.force_fast`,
-  `.rtc.data` and `.rtc.bss`, as each target places them;
-  [`ld.rtc.sections`](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_system/ld/ld.rtc.sections)).
-  These come mostly from ESP-IDF itself, so the address should be stable for one IDF pin and one
-  sdkconfig. N02 would still need that ELF check.
-- **Enabling a ULP moves RTC sections**, because `CONFIG_ULP_COPROC_RESERVE_MEM` shifts the RTC or
-  LP data origin
+- **Address drift:** On `esp32s3`, `esp32c3`, and `esp32c6`, IRAM and DRAM share one region, so
+  `.noinit` shifts whenever `.dram0.data` or IRAM changes size (OTA stability unmeasured).
+- **Heap trend:** Retention requires `s_persist_raw`'s exact address and size to stay compatible and
+  survive boot loading/startup; adoption checks magic, layout fingerprint, and CRC (otherwise the ring
+  starts empty). Comparing `_noinit_start` alone is insufficient—compare `s_persist_raw`'s range in
+  both release ELFs and verify on hardware ([API](API.md) owns the diagnostic contract).
+- **`.rtc_noinit` & ULP:** `.rtc_noinit` follows IDF RTC sections
+  ([`ld.rtc.sections`](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_system/ld/ld.rtc.sections)),
+  remaining stable per IDF pin and sdkconfig (N02 still needs ELF verification). Enabling a ULP via
+  `CONFIG_ULP_COPROC_RESERVE_MEM` shifts RTC/LP data origins
   ([`esp32c6/memory.ld.in`](https://github.com/espressif/esp-idf/blob/v6.1/components/esp_system/ld/esp32c6/memory.ld.in)).
-- **No fixed-address reserve.** `CONFIG_BOOTLOADER_CUSTOM_RESERVE_RTC` needs a bootloader built with
-  the same option, which means a USB fleet migration, because OTA never replaces the bootloader.
+  `CONFIG_BOOTLOADER_CUSTOM_RESERVE_RTC` requires a matching bootloader (USB fleet migration, since OTA
+  never replaces the bootloader).
 
 ### ULP use cases evaluated for this firmware
 
@@ -202,19 +188,8 @@ The v6.1 linker scripts place DRAM `.noinit` directly after `.dram0.data`
 | Pulse counter or sensors (S0 meter, BME280, DS18B20) | esp32, esp32s3, esp32c6; not esp32c3 | Outside the product scope; HP peripherals suffice while awake |
 | Supply or brownout monitoring | Not on esp32c3, where it was reported | None: the HP ADC works while the device runs |
 
-### Other ESP32 firmware
-
-The pinned [ESP-IDF ULP examples](https://github.com/espressif/esp-idf/tree/v6.1/examples/system/ulp)
-illustrate low-power sensing. This project keeps the main CPUs and radio available as a LAN bridge.
-
-### Evidence status
-
-- **Verified:** firmware sources, and ESP-IDF v6.1 sources including the linker scripts and
-  `soc_caps.h`.
-- **Not run:** builds, ELF section addresses, hardware, OTA, broker LWT timing and live vehicle
-  behavior.
-- **Not reachable:** the rendered docs.espressif.com pages; their facts come from the matching RST
-  sources.
+Pinned [ESP-IDF ULP examples](https://github.com/espressif/esp-idf/tree/v6.1/examples/system/ulp)
+target low-power sensing; this firmware keeps the main CPUs and radio active as a LAN bridge.
 
 ## Header inventory
 

@@ -77,22 +77,12 @@ SOURCE_SHA=$(gh api "repos/:owner/:repo/commits/$RELEASE_TAG" --jq .sha)
 printf 'Release %s -> %s\n' "$RELEASE_TAG" "$SOURCE_SHA"
 ```
 
-`REL` is the version the manifest and every embedded app descriptor must report; `SOURCE_SHA` is
-the only acceptable `manifest.sourceSha`. A merely well-formed but different SHA is stale or
-unreconciled channel state and fails closed. `version.txt` holds only the **floor** —
-do not expect it to equal the live version; CI stamps the real one uncommitted.
-
-`build.yml` keeps this invariant structurally: a firmware-relevant `main` push enters the
-sign/deploy jobs in `dev` mode and publishes only `gh-pages:/dev/`, while the stable Release and
-root Pages are produced only by an explicitly dispatched `workflow_dispatch` run with
-`release: true` on current `main`; the Release tag is targeted explicitly at that run's SHA. A
-`workflow_dispatch` without `release: true` runs in `test` mode, an unprivileged build/test that
-cannot sign or replace Pages. Therefore a different live root `sourceSha` is actual
-stale/unreconciled channel state, not a supported republish mode. The publish jobs refetch and compare `origin/main` immediately before signing, signed-artifact
-upload and Release/Pages mutation, and require the exact source-bound tag to remain newest;
-Pages steps additionally require the matching latest GitHub Release object to report
-`immutable: true` and expose four unique,
-nonempty, SHA-256-digest-bound merged assets. Do not waive a failure before device OTA.
+`REL` and `SOURCE_SHA` are the only valid manifest/app `version` and `sourceSha` (`version.txt`
+is only the floor; CI stamps the live version). Only `workflow_dispatch` with `release: true` on
+`main` publishes root Pages and an `immutable: true` Release (`dev` pushes publish `gh-pages:/dev/`;
+`test` dispatches never publish) — see
+[Security](../../../docs/SECURITY.md#release-pipeline-and-trust-boundaries). Any different root
+`sourceSha` is stale/unreconciled channel state and fails closed before OTA.
 
 ### 2. Download the complete published snapshot and bind all 16 parts to Release assets
 
@@ -255,20 +245,15 @@ rewrites `nvs@0x9000`.
 
 ### 3. Verify every app's embedded version and chip family
 
-The final loop in step 2 performs this check while its private snapshot still exists.
-`esptool image-info` validates the bytes as ESP images; exact line matches prevent a stale
-cross-target or same-filename/old-version app from passing. The fail-closed downloads prove all 16
-exact same-origin URLs return successfully, including the four app URLs firmware uses; the
-Release-byte validator additionally proves every one is the exact slice at its declared offset in
-the corresponding versioned merged asset attached to the bound GitHub Release.
+Step 2's final loop runs `esptool image-info` against all four downloaded apps, proving every
+same-origin URL returns a valid ESP image whose chip family, `App version: $REL`, and byte slice
+match the manifest and immutable GitHub Release merged assets.
 
 ### 4. (Optional — live board) confirm a real device agrees
 
-Only with explicit user approval to contact a device on the trusted LAN (no auth). `IP` = the
-approved board's address. Every board requests the same mDNS name, so `tesla-key-esp32.local` can
-reach another board. `POST /ota/check` starts a channel check and changes the reported OTA-check
-state, so it is outside the default public-channel read and still never authorizes
-`POST /ota/update`.
+Only with explicit user approval for the board `IP` and named endpoints (`POST /ota/check` changes
+cached check state and still never authorizes `POST /ota/update`; mDNS `tesla-key-esp32.local` can
+reach another board):
 
 ```bash
 : "${IP:?set IP to the approved board address}"
@@ -288,7 +273,8 @@ curl -s "http://$IP/ota/status" | jq
 validation and update admission still need to succeed. A non-empty `message` on `state:"error"`
 describes the failure symptom; use the table below to investigate before retrying.
 (Endpoints: [`main/http_ota.cpp`](../../../main/http_ota.cpp),
-[`main/http_api.cpp`](../../../main/http_api.cpp).)
+[`main/http_api.cpp`](../../../main/http_api.cpp),
+[`main/http_status.cpp`](../../../main/http_status.cpp).)
 
 ## Interpreting failures — keyed on the known break modes
 
@@ -308,23 +294,17 @@ An expired archive or invalid Release is a refusal, not permission to rebuild or
 | an app's embedded target/version differs from its manifest family/Release | step 2/3 | stale or cross-target app was published under the expected basename | do not OTA; verify the immutable Release and original CI archive, recover Pages only if both are valid, then verify all four descriptors |
 | `/ota/status` `state:"idle"`, `message:"up to date"`, `update_available:false` | step 4 | the candidate is not eligible on the selected channel/PR | benign if the device already runs the release; otherwise verify candidate identity and the selected channel/PR → check step 2 |
 | `/ota/status` `state:"error"`, `message:"could not reach update server"` or `"invalid update manifest"` | step 4 | the check itself failed, so no offer was evaluated | check the device's network and the step 2 manifest, then retry |
-| `/ota/status` `message:"download or image validation failed"` | `GET /ota/status` after a separately authorized `POST /ota/update`, `state:"error"`; step 4 cannot produce it and its `POST /ota/check` overwrites it, so read the status first | the download or the image validation failed; this message does not separate them, and a TOFU trust-anchor mismatch is one possible cause, not proven by it | rule out transport and the step 2 URL and byte checks, then verify candidate chip/revision, integrity and signature evidence; only after establishing the cause, propose separately authorized [`$usb-recovery`](../usb-recovery/SKILL.md) if appropriate; see [`docs/SECURITY.md`](../../../docs/SECURITY.md) "Trust anchor (trust-on-first-use)" |
+| `/ota/status` `message:"download or image validation failed"` | `GET /ota/status` after a separately authorized `POST /ota/update`, `state:"error"`; step 4 cannot produce it and its `POST /ota/check` overwrites it, so read the status first | the download or the image validation failed; this message does not separate them, and a TOFU trust-anchor mismatch is one possible cause, not proven by it | rule out transport and the step 2 URL and byte checks, then verify candidate chip/revision, integrity and signature evidence; only after establishing the cause, propose separately authorized [`$usb-recovery`](../usb-recovery/SKILL.md) if appropriate; see [Trust anchor](../../../docs/SECURITY.md#trust-anchor-trust-on-first-use) |
 | `/ota/status` `message:"no newer version available"` | `GET /ota/status` after a separately authorized `POST /ota/update`, `state:"error"`; step 4 cannot produce it and its `POST /ota/check` overwrites it, so read the status first | **version eligibility gate** — the candidate fails the selected channel/PR policy (for ordinary stable updates, an equal or older version; intentional return/preview exceptions still apply) | benign if the device already runs the release; otherwise verify candidate identity and the selected channel/PR → check step 2 |
 | manifest `version` ≠ latest Release tag, or repeated "update available" with no version change | step 2 / step 4 `current` vs `available` | verify Release/Pages/candidate identity; floor-vs-stamped drift is one possible cause of a version mismatch. Repeated checks only report an offer and do not prove a stamping defect or perform an update | compare the selected Release, manifest and embedded version; if stamping drift is confirmed, inspect "Stamp firmware version" in [`.github/workflows/build.yml`](../../../.github/workflows/build.yml) and `steps.stamp.outputs.disp` |
 | fewer than 4 builds / wrong chipFamily set / wrong part offset | step 2 | a target failed to stage, or the suffix/offset maps drifted | reconcile `image_suffix()` and `boot_offset()` in `ci-sign-artifacts.sh` and `build-pages.sh`, and `image_suffix()` in `target.hpp`, which `ota_update.cpp` asserts against |
 
 ## See also
 
-- [`$ship`](../ship/SKILL.md) — merge an authorized PR, watch its main build and deliver the signed
-  image. A merge publishes only the Dev channel; this skill verifies the stable Release channel
-  that a separately authorized `release: true` run leaves behind.
-- [`$usb-recovery`](../usb-recovery/SKILL.md) — no-build USB reflash of the published signed image
-  + otadata erase, the recovery for an evidenced signing-authority mismatch.
-- [`docs/SECURITY.md`](../../../docs/SECURITY.md) — signing key lifecycle, TOFU trust anchor, and
-  the USB-reflash recovery for a device off the current key.
+- [`$usb-recovery`](../usb-recovery/SKILL.md) — no-build USB reflash + otadata erase for an evidenced signing-authority mismatch.
+- [`docs/SECURITY.md`](../../../docs/SECURITY.md) — signing-key lifecycle, TOFU trust anchor, and recovery.
 
 The runtime descriptor must equal the manifest and pass channel-aware eligibility in
-`logic/ota_contract.hpp`: stable advances normally; intentional same-core PR/Dev transitions and
-Dev/PR/pre-release return to Release are exceptions, with older stable cores allowed from Dev.
-This is not a universal downgrade barrier. Source floor is not the CI display version. Optional
-live checks use separately authorized POST /ota/check, plus independently approved cache GETs.
+[`main/logic/ota_contract.hpp`](../../../main/logic/ota_contract.hpp): stable advances normally;
+intentional same-core PR/Dev transitions and Dev/PR/pre-release return to Release are exceptions,
+with older stable cores allowed from Dev.
