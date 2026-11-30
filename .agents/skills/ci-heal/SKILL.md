@@ -27,10 +27,7 @@ verifies that the PR reaches a mergeable state with current gate records.
 
 ## What the script guarantees (and what it refuses)
 
-`scripts/ci-heal.sh` is deliberately conservative; its self-test (run by `scripts/test-pr-gates.sh`)
-drives the real flow with stubbed `git`/`gh` and pins every refusal below. The start-up checks (a
-missing or incomplete `pr-gate-lib.sh`, a non-numeric PR number) run before any stub can apply, so
-the self-test exercises them on an isolated copy of the script and through its `main` function.
+`scripts/ci-heal.sh --self-test` in `scripts/test-pr-gates.sh` pins every refusal below.
 
 - **It never commits.** A fix must already be committed by the operator (English message, no
   private identifiers). An uncommitted working tree stops the run. ci-heal only pushes when local
@@ -43,23 +40,18 @@ where the evidence names the local check or independent review completed for the
   exact `--attest` flags that are missing.
 - Use this diagnostic workflow for a failed PR. For an ordinary verified contribution use
   [`$deploy`](../deploy/SKILL.md#record-local-results-and-push).
-- **Readiness is about one commit.** Merge-readiness stamping, `READY FOR MERGE` and `--auto-merge` all require
-  green CI on the PR head, local `HEAD` equal to that head, a clean working tree, the PR reporting
-  `MERGEABLE`, and an unchanged head immediately before the body edit. Green CI means, for the
-  latest required checks at that head, `build` completed successfully or skipped and the records
-  check passed. CodeQL and preview cleanup are reported separately. Ordinary PRs skip the remote
-  build and require the records check.
-  Any mismatch stops the run before any merge-readiness record is stamped. `pr-policy /
-  current-head-records` validates the records this workflow stamps, so a failure of that check
-  alone counts as "records pending", not as red CI. If local `HEAD` then carries a committed review
-  fix that descends from the PR head, ci-heal pushes it through Phase 3 and stops with exit code 3:
-  start a new run against the confirmed remote head using that commit's existing attestations.
-  After stamping, `READY FOR MERGE` and
-  `--auto-merge` also require a new run of that check to pass and the required checks to be green on the
-  unchanged head. A stamp that leaves the body unchanged (the records were already current)
-  starts no new run of that check, so the latest existing run of it must have passed instead.
-  A failed stamp, push or merge stops the run. Phase 3 pre-push records instead
-  attest the independently reviewed local fix commit before it has green remote CI.
+- **Readiness is about one commit.** Merge-readiness stamping, `READY FOR MERGE`, and `--auto-merge`
+  apply to one exact head:
+  - *Exact head*: local `HEAD` equals the PR head, the working tree is clean, the PR reports
+    `MERGEABLE`, and the head stays unchanged right before the body edit. Any mismatch stops
+    before stamping; a failed stamp, push, or merge stops the run.
+  - *Green CI & records pending*: `build` passed or skipped (ordinary PRs skip `build`) and the
+    required checks passed (CodeQL and preview cleanup are reported separately). A lone failing
+    `pr-policy / current-head-records` counts as "records pending", not red CI.
+  - *Post-stamp recheck & review-fix push*: after stamping, a new `current-head-records` run (or
+    latest existing run if the body was already current) must pass on the unchanged head. If local
+    `HEAD` holds a committed fix descending from the PR head, Phase 3 pushes it with attested
+    pre-push records and exits 3; re-run against the confirmed remote head.
 - **Relevance matches the merge hook.** The gates a PR needs come from the same GitHub-side
   changed-file list and the same shared predicates (`gate_feature_docs_relevant`,
   `gate_vehicle_command_relevant`, `gate_is_renovate_maintenance_pr`) as
@@ -77,13 +69,13 @@ records withheld.
 
 ---
 
-## 5-Phase Workflow
+## 6-Phase Workflow
 
 ```mermaid
 flowchart TD
     P1[Phase 1: PR Discovery & CI Monitoring] --> P2{CI Status}
     P2 -->|Failure| P3[Phase 2: Log Triage & Local Repro]
-    P3 --> P4[Phase 3: Operator commits fix, attested pre-push records, push]
+    P3 --> P4[Phase 3: Pre-push records & push for operator-committed fix]
     P4 --> P1
     P2 -->|Checks ready or awaiting records| P5[Phase 4: Confirm local reviews for the exact head]
     P5 --> P6{Findings?}
@@ -91,6 +83,7 @@ flowchart TD
     P6 -->|Minor / Doc / Lint| P4
     P6 -->|Clean / 0 Findings| P7[Phase 5: Attested stamping & merge readiness]
     P7 --> Ready[Output Canonical Merge Command & Await Approval]
+    Ready --> P8[Phase 6: Evaluation, Scorecard & Cache]
 ```
 
 ---
@@ -99,13 +92,13 @@ flowchart TD
 
 1. **Detect PR Context**:
    ```bash
-   gh pr view --json number,headRefName,headRefOid
+   gh pr view --repo github.com/0Bu/tesla-key-esp32 --json number,headRefName,headRefOid
    ```
    The current branch (`git rev-parse --abbrev-ref HEAD`) must be the PR's `headRefName`; the
    script refuses otherwise.
 2. **Watch CI Workflow Status**:
    ```bash
-   gh pr checks <numeric-pr> --required --watch
+   gh pr checks <numeric-pr> --repo github.com/0Bu/tesla-key-esp32 --required --watch
    ```
 
 ---
@@ -163,19 +156,15 @@ treated as fixable; the script stops and points at `gh pr checks`.
 
 ## Phase 4: Independent Reviews for the Exact Head
 
-Complete these reviews before pushing through `$deploy`. For an already-pushed fix,
-`ci-heal` uses their attestations when preparing the records for the current commit:
-
-- `$skill-audit` — `./tools/agent-config/selftest.sh` supports it but does not replace it.
-- `$pr-hygiene` — English content and no private identifiers in commits, PR text and touched docs.
-- `$project-review` — system-wide coherence and contracts.
-- `$feature-docs` — when the feature catalog surface changed (`gate_feature_docs_relevant`).
-- `$vehicle-command-audit` — when vehicle-command/BLE paths changed
-  (`gate_vehicle_command_relevant`; `./scripts/test-tesla-ble-harness.sh` supports it).
-
-The four reviewer roles (`agent_config_reviewer`, `doc_drift_checker`, `heap_safety_reviewer`,
-`multi_target_build_reviewer`) may be consulted. A P1/P2 security, safety, crypto, signing, NVS,
-pairing or partition finding is a stop condition: escalate to the user.
+Complete required reviews before pushing via `$deploy`, or collect their attestations for an
+already-pushed commit:
+`$skill-audit` (`selftest.sh` supports, never replaces), `$pr-hygiene` (English/no PII across
+commits, PR text, touched docs), `$project-review` (coherence/contracts), conditional
+`$feature-docs` (`gate_feature_docs_relevant`), and conditional `$vehicle-command-audit`
+(`gate_vehicle_command_relevant`; `./scripts/test-tesla-ble-harness.sh` supports).
+Consult `agent_config_reviewer`, `doc_drift_checker`, `heap_safety_reviewer`, and
+`multi_target_build_reviewer` as needed. Any P1/P2 security, safety, crypto, signing, NVS, pairing,
+or partition finding stops the run and must be escalated to the user.
 
 ---
 
@@ -208,11 +197,9 @@ pushing or merging and is incompatible with `--auto-merge`.
 Paths that reach `evaluate_and_optimize()` report the following; some early refusals return
 before evaluation:
 
-1. **Report Run Metrics**: iterations vs limit, duration and the failure category (`repo-lint`,
+1. **Report Run Metrics**: iterations vs limit, duration, and failure category (`repo-lint`,
    `agent-config`, `mock-tests`, `pr-gates`, `build-contracts`, `sanitizers`, `compiler`,
-   `general-ci-failure`, or `unidentified` when no failed check could be read).
-   Fix-footprint counters remain unmeasured zero placeholders.
+   `general-ci-failure`, or `unidentified`). Fix-footprint counters are unmeasured placeholders.
 2. **Present Scorecard** summarizing the outcome and root cause.
-3. **Persist Statistics (`.tmp/ci-heal-cache.json`)**: category frequencies and recent runs are
-   stored locally for reporting. They do not select or prioritize checks. The cache is untracked;
-   preflight priority comes from the current failure category.
+3. **Persist Statistics (`.tmp/ci-heal-cache.json`)**: untracked local reporting cache; cache data
+   does not select or prioritize checks (preflight priority comes from the current failure category).

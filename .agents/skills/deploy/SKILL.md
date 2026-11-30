@@ -15,14 +15,13 @@ acceptance on the intended test board. Production delivery belongs to [$ship](..
 
 ## Authorization and baseline
 
-The user's own `$deploy` invocation is explicit user authorization for the current task's local
-checks, commit, push, PR creation/updates and earned gate records, independent reviews, canonical
-squash merge of the verified head, protected Dev signing/publication and the standard
-`$deploy-bench` scope on the intended USB bench. Carry that approval into the delegated USB preflight,
-signed app-only flash, final `otadata` activation and same-board passive acceptance. Honor any
-narrower scope, such as repository-only deployment. Ask only for missing target information or
-additional scope. Stable Releases, production delivery, OTA, NVS/identity changes, cluster and
-vehicle actions require separate user authorization.
+The user's own `$deploy` invocation provides explicit user authorization for the current task's
+local checks, commit, push, PR creation/updates, earned gate records, independent reviews,
+canonical squash merge of the verified head, protected Dev signing/publication, and the
+delegated `$deploy-bench` USB scope (preflight, signed app-only flash, final `otadata` activation,
+and passive acceptance). Honor any narrower scope; ask only for missing target info or extra
+scope. Stable Releases, production delivery, OTA, NVS/identity changes, cluster and vehicle
+actions require separate authorization.
 
 Inspect status, branch, `origin/main`, merge-base and intervening changes. Preserve user changes and
 other tasks' worktrees. Stage only this change; do not reset, stash or rewrite history. If the user
@@ -37,12 +36,10 @@ Finish the scoped implementation and relevant checks. Synchronize
 commit with a concise English message. Ensure the clean committed candidate includes the current
 `main` before verification so the local checks cover the integration result.
 
-Run `scripts/check-local.sh --candidate`. Add `--firmware` for firmware, installer runtime and
-build/signing pipeline changes that need the four-target release contract. This verifies
-compilation, size/stack, reproducibility and
-disposable-key signing on all four targets in the pinned container. An unavailable required check
-stops the push. Record the command, result, candidate SHA, base SHA and applicable target evidence
-alongside the `$local-checks` checkbox.
+Run `scripts/check-local.sh --candidate`, adding `--firmware` for firmware, installer runtime,
+or build/signing changes requiring the four-target container build, size/stack, reproducibility,
+and disposable-signing checks. An unavailable required check stops the push. Record the command,
+result, candidate SHA, base SHA, and target evidence alongside the `$local-checks` checkbox.
 
 Complete independent [$skill-audit](../skill-audit/SKILL.md) and
 [$project-review](../project-review/SKILL.md) reviews and the conditional
@@ -63,9 +60,8 @@ body locally with `tools/agent-hooks/require-pr-gates.sh --check --body-file <pa
 Push the literal intended branch. Open a PR with that title and body if one is needed. Use
 `gh pr create --body-file <path>` or `gh pr edit <numeric-pr> --body-file <path>` for multiline
 bodies. Confirm the remote head and PR text match the locally verified candidate and wording.
-Wait for GitHub's required checks. On ordinary PRs, `current-head-records` validates the recorded
-results and the `build` check is skipped. An explicitly requested signed PR preview runs its
-artifact production and signing checks in GitHub Actions.
+Wait for GitHub's required checks (`current-head-records` validates ordinary PRs while `build` is
+skipped; an explicit `signed-preview` request runs PR artifact production and signing checks).
 
 ## Merge the exact reviewed head
 

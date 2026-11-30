@@ -27,8 +27,8 @@ cluster access, OTA, NVS/identity changes and broader recovery need separate sco
 Run multi-line shell blocks, here and in the delegated skills, through a scratch script as
 [Development](../../../docs/DEVELOPMENT.md#running-workflow-shell-blocks) describes.
 If the host sandbox brokers serial access, group authorized USB steps in a single scoped request
-where practical. Keep each verification and stop condition before the write it guards. The host
-sandbox's permission check is separate from the user's workflow authorization.
+keeping each verification and stop condition before its guarded write; sandbox permission checks
+are separate from user workflow authorization.
 
 ## 1. Bind the implementation and test plan
 
@@ -71,15 +71,12 @@ On Linux correlate `/dev/serial/by-id`, `/dev/serial/by-path` and the correspond
 Group multiple interfaces belonging to one physical board. Native USB and UART bridges can both
 be valid; a preferred bridge name does not identify the intended board.
 
-Match the intended bench against an already established session identity or the operator's private
-hardware inventory: a unique USB serial/parent mapping or a verified physical attachment, with the
-expected hardware MAC when available. Keep real identifiers outside the repository. Port names and
-USB location alone can change or be reused; recheck attachment before mutation.
-
-The running project, hostname, IP, first serial responder, chip family or product label alone must
-not select a board. A Tesla bench can currently run Daikin firmware and vice versa. Do not probe,
-reset or contact other candidates to discover which one responds. If selection is missing or
-ambiguous, obtain the bench's USB identity or a physical unplug/replug identification, then repeat
+Match the bench against an established session identity or private hardware inventory (unique USB
+serial/parent mapping or verified physical attachment, plus expected MAC when available; keep real
+identifiers outside the repo). Because port names, USB locations, and running projects can change
+(a Tesla bench may run Daikin firmware and vice versa), never select by running project, hostname,
+IP, chip family, product label, or first serial responder, and never probe/reset other candidates.
+If selection is missing or ambiguous, obtain USB identity or unplug/replug confirmation and repeat
 the passive inventory. Never choose the first port.
 
 Before any USB operation that can reset the board, establish from existing evidence or the operator's
@@ -139,12 +136,10 @@ key reuse, sleep/wake, charge commands or production behavior; record these as *
 
 ### 5b. Health verification
 
-Under the existing bench authorization for these passive endpoints, set `DEVICE_IP` to the
-address verified for this physical bench and use it for every request. Confirm the version and
-record the boot, reset and heap evidence available in the serial and diagnostic logs. Review
-warnings in context. Report unavailable uptime, crash-state, largest-block or stack measurements
-as unverified. If acceptance requires those measurements, obtain the status snapshot in step 5d
-or separate authorization for the status read when that step does not apply.
+Under the existing bench authorization for these passive endpoints, bind `DEVICE_IP` to this physical
+bench's verified address for all requests. Confirm the version and record serial/diagnostic boot,
+reset, and heap observations in context; report missing uptime, crash-state, largest-block, or
+stack metrics as unverified (obtainable via step 5d or separate status-read authorization).
 
 ```bash
 : "${DEVICE_IP:?set the verified address of the selected physical bench}"
@@ -169,10 +164,9 @@ RUN_COMMANDS=0 ALLOW_CHARGE_TOGGLE=0 RUN_ALL_COMMANDS=0 \
 
 ### 5d. Optional status snapshot on an unconfigured bench
 
-Use this separate block only with evidence that the selected bench lacks both a configured VIN and
-a stored vehicle session. Otherwise use the serial logs, version and diagnostic endpoints in step 5b.
-`GET /status` can persist a missing pairing timestamp for a stored session. A status read with that
-side effect requires separate scope, as described in [$device-diag](../device-diag/SKILL.md).
+Use this block only with evidence that the bench has neither a configured VIN nor a stored session
+(otherwise use step 5b). `GET /status` can persist a missing `paired_at` timestamp for a stored
+session; reading with that side effect needs separate scope per [$device-diag](../device-diag/SKILL.md).
 
 ```bash
 : "${DEVICE_IP:?retain the verified address of the selected physical bench}"

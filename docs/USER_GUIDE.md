@@ -5,11 +5,11 @@
 ## Hardware
 
 - **ESP32, ESP32-S3, ESP32-C3 and ESP32-C6** need at least 4 MB flash for dual OTA. WiFi uses 2.4 GHz.
-- Classic ESP32 requires rev. v3.0 (ECO3) or newer. The installer blocks older detected revisions.
-  If detection fails, the bootloader checks the revision at startup.
-- ESP32-C3 requires rev. v0.3 or newer. Its 10 dBm WiFi limit can reduce range and is intended to
-  mitigate [reported Super Mini startup failures](https://github.com/0Bu/tesla-key-esp32/issues/415).
-  If startup fails, retain the serial log and check USB power and the antenna.
+- Classic ESP32 requires rev. v3.0 (ECO3) or newer; the web installer blocks older detected revisions,
+  and the bootloader rechecks at startup if detection fails.
+- ESP32-C3 requires rev. v0.3 or newer (enforced by ESP-IDF at build/boot, not by the web installer).
+  Its 10 dBm WiFi limit mitigates [reported Super Mini startup failures](https://github.com/0Bu/tesla-key-esp32/issues/415);
+  if startup fails, retain the serial log and check USB power and the antenna.
 
 [C5 target decision](adr/0004-drop-esp32c5-target.md)
 
@@ -46,7 +46,7 @@ python3 provision.py --url 'http://<ESP32-IP>' --mode lan \
   --vin-only --vin '<VIN>' --confirm-vin-change
 ```
 
-- SSID must be 1–32 UTF-8 bytes. Use an 8–63-byte UTF-8 WPA2 passphrase or 64 ASCII hex digits for a raw PSK.
+- SSID must be 1–32 UTF-8 bytes. Use an 8–63-byte UTF-8 WPA2/WPA3 passphrase or 64 ASCII hex digits for a raw PSK.
 - For open WiFi, leave the password blank in the setup portal or LAN API. Use `--open-network` with
   `provision.py`.
 - For low-level recovery, verify a complete NVS backup before writing to `0x9000`.
@@ -105,32 +105,17 @@ that case. Equal or newer preview cores can pass the version gate, subject to th
 
 ### Update memory recovery
 
-An esp32c3 or classic esp32 board that refuses every update check with `not enough memory for
-update` usually runs a build without its target's RAM settings: v1.6.3 (and for the classic esp32
-also v1.6.4) or a Dev build around them. Such a board cannot fetch the settings over the air.
-Reinstall it once with USB **Flash** (see [Updates and recovery](#updates-and-recovery)) from a
-release that includes them — v1.6.4 or newer for esp32c3, a release newer than v1.6.4 for esp32 —
-which keeps WiFi, VIN, pairing and sessions; update checks are then admitted again. The classic
-esp32 keeps little margin, so a live vehicle link or MQTTS can still make a check refuse; retry
-after a reboot. Boards on v1.6.2 or older are not refused, but update them only to such a
-release: a build without the settings cannot confirm itself and rolls back on the next reboot.
+Boards running a build without target RAM settings refuse OTA checks with `not enough memory for update` (or stay pending verification and roll back on reboot for `esp32s3`). Reinstall once via USB **Flash** ([Updates and recovery](#updates-and-recovery)) from a compatible signed release—keeping WiFi, VIN, pairing and sessions—or use the [app-only USB procedure](DEVELOPMENT.md#delivery) for a signed app. Never use an unsigned local build or `v1.6.5` on `esp32s3`.
 
-An esp32s3 board without the S3 RAM settings (v1.6.5 and older, or a Dev build without them) can
-settle below the memory OTA needs; this was observed on a paired board on Ethernet. An image
-installed over the air then stays pending verification, update checks are refused with `not enough
-memory for update`, and the next restart returns the board to its previous firmware. The firmware
-has no restart control, so power-cycle the board once (unplug its PoE or USB power). Do not
-reinstall v1.6.5. Use a newer release that includes the S3 RAM settings; if none is published,
-use a provenance-verified, production-signed Dev build known to include them. If checks are
-still refused, use its compatible signed installer for USB **Flash** once, preserving WiFi, VIN,
-pairing and sessions. Follow [Updates and recovery](#updates-and-recovery) and the signed-image,
-chip/bootloader compatibility and NVS-preservation checks. A signed app alone instead needs the
-[app-only USB procedure](DEVELOPMENT.md#delivery); a locally unsigned build is not a recovery source.
+| Target | Affected builds | Minimum fixed release | Notes |
+|---|---|---|---|
+| `esp32c3` | `v1.6.3` / older Dev builds | `v1.6.4+` | `v1.6.2` and older are not refused upfront but must still update only to a fixed release to avoid rollback. |
+| `esp32` | `v1.6.3`–`v1.6.4` / older Dev builds | `v1.6.5+` | Margin stays tight; if a live vehicle link or MQTTS causes refusal, reboot and retry. |
+| `esp32s3` | `v1.6.5` and older / older Dev builds | `v1.6.7+` | If an unconfirmed OTA stays pending and checks refuse, power-cycle once (unplug PoE or USB) before updating. |
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device stores it as `mqtt_uri`
-and reboots. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device saves it in configuration NVS (mirrored to legacy `mqtt_uri`) and reboots. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
 Use `mqtts://` for credentials and check `mqtt.tls` and `mqtt.error` in `/status`.
@@ -140,7 +125,7 @@ Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key C
 
 | Option | Default | Purpose |
 |--------|---------|---------|
-| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host:port`; empty = disabled). NVS `mqtt_uri` overrides it. |
+| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host:port`; empty = disabled). Overridden by configuration NVS (legacy mirror `mqtt_uri`). |
 | `CONFIG_TESLA_MQTT_USERNAME` / `_PASSWORD` | `""` | Broker auth (optional). |
 | `CONFIG_TESLA_MQTT_DISCOVERY_PREFIX` | `homeassistant` | HA discovery prefix. |
 | `CONFIG_TESLA_MQTT_BASE_TOPIC` | `tesla-key` | State-topic prefix. |
@@ -149,10 +134,10 @@ Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key C
 ## Syslog
 
 The device forwards console logs over UDP (RFC 5424) in **cleartext and unredacted**. Set `host:port`
-in the **Syslog** row, or leave it blank to disable. Port 514 is the default. The device stores
-`syslog_uri`, overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
+in the **Syslog** row (default port 514; blank disables). It saves the value in configuration NVS
+(mirrored to legacy `syslog_uri`), overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
 
-`syslog.reachable` in `/status` is an ARP/ICMP hint. Check the collector for actual delivery.
+`syslog.reachable` in `/status` is an ARP/ICMP hint; verify delivery on the collector.
 [Diagnostic export](SECURITY.md#syslog-and-diagnostic-export)
 
 ## Troubleshooting
@@ -167,7 +152,7 @@ change state; distinguish them from reading an existing log or cached status.
 | Installer has no serial port | Data cable, browser Web Serial support, port already in use | Close other serial programs or tabs; hold BOOT while connecting or use BOOT + RESET. |
 | Installer: version not seen within 20 s | Adapter without reset lines, a native USB port that reconnected late, or an image that does not boot | The firmware is already on flash: press **Reset** or the board's RESET button, or reconnect the cable, and read the log. If it still does not start, reinstall with **Flash** rather than **Clean flash**. |
 | `.local` will not load | DHCP lease in router | Open the current IP. Use that IP or `.local` for browser saves. |
-| No WiFi | SSID/password, open or WPA2 network | Use setup AP or `provision.py`; do not write partial NVS images. Failed LAN credential changes roll back once. With saved credentials the device keeps retrying them and the setup AP closes after 10 minutes without a client (30 minutes at most); power-cycle to reopen it. |
+| No WiFi | SSID/password, open or WPA2/WPA3 network | Use setup AP or `provision.py`; do not write partial NVS images. Failed LAN credential changes roll back once. First-time setup (without usable WiFi or started Ethernet) keeps the setup AP open until saved. With saved credentials (or started Ethernet), background WiFi retries or Ethernet DHCP wait continue and the AP closes once the network comes up, after 10 min without a client, or 30 min max even with a client; power-cycle to reopen it. |
 | No pairing prompt | VIN configured, `key_present`, BLE range, NFC card on reader | Place the keycard on the reader and wait for the automatic same-key retry with backoff, then confirm on the touchscreen. |
 | BLE connection fails | `/status.ble.connect_fail`, `car_connectable`, log cause | Move closer; disconnect another phone/fob if the car advertises non-connectable. |
 | Command times out | BLE availability and vehicle state | Check whether the command took effect before retrying. [Command results](API.md#commands) |
@@ -180,43 +165,36 @@ change state; distinguish them from reading an existing log or cached status.
 
 ### Web status and pairing recovery
 
-The web page labels a failed or timed-out device connection and retains the last received values.
-A successful status refresh clears the notice. Vehicle actions use the named button inside the gauge;
-tapping the surrounding status card does not send a command.
+Failed or timed-out UI polls retain the last values and clear on the next successful refresh. Send
+actions from the button inside the gauge; tapping the surrounding card does nothing. Bottom lines
+show reported charging current/power; the snowflake reflects the last climate, preconditioning,
+overheat-protection or defrost state (possibly cached); the grey ring shows the last charge level
+while parked, asleep or waking.
 
-Charging current and power appear at the bottom of the vehicle card when the car reports them.
-The snowflake summarizes the last reported climate control, preconditioning, cabin overheat
-protection or defrost setting. It can reflect a cached report. The grey ring shows the last known
-charge level while parked, asleep or waking.
-
-If the hero reports **Pairing paused**, a local storage or identity recovery condition blocks
-normal automatic enrolment. The recovery notice describes it; storage checks and saved-key cleanup
-retry automatically. An ambiguous automatic first-key commit can request one guarded restart to
-reload the saved identity. Other mismatches remain paused; inspect diagnostics if the notice remains.
-Do not regenerate the key as a recovery step. Normal pairing has no extra key-send notice or button.
-**Device recovery required** names the first fatal component category and means vehicle services
-stopped for this process. HTTP diagnostics exist only when HTTP startup succeeded; early boot
-failures can require serial diagnostics. Keep the device powered and retain diagnostic evidence
-before following a recovery procedure.
+**Pairing paused** indicates a local storage or identity-recovery block; storage checks and
+saved-key cleanup retry automatically. An ambiguous automatic first-key commit triggers one guarded
+restart to reload the saved identity. Other mismatches stay paused—inspect diagnostics instead of
+regenerating the key. Normal pairing has no extra key-send button or notice.
+**Device recovery required** names the first fatal component category and indicates stopped vehicle
+services. Use HTTP diagnostics when available, or serial logs on early boot failures, and retain
+evidence before recovery.
 
 ### Safe mode and fatal startup
 
-Safe mode keeps networking, the web UI and OTA available when those services start successfully;
-BLE, vehicle work and MQTT stay disabled. Check `sys.safe_mode` and retain the boot log before
-changing configuration or restarting. Identify the first crash or counter-storage error.
+Safe mode keeps networking, the web UI and OTA running when started, while BLE, vehicle tasks and
+MQTT stay off. Inspect `sys.safe_mode`, boot logs, the first crash and counter-storage errors before
+restarting or changing settings.
 
-After correcting the cause, one intentional restart can clear the crash sequence only if its
-counter is readable, valid and successfully reset in NVS. Check that `sys.safe_mode` becomes false
-and normal startup completes. If storage errors remain or safe mode returns, preserve the log
-and investigate storage recovery; repeated resets or firmware installs do not repair shared NVS.
-Preserve keys and configuration. Erase, restore or key replacement requires a separate recovery
-plan; see [NVS retention](SECURITY.md#nvs-retention).
+After fixing the cause, one intentional restart clears the crash sequence only if its counter in NVS
+is readable, valid and resets cleanly; confirm `sys.safe_mode` returns false. If storage errors or
+safe mode persist, preserve logs and investigate recovery—repeated resets or firmware flashes do not
+repair shared NVS, and erase/restore/key replacement needs a separate plan
+([NVS retention](SECURITY.md#nvs-retention)).
 
-A fatal startup failure can halt an already valid image before HTTP or Syslog has started. If
-the web UI is unavailable, retain the serial boot record and the last `FATAL` component before
-another attempt. A pending OTA image instead attempts rollback. Use the identified, signed
-[delivery/recovery procedure](DEVELOPMENT.md#delivery) if firmware repair is needed; a halt alone
-does not justify erasing configuration or changing identity.
+A fatal startup failure can halt a valid image before HTTP or Syslog starts (while a pending OTA
+image rolls back). Retain the serial boot log and last `FATAL` component, then use the signed
+[delivery/recovery procedure](DEVELOPMENT.md#delivery) if firmware repair is needed; do not erase
+configuration or change identity on a halt alone.
 
 ### Sharing diagnostics
 

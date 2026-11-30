@@ -45,9 +45,8 @@ that separate authority through the appropriate workflow.
      safety contract
    - changes how CI decides whether current main still contains Release/Pages-unpublished firmware,
      or changes the single branch-backed Pages authority/source validator
-   - changes runner-neutral instructions, skills, reviewer/config registration, lifecycle gates, or
-     their validators under `AGENTS.md`, `.agents/`, `.codex/`,
-     `.github/PULL_REQUEST_TEMPLATE.md`, `tools/agent-hooks/`, `tools/agent-config/`, or `scripts/with-host-python.sh`
+   - changes runner-neutral instructions, skills, reviewer config, or lifecycle gates/validators
+     under the agent-policy paths listed above
    - adds a new `main/logic/` header, or a new `main/*.cpp` subsystem
    - changes `partitions.csv`
    - turns a stub into something real (or the reverse)
@@ -79,9 +78,9 @@ that separate authority through the appropriate workflow.
    agree. FEATURES.md is a catalog, not a second narrative: it should point at the deep reference
    rather than duplicate it.
 
-6. **Measured decisions.** Static-analysis rationale is now in
-   [Development](../../../docs/DEVELOPMENT.md#static-analysis-decision). If a change affects the
-   recorded result, rerun it; preserve dates and evidence limits rather than inventing current numbers.
+6. **Measured decisions.** Static-analysis decisions live in
+   [Development](../../../docs/DEVELOPMENT.md). If a change affects a recorded result, rerun it;
+   preserve dates and evidence limits rather than inventing current numbers.
 
 7. **Report gate readiness; do not mutate the PR by default.** After a successful sync, including a
    confirmed no-change result from step 2, provide the
@@ -90,12 +89,9 @@ that separate authority through the appropriate workflow.
    - [x] `$feature-docs` synced — merge gate @ <full-40-hex-sha>
    ```
    The stamp must be the exact lowercase 40-hex PR head; prefixes are rejected. A later commit
-   forces a fresh sync. An
-   implementation or documentation request does not authorize editing the PR body or merging it.
-   The only canonical merge command is
-   `gh --repo github.com/0Bu/tesla-key-esp32 pr merge <numeric-pr> --match-head-commit <full-40-hex-head-sha> --squash`.
-   Foreign URLs/repos/hosts, implicit selectors, structured/MCP merge actions, compound commands,
-   `--admin`, `--auto`, `--merge`, `--rebase`, and missing/wrong/duplicate head guards fail closed.
+   forces a fresh sync. Implementation or documentation requests do not authorize PR body edits or
+   merging; use the canonical `--match-head-commit <full-40-hex-head-sha> --squash` command in
+   [AGENTS.md](../../../AGENTS.md#pr-and-review) only when separately authorized.
 
 ## What this skill is not
 

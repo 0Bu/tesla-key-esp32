@@ -1,8 +1,6 @@
 # Architecture
 
-This document owns runtime data flow, telemetry, sleep/link state, pairing, OTA, networking and
-concurrency. [API](API.md) owns external fields; [Security](SECURITY.md) owns trust boundaries;
-[Development](DEVELOPMENT.md) owns build contracts. [FEATURES](FEATURES.md) locates mechanisms.
+Owns runtime data flow, telemetry, sleep/link state, pairing, OTA, networking and concurrency. [API](API.md) owns external fields; [Security](SECURITY.md) owns trust boundaries and [Development tooling trust](SECURITY.md#development-tooling-trust-boundary); [Development](DEVELOPMENT.md) owns build contracts; [AGENTS.md](../AGENTS.md) owns agent policy/review records; [FEATURES](FEATURES.md) locates mechanisms.
 
 | Layer | Principal owner | Responsibility |
 |---|---|---|
@@ -13,931 +11,142 @@ concurrency. [API](API.md) owns external fields; [Security](SECURITY.md) owns tr
 | Presentation | `main/www/`, `mqtt_ha.cpp` | Cached snapshots; no hidden vehicle wake path |
 | Platform | `main.cpp`, `net.cpp`, `ota_update.cpp`, `safe_mode.cpp` | Startup admission, connectivity, update/recovery |
 
-## Repository agent architecture
-
-[AGENTS.md](../AGENTS.md) owns agent policy and exact-head review records.
-[Development tooling trust](SECURITY.md#development-tooling-trust-boundary)
-
 ## Web UI
 
-`main/www/` is served as one gzipped page. The hero appears on the first status response.
-`app.js` polls `/status?ms=<now>` every 4 s with `no-store` and after actions. It diffs DOM updates
-to keep animations running. A failed poll retains the frame, clears `feedOk` and stops phase
-countdown claims. Post-update verification polls separately at 1 s. Polling avoids per-client
-broadcast queues and blocked sends.
+`main/www/` compiles to one gzipped page; `app.js` polls `/status?ms=<now>` every `4 s` (`no-store`) and after actions, diffing DOM updates to keep animations smooth (failed polls retain the frame, clear `feedOk` and stop countdowns). Post-OTA verification polls at `1 s` while general polls pause during OTA ([OTA self-update](#ota-self-update), [User controls](USER_GUIDE.md)).
 
-The vehicle card footer shows the charging current and power reported by the vehicle. A single
-snowflake summarizes the last reported climate control, preconditioning, cabin overheat protection
-and defrost. The footer is informational and appears only when it has a reading or climate
-indicator. The grey ring uses the last known charge level, when available, while the vehicle is
-parked, asleep or waking. The status feed has no climate-specific age or climate power
-measurement. The reported phase count does not establish the AC topology multiplier.
-[User controls](USER_GUIDE.md) · [OTA polling](#browser-scheduling-and-metadata-capture)
+The vehicle card footer shows reported charging current/power and a single snowflake summarizing climate, preconditioning, cabin overheat protection and defrost (hidden when empty; no climate-specific age or power exists, and phase count alone does not establish AC multiplier). The grey ring displays last-known charge level while parked, asleep or waking.
 
 ## Read-only telemetry and command correctness
 
-`vehicle_loop` attempts one climate, drive, tires or closures slot roughly every 30 s, rotating
-domains with bounded missing-climate retries. Windowed telemetry uses `NO_WAKE_SKIP`;
-the supervisor's non-waking VCSEC health/enrollment requests use `NoWakeFail`.
-VCSEC status sampling does not apply Infotainment wake-policy decisions; `NoWakeSkip` would not
-suppress that VCSEC request. Each health probe shares one eight-second connect/response budget.
-Command/query ownership, including the VCSEC health probe, pauses windowed telemetry.
-The idle-window falling edge takes the same command owner without waiting, resamples command
-recency, defers disconnect while a command/probe owns it, and when idle either drops a connected
-link or cancels an in-flight warm-up connect attempt (`stop_connecting()`). Tick stamps are loaded before time
-samples, preserving unsigned counter wrap without treating a newly started command as old.
-Each entry point explicitly chooses foreground/background `ConnectOrigin`.
+`vehicle_loop` runs one rotating telemetry slot roughly every `30 s` (`climate → drive → tires → closures`, restarting at `climate` on active-window entry). Windowed telemetry uses `NO_WAKE_SKIP`; supervisor health/enrollment probes use `NoWakeFail` (VCSEC `GET_STATUS` does not use Infotainment wake policy and shares an `8 s` connect/response budget). Active commands and VCSEC probes pause windowed telemetry; the idle-window falling edge takes the command owner immediately, resamples recency (tick stamps precede time reads for wrap safety), defers disconnect if owned, and otherwise drops the link or calls `stop_connecting()`. Every entry point selects foreground or background `ConnectOrigin`.
 
-Synchronous tesla-ble callbacks copy fixed nanopb state into latest-value mailboxes under a short
-`portMUX`. After releasing `vehicle_mutex_`, the loop parses strings and publishes caches under
-`cache_mutex_`. Callbacks neither allocate nor acquire the cache lock.
+Callbacks copy fixed nanopb state into latest-value mailboxes under `portMUX` (`telemetry_pending_mux_`) and never allocate or touch `cache_mutex_`; `vehicle_loop` parses strings and updates caches after releasing `vehicle_mutex_`.
 
-A non-empty CarServer request UUID must match the outstanding domain request; late/foreign replies
-are dropped. The existing exact `already_set` compatibility rule is shared through
-`command_result.hpp`. Each queued request separately defaults to that rule alone. Only actual
-charge-start/stop producers select contextual charging no-ops: an authenticated current
-Infotainment ERROR with counter evidence may normalize a matching reason once, before the runner
-completion callback. REST/MCP consume that completion; they do not broadly reinterpret nominal
-errors. [API](API.md#commands) owns the accepted reason pairs and their meaning. No new retry,
-telemetry update or late-response admission follows from normalization.
-
-`set_charging_amps` owns one complete action → ACK → independent ChargeState readback transaction.
-Success requires a newer feedback generation, a present current field and an exact requested-current
-match. Clear the previous state before parsing; missing fields cannot inherit old readings.
-Two missing/mismatched readbacks exhaust the budget. An ACK alone never means success.
-
-`vehicle_data` is cache-only and non-blocking; [API](API.md#vehicle-data) owns selectors, units,
-typed fallbacks and availability. Charge and climate use the active-window decision (recent command
-or live Charging/Starting contact <60 s old); charge expires at 30 s, climate at 300 s inside that
-window. Climate reads copy fixed POD plus generation/ticks under `cache_mutex_`, then evaluate
-after unlock. Drive reads copy fixed POD without a generation or freshness timestamp; unrelated
-strings are never copied. All selected domains must be usable for success.
-`/status.tele` requires a live BLE link; MQTT can retain valid caches.
-
-`logic/wake_poll.hpp` supplies one `NO_WAKE_SKIP` charge poll per self-wake episode. It arms after
-debounced ASLEEP→AWAKE, or paired+connected with a stale/empty cache. Failed polls retry with
-30–300 s exponential backoff. Once fresh, the episode latch prevents repeated idle polls as the
-cache ages. Stable sleep/disconnect resets it; awake alone never opens the active window.
-A wake/bootstrap charge poll adds one Drive State Poll when it fires between cadence ticks.
-Background entries expire after 10 s, so a slow charge round trip may leave the odometer last-known.
-Outside the active window, a fresh charging-to-`Stopped` transition can schedule a ChargeState-only
-probe at most every 30 s for five minutes, with BLE connected and VCSEC reporting `AWAKE` at
-scheduling time. The budget survives short BLE reconnects. Stable sleep or leaving `Stopped` ends it.
-`logic/telemetry_poll.hpp` schedules one in-window telemetry attempt per 30 s,
-normally rotating climate → drive → tires → closures and restarting at climate on window entry.
-Missing/stale climate gets at most two consecutive attempts before the next other domain; priority
-retries preserve the normal rotation's place. Queue refusal retains the pending domain and cadence.
-All attempts use `NO_WAKE_SKIP`; post-boot cache availability is described in the API.
+- **Command & no-op rules:** Non-empty CarServer UUIDs must match the active domain request (late/foreign replies drop). `command_result.hpp` shares `already_set` across requests; only charge-start/stop producers normalize authenticated Infotainment `ERROR` counter reasons once before completion (`complete`/`is_charging` for start, `not_charging` for stop; [API](API.md#commands); never grants retries/telemetry updates).
+- **`set_charging_amps`:** Owns one atomic action → ACK → independent ChargeState readback under `command_mutex_`, clearing prior state first; requires a newer feedback generation, present current and exact match (`2` missing/mismatched readbacks exhaust budget; ACK alone never succeeds).
+- **`vehicle_data` & active window:** Cache-only/non-blocking ([API](API.md#vehicle-data)). Active window = command in last `5 min` or live `Charging`/`Starting` contact <`60 s` (charge TTL `30 s`, climate TTL `300 s`; climate copies POD+generation/ticks under `cache_mutex_` and checks after unlock; drive copies POD without timestamps/unrelated strings; `/status.tele` requires live BLE, whereas MQTT retains valid caches).
+- **Wake/pause/rotation (`wake_poll.hpp`, `telemetry_poll.hpp`):** One `NO_WAKE_SKIP` charge poll per self-wake episode (armed on debounced `ASLEEP→AWAKE`, or paired+connected with stale/empty cache; `30–300 s` backoff on failure; episode latch blocks repeated idle polls until stable sleep/disconnect) plus one `10 s`-expiring Drive poll between cadence ticks. Fresh `Charging`/`Starting` → `Stopped` outside the active window schedules a `30 s` ChargeState probe for `5 min` if BLE connected and VCSEC `AWAKE` (survives short reconnects; ends on sleep or leaving `Stopped`). Missing/stale climate gets at most 2 consecutive `30 s` attempts before advancing rotation (queue refusal keeps pending domain/cadence).
 
 ## OTA self-update
 
-`ota_update.cpp` coordinates one complete check or install. It owns a dynamic bounded operation
-containing the device-operation lease, absolute budget, one mailbox and the raw inactive-slot
-writer. A separate `ota_net` task receives only its Job: copied URL, TLS context and one 1024-byte
-mailbox block. It cannot write OTA/NVS, publish status, restart or release the owner. The existing
-pinned ESP-TLS and `http_parser` components provide transport and incremental HTTP parsing;
-`esp_http_client` and `esp_https_ota` are not used by this OTA path. Authentication/publication
-remain in [Security](SECURITY.md#signed-ota-images).
+`ota_update.cpp` coordinates one check or install inside a bounded dynamic `OtaOperation` (operation lease, single nonrenewable deadline, `1024 B` mailbox, raw inactive-slot writer). `ota_net` receives only its `Job` (URL, TLS context, `1024 B` mailbox; no OTA/NVS/status/restart/owner access) using pinned ESP-TLS and `http_parser` (`esp_http_client`/`esp_https_ota` unused; [Security](SECURITY.md#signed-ota-images)).
+
+- **Browser scheduling & HTTP check admission:** Browser waits for any in-flight `/status` before starting OTA and pauses general polls until done (without renewing deadlines). HTTP checks reserve the operation gate and queue one nonblocking `httpd_queue_work` callback (after parser scratch frees) carrying time/PR/channel and a nonwrapping ticket; the entry memory screen runs there before allocating `OtaOperation`/task/TLS and publishes async errors to `/ota/status` (refused/uncertain queue submissions revoke the ticket before releasing the gate). Coordinator copies manifest version and frees the parsed manifest before reserving notes or opening TLS.
+- **Deadline & worker ownership:** Nonrenewable budget captured before allocation: `15 s` setup + `ceil(max_bytes / 16 KiB/s)` + `10 s` finalization (metadata: two `8192 B` bodies; install: inactive slot size; declared size only shortens budget; DNS/TLS/flash SDK calls are non-preemptible). Clean exits wait up to `200 ms` under `OtaIdentityGateState::Ota` for worker `Acked` and reclaim `OtaOperation` before releasing the gate. On timeout/stall, coordinator retires generation (`fetch_or` on lock-free targets, strong CAS elsewhere preserving flags), aborts its raw handle and releases the lease after writer quiescence (`busy`→false), keeping the stalled `Job` quarantined in `s_operation` until actual worker `Ack` allows a later admission to reclaim it (no replacement worker, forced task kill or job reuse; `Ack` is the worker's last `Job` access before stack sample + self-delete). Uncertain cleanup or committed/uncertain boot selection retains the lease and parks after returning restart.
+- **Memory admission & per-target placement:** Ordinary entry and health confirmation both require **`55296 B` INTERNAL largest free block** (`logic/ota_recovery_memory.hpp`), sampled live under its owner (never credits estimated deltas). Prompt reclamation clears `s_operation` on clean `Ack`. Target defaults (`sdkconfig.defaults.*`): classic `esp32` uses an `8 KiB` `/diag` ring, 1 controller connection and reduced NimBLE/WiFi pools; `esp32s3` places the `/diag` ring in RTC slow memory (`7680 B`, cleared each boot) and trims WiFi IRAM/NimBLE pools; `esp32c3` moves WiFi hot paths to flash and shrinks controller/NimBLE/WiFi pools; `esp32c6` shares the `55296 B` threshold.
+- **TLS phases & checkpoints:** Each TLS leg samples INTERNAL largest block before/after TLS context creation (`max(16384+2048+13, 4096+2048+13) = 18445 B` conservative TLS 1.2 record screen; MQTT keeps `48 KiB`). Fixed `ota_mem` INFO logs record `manifest_ready`, `notes_ready`, `image_ready` checkpoints, free/largest blocks, `headers_observed`, `destroy` and `reclaim_ready` (pre-task-delete). Write/size/hash failures abort live handles (`esp_ota_end` always consumes handle); OOM/deadline/cleanup-fail withdraws offers and quarantines failed cleanups.
 
 ### Direct signed app upload
 
-The wildcard applies the normal origin guard and reserves operation, probation and memory
-admission before receiving a binary. It obtains an SDK async request copy and transfers response
-and connection retirement via `HttpGuardContext.async_owned` before the coordinator can run.
-Startup failure completes the copy. Otherwise the worker owns completion on every exit.
-Shutdown precedes async ownership release so it cannot affect a reused socket.
-
-`Coordinator::start_upload/upload/finish_upload` use the existing 1024-byte buffer and inactive-slot
-writer without an outbound TLS job. The absolute budget starts at entry and tightens to
-Content-Length. Receives and writes remain bounded. Socket timeout or heap abort stops transfer.
-Dev selection is checked at entry, during reads and before verification. A committed or uncertain
-boot selection retains ownership. Other failures reclaim the operation after writer quiescence.
-[Upload API and status](API.md#direct-signed-firmware-upload) · [Authority](SECURITY.md#ota-self-update)
-
-### Browser scheduling and metadata capture
-
-The browser waits for an in-flight general `/status` request to finish or time out, including
-body handling, before starting a check or install. It pauses new general polls through the OTA
-flow and its installation dialog. Small
-`/ota/status` progress polls and the separate post-reboot verification remain active. Waiting
-does not renew the original UI deadline; cancelled or replaced flows cannot launch a delayed
-request. Normal polling resumes when the flow ends. After manifest validation, the coordinator
-copies the version and frees the parsed manifest before reserving the notes body or opening its
-TLS connection, so the manifest tree does not coexist with notes buffering and TLS.
-
-HTTP metadata checks reserve the shared operation gate and enqueue one fixed capture on the same
-HTTP server. The pinned nonblocking work queue invokes its callback on a later server turn, after
-request parser scratch is freed. Only then does the entry memory screen run, before
-Operation/task/body/TLS allocation. The HTTP response accepts a request; later admission failure is
-reported through `/ota/status`. Native/background checks and image installation retain immediate
-admission. The capture owns the original time, PR and channel, never a request or stack pointer.
-Nonwrapping tickets reject stale/duplicate callbacks; cancellation and queue time cannot renew the
-deadline. Refused or uncertain submission revokes the unstarted ticket before releasing the
-reservation: a late callback cannot match a successor. Uncertain coordinator creation still retains
-the Operation and lease. The source contract restricts this entry to the
-synchronous wildcard handler and rejects blocking work-queue configuration.
-
-### Deadline and worker ownership
-
-Capture the operation origin before lock/job/task/URL/body allocation. Manifest, optional changelog,
-image, redirects, TLS retry conditions and trickled bytes share a single nonrenewable budget:
-15 s setup + ceil(maximum bytes / 16 KiB/s) + 10 s finalization. Metadata permits two bodies of
-8192 bytes; install adds at most the fixed inactive slot size. A declared image size can only
-shorten the original budget. The coordinator checks it before and after raw writer effects.
-DNS, TLS read/write/destroy and synchronous flash/verify/boot-selector calls are not preemptible
-here: this is a network/effect-admission deadline, not a proved hard wall-time limit for an
-already-entered SDK operation.
-
-On clean completion or failure, `complete_operation()` waits boundedly (up to 200 ms) for the
-worker's cleanup `Acked` while still holding `OtaIdentityGateState::Ota` and reclaims the
-finished `OtaOperation` before releasing the gate, so idle heap and probation confirmation
-do not carry a retained `OtaOperation`. On timeout or a stalled worker, the coordinator retires
-the generation, aborts its own raw handle and releases the operation lease only after writer
-quiescence. Busy then becomes false, but a stalled network context remains occupied and
-charged in `s_operation` quarantine until the old worker's real cleanup Ack and a later
-admission permit reclamation. There is no replacement worker, foreign TLS close, forced task
-deletion or reuse of the old Job. Ack is the worker's final Job access; only global own-stack
-sampling and self-delete follow. Ack does not prove RTOS stack/TCB reclamation. Uncertain
-writer cleanup or committed/uncertain boot selection retains the lease and parks after a
-returning restart instead of granting another effect.
-
-Job retirement and connection-close flags remain full-word acquire/release read-modify-writes.
-Lock-free targets use `fetch_or`; non-lock-free targets reuse the existing strong CAS primitive,
-with acquire observation/failure and acquire/release success. Every retry recomputes the OR from
-its observed word, preserving phase and other flags. Already-set bits still perform a real RMW.
-
-### Memory admission and target observations
-
-OTA entry and health confirmation use the same **55296 B INTERNAL largest-free-block** threshold
-from `logic/ota_recovery_memory.hpp` (calibrated from the prior `59392 B` baseline after cutting
-pre-TLS contiguous manifest demand by `5344 B`: `4096 B` initial manifest buffer reserve and
-`1536 B` optional changelog reserve instead of `8192 B` in `http_get_to_buffer()`, with zero
-mid-TLS reallocation for real ~3 KiB 4-target manifests and bounded growth up to `8192 B`,
-in-place redirect resolution eliminating `Coordinator::redirect_[1024]`, shrinking `prefix_` from
-`512 B` to `288 B`, pre-initializing `s_lock` at boot, and setting `Connection: close` on
-`/ota/check` and `/ota/update` responses). Prompt completion reclamation also clears `s_operation`
-immediately when the worker acks cleanly; only a quarantined stalled/cleanup-failed Operation
-remains charged until a later admission reclaims it. Each entry/confirmation check samples a fresh
-real largest block under its owner. Never credit old bytes or an estimated heap delta.
-
-Historical observations explain the targets' RAM defaults. They do not establish current fleet
-margins, MQTTS margins or image acceptance.
-
-| Target | Configuration and evidence |
-|---|---|
-| esp32 | Separate IRAM. One controller connection, smaller NimBLE and WiFi RX pools, smaller diagnostic ring. Unpaired MQTT-off bench rose from 51200 B to above threshold for a manifest check. |
-| esp32s3 | Shared IRAM/DRAM. C3-derived tuning moved 23856 B out of IRAM and freed 24064 B of reserved DRAM span. A paired Ethernet board previously stayed pending at 53248 B for 600 s. A signed tuned preview held 90112 B and confirmed after 90 s. The default diagnostic ring uses 7680 B of RTC slow memory. |
-| esp32c3 | Shared IRAM/DRAM. WiFi hot paths in flash and smaller controller/NimBLE/WiFi pools. Unpaired MQTT-off bench moved from 38912 B and failed checks to successful manifest reads. A smaller ACL/HCI variant downloaded an image. Pairing, confirmation and MQTTS were unmeasured. |
-| esp32c6 | Same entry threshold. No target allocator history recorded here. |
-
-Three ordinary S3 cold-workload runs passed manifest intake at a naturally reached 59392 B
-entry point (previous gate 61440 B). Pre-/post-TLS-context largest blocks were 32768/≥31744 B.
-The 103 s quiet window stayed at 59392 B at sampled points. This is a manifest-only operating
-point. Image writing, probation and transient between-sample margins need separate evidence.
-
-On a paired Ethernet S3 running v1.6.9, a warm metadata check started at 90112 B.
-After TLS closure and Operation reclamation, the next entry sample measured 57344 B
-despite 139920 B of free INTERNAL memory. The install and later checks were refused
-before starting a worker. With the first 8 KiB diagnostic ring, the same board confirmed
-an Ethernet OTA at 100352 B. On WiFi the warm idle block was 60416 B before and after
-a direct upload attempt. It measured 54272 B in the upload handler, after reclaiming the
-previous metadata operation. The HTTP parser and any queued TCP data are still live at
-this point. The samples do not identify the individual allocations in the 6144 B drop.
-
-The S3 default now places the diagnostic ring in RTC slow memory, releasing its previous
-8192 B DRAM reservation. It clears the ring before enabling capture on each boot. Larger
-custom rings and configurations that reserve RTC storage for the ULP or redirect RTC data
-to fast memory use DRAM. A warm WiFi upload still needs hardware acceptance because the
-allocator may distribute the recovered memory among several blocks.
-
-### TLS phases and diagnostic checkpoints
-
-Each TLS leg samples INTERNAL largest before TLS context creation and after it, before connect.
-The conservative pinned INTERNAL TLS1.2 record screen is
-`max(16384+2048+13, 4096+2048+13) = 18445 B`. Static checks bind content lengths, allocator and
-protocol profile. The screen does not reserve memory or cover a full handshake. MQTT keeps a
-separate 48 KiB admission policy.
-
-Null TLS context, bounded body allocation refusal and explicit raw OTA NoMemory preserve the
-memory outcome. A write, size or hash failure leaves a live handle to abort. `esp_ota_end`
-consumes the handle even on failure. Changelog network/protocol errors are optional only after confirmed close.
-OOM, deadline or uncertain cleanup withdraws the offer. Failed cleanup quarantines the slot.
-
-Fixed `ota_mem` INFO records identify start time/generation, resource (`manifest_ready`,
-`notes_ready`, `image_ready`) and each TLS leg, including redirects. They report the exact
-largest block used by each guard, with a separate free-heap sample, from pre-allocation through
-TLS guards, connect, headers, destroy and reclaim eligibility. `headers_observed` can include
-the first body chunk. Destroy precedes final worker acknowledgement. `reclaim_ready` precedes
-Operation deletion (promptly at clean completion or on the next admission after quarantine), so
-it does not prove RTOS task reclamation. Dropped lines make the series incomplete. These
-checkpoints do not measure transient allocation peaks.
+Wildcard enforces Origin guard and checks operation, probation and memory before receiving; obtains an SDK async request copy (`HttpGuardContext.async_owned`) transferred to the worker on startup (shutdown precedes async release so reused sockets stay untouched). `Coordinator::start_upload/upload/finish_upload` stream through the `1024 B` buffer and raw writer under the entry budget tightened to `Content-Length` (no outbound TLS job; `dev` rechecked at entry, reads and verify; committed/uncertain boot selection retains ownership; other exits reclaim after writer quiescence; [Upload API](API.md#direct-signed-firmware-upload), [Authority](SECURITY.md#ota-self-update)).
 
 ### Transport, manifest and version validation
 
-Each feed check captures the channel and a nonwrapping channel revision at admission. A real
-channel change invalidates completed and in-flight offers, including a change away and back;
-an unchanged save is a no-op. A separately owned nonwrapping generation advances for each
-accepted check, install or upload. Exhaustion disables feed offers until reboot rather than
-reusing an identity. A random per-boot nonce plus generation forms the opaque offer ID.
-The status mutex publishes bounded POD channel/PR/version, selected notes and candidate hashes
-as one record. Readers expose an offer only while both captured revision and generation match;
-`configured_channel` remains distinct from the checked source channel. Published error records
-carry their owner's captured channel and operation type. Upload progress publishes its upload
-flag with the initial status so polling can distinguish it from a feed install. If the metadata
-recheck refuses an admitted install, it publishes a single error record. The reader derives the
-[withdrawn-offer status](API.md#management) from a record that is no longer current.
+Feed checks capture `channel` and a nonwrapping channel revision at admission (real channel changes invalidate in-flight/completed offers; unchanged saves no-op). A nonwrapping generation advances per accepted check/install/upload (exhaustion disables offers until reboot); a per-boot nonce + generation forms `offer_id`. Readers expose offers only when revision and generation match (`configured_channel` stays separate; withdrawn state derived from stale records; [API](API.md#management)).
 
-Feed installation requires that exact offer ID and PR under the operation owner. Acceptance
-consumes the offer once and copies its manifest, selected-note and image SHA-256 plus size into
-the owned operation. A fresh metadata check must reproduce all those fields before image
-download; a mismatch withdraws the offer without writing. The raw writer streams SHA-256 and
-counts the exact signed app bytes before the mandatory SDK signature verification and boot
-selection. Hash setup/update/finish failure follows the same abort/quarantine ownership rules.
-No unsigned manifest can change the firmware-owned download URL or partition. Direct signed
-Dev upload remains the explicit manifest-free path and invalidates any old feed offer.
+Install consumes `offer_id` + `pr` once, copies manifest/notes/image SHA-256 + size into the operation, and rechecks live manifest/notes before streaming image bytes + SHA-256 into the inactive slot prior to mandatory SDK signature verification and boot selection (unsigned manifests cannot alter URL or partition; direct Dev upload is manifest-free and invalidates old offers).
 
-The incremental parser caps total headers at 8192 bytes, 64 fields, 64 field-name bytes, 1023
-field-value bytes, chunk metadata at 65536 bytes and chunk lines at 256 bytes; it permits at most
-two interim responses and ten redirects. URLs/locations use 1024-byte storage, and metadata bodies
-remain bounded as below. Repeated redirects/retries never renew the original deadline. The image
-may use EOF framing only because complete image/signature verification remains mandatory.
-
-Manifest intake bounds each metadata body to 8192 B (reserving 4096 B initially for manifests and 1536 B for optional changelogs). Non-chunked data needs positive bounded
-Content-Length and exact completion; chunked data needs non-empty bounded complete transport.
-Negative/early-zero reads and truncation fail. Before cJSON, the allocation-free gate requires valid
-UTF-8/escapes, ≤16 levels, no U+0000 and one fully consumed document. The root has unique keys and
-exactly one string version. The selected app part must occur exactly once with unique object
-keys, the expected path, offset `0x20000`, bounded integral size and lowercase SHA-256.
-Version-only manifests are refused. Versions use a no-leading-zero numeric core, optional
-`[0-9A-Za-z.-]+` suffix and ≤31 bytes; numeric cores compare as digit spans without overflow.
-Release body storage before copying version fields.
-
-Before bulk download, the app descriptor must equal the manifest version and satisfy
-`logic/ota_contract.hpp` channel/PR eligibility. Ordinary stable updates must be newer; explicit
-exceptions allow targeted same-core PR previews, same-core transitions to Dev and return from Dev
-or PR/pre-release to Release (including an older stable core from Dev). Dev candidates use increasing `x.y.z-dev.N`; previews use the newest complete
-immutable stable Release as `<stable>-PR-<N>`. Preview comparison follows numeric cores, allowing a
-later release to advance it. Unparameterized checks return to the selected channel when its core
-catches up. ConfigBlob v1 reserved bits store explicit channel choice without breaking downgrade
-compatibility; unrelated saves preserve an unset choice. Changelog intake is bounded to 1024 B.
-
-### Image confirmation and update admission
-
-Rollback health uses `logic/health_gate.hpp`: admitted runtime, acknowledged healthy NimBLE host,
-proven network lease, the shared ordinary-entry INTERNAL-largest requirement and 90 s observation
-since the health-confirmation task starts. At 600 s of that observation with an expected but
-missing lease, leave PendingVerify armed; do not restart for a router outage. Setup mode never reaches
-Ready, so even its saved configuration cannot confirm an image.
-
-Timed confirmation owns `HealthCommit`. Configuration handlers instead acquire a request-owned
-`OtaConfigRestartGuard` before saving and keep its `ConfigRestart` owner through response, outer
-catch and the once-only restart. Changed MQTT/Syslog commits borrow this same lease to confirm only
-raw PendingVerify after Ready, current NimBLE sync/reset and fresh INTERNAL heap checks. They report
-an unconfirmed or uncertain result explicitly; an SDK mark error can follow a durable metadata write.
-WiFi refuses uniformly before credential comparison while verification is pending or unknown;
-Stable no-ops remain write/restart-free. Setup owns the same save/restart lease but never confirms.
-The normal blank-otadata first boot with the pinned no-factory bootloader initializes VALID only
-if its metadata write succeeds; a USB app write alone proves neither that state nor the installed
-bootloader. Raw UNDEFINED is non-probation, not a confirmation by this request. Query errors fail closed.
-Identity mutations require Stable (`OtaIdentityMutationGuard`); pending/unknown/check/update returns
-`503` before journals or keys change. VIN/key recovery, credential rollback, watchdogs and brownouts
-never confirm an image. Already-valid confirmation is a no-op.
-
-Both confirmation paths use `ota_runtime_health()` and the ordered pure sampler in
-`logic/health_gate.hpp`: Ready, current host sync, sticky zero-reset evidence, then fresh INTERNAL
-largest block. The timed path keeps its initial advisory sample, then validates the ordinary reference and samples
-again after acquiring `HealthCommit`; an earlier observation never authorizes the mark. Only an
-actually held owner can read the old Operation pointer: acquire coordinator_done before coordinator
-fields, require real worker Ack/writer quiescence and matching slot ownership. An unowned
-`ota_runtime_health()` never reads that pointer. A clean retained object stays charged; the query does
-not release/delete it. Cleanup-unknown resources refuse confirmation even when a heap sample is high.
-ConfigRestart returns its already-known Pending state without a mark in that case. These sequential reads are not an atomic snapshot with the SDK call.
-A returned SDK error refreshes the diagnostic cache before fallible logging and stops the timed
-task without retry, reporting the code and uncertain outcome. An SDK exception retains the existing
-exception path and does not promise a cache refresh or unchanged metadata.
-
-Update admission queries the running image state while holding the same operation gate, before
-creating a worker or starting HTTPS. NEW/PENDING_VERIFY refuses with `409`; unknown/error state
-refuses with `503`. A manifest-only check can still run during probation. Busy owners return
-`409`. HTTP metadata checks return `200` when queued, `503` for unavailable service/queue or `500`
-for setup failure; subsequent memory or coordinator failure is published through `/ota/status`.
-Image starters retain immediate service/memory refusal `503` and worker-startup failure `500`.
-The typed native entry-memory result preserves the fixed reason for blocking checks and immediate
-image starters. Deferred checks publish the same memory reason asynchronously. Memory refusal
-withdraws a stale offer with the requested target under its owner and creates no worker. Worker-creation
-failures attempt to publish their terminal error before releasing the owner, so a delayed
-publication cannot overwrite a later worker's status.
-`/status.ota.verification` reads an atomic last-observed cache only. Startup seeds it before HTTP;
-update admission and health/config confirmation refresh it under their owner. This diagnostic
-cache neither authorizes an update nor records whether an earlier firmware rolled back.
-
-The app sits at `0x20000` in two `0x1f0000` slots. Layout and projected/actual signing budgets are
-[build contracts](DEVELOPMENT.md#build-and-evidence-contracts), not independently chosen OTA values.
-Signed previews and the browser installer share the [publication trust boundary](SECURITY.md#release-pipeline-and-trust-boundaries).
-
-### Flashing & NVS safety
-
-OTA writes the inactive slot and otadata. It leaves bootloader, partitions and NVS intact.
-USB delivery has a separate layout and retained-bootloader proof. **Clean flash** and merged
-writes destroy NVS. [Retention](SECURITY.md#nvs-retention) · [USB delivery](DEVELOPMENT.md#delivery)
-
-A whole-chip recovery needs a complete signed write set: bootloader at `0x1000` on esp32 or
-`0x0` on s3/c3/c6, partition table `0x8000`, erased otadata `0xf000`, signed app `0x20000`.
-Releases provide signed apps and merged images. Verify each part's source for a manual recovery,
-obtain erase authorization and plan to provision and pair again.
+- **HTTP/JSON bounds:** Incremental parser caps headers at `8192 B`, `64` fields (`64 B` name, `1023 B` value), chunk metadata `65536 B`, chunk lines `256 B`, `2` interim replies, `10` redirects (`1024 B` URLs; never renew deadline; EOF framing allowed on images only due to full hash/signature verification). Metadata HTTP bodies cap at `8192 B` (initial reserves `4096 B` manifest, `1536 B` changelog; exact `Content-Length` or complete non-empty chunked body); decoded/stored changelog text caps at `1024 B`. Pre-cJSON gate checks valid UTF-8/escapes, depth ≤`16`, no `U+0000`, single document, unique keys, string `version` (no-leading-zero numeric core + optional `[0-9A-Za-z.-]+`, ≤`31 B`), and one matching app part (`offset 0x20000`, bounded size, lowercase SHA-256); release body storage before copying fields.
+- **Channel & version eligibility (`logic/ota_contract.hpp`):** App descriptor must match manifest version. Stable updates must be newer; explicit exceptions allow targeted same-core PR previews (`<stable>-PR-<N>`), same-core transitions to Dev (`x.y.z-dev.N`), and returns from Dev/PR to Release (including older stable cores from Dev). ConfigBlob v1 reserved bits persist explicit channel choice with downgrade compatibility.
+- **Confirmation & update admission:** Probation uses `logic/health_gate.hpp` (`ota_runtime_health()`: Ready + NimBLE sync + sticky zero-reset + proven lease + fresh `55296 B` INTERNAL largest block) over `90 s` from `ota_gate` start (`600 s` timeout with missing lease keeps `PendingVerify` armed rather than rebooting for a router outage; setup never reaches Ready). Timed confirmation acquires `HealthCommit` and re-samples before marking; `OtaConfigRestartGuard` (`ConfigRestart`) on changed MQTT/Syslog borrows the lease to confirm `PendingVerify` when healthy (WiFi refuses while pending/unknown; setup never confirms; VIN/key recovery, rollback, watchdogs and brownouts never confirm; cleanup-unknown resources leave `PendingVerify` unconfirmed; only a held operation owner reads `Operation` after `coordinator_done` + worker `Ack`/writer quiescence). Blank-otadata first boot initializes `VALID` only if metadata write succeeds; `UNDEFINED` is non-probation. Identity mutations require Stable (`OtaIdentityMutationGuard`, `503` otherwise). Update admission checks `esp_ota_get_state_partition()` under the operation gate before worker creation (`409` on `NEW`/`PENDING_VERIFY` or busy; `503` on unknown state/unavailable/entry memory refusal, withdrawing stale offers; `500` on startup fail; terminal worker-start errors publish before releasing gate; `/status.ota.verification` is an atomic cached snapshot only).
+- **Layout & flashing safety:** Two `0x1f0000` app slots from `0x20000` ([build contracts](DEVELOPMENT.md#build-and-evidence-contracts), [publication trust](SECURITY.md#release-pipeline-and-trust-boundaries)). OTA writes only the inactive slot and `otadata` (bootloader, partition table and NVS stay untouched); **Clean flash** and merged writes erase NVS ([retention](SECURITY.md#nvs-retention), [USB delivery](DEVELOPMENT.md#delivery)). Full-chip recovery requires signed bootloader (`0x1000` esp32 / `0x0` s3,c3,c6), partition table (`0x8000`), erased `otadata` (`0xf000`) and signed app (`0x20000`).
 
 ## Pinned tesla-ble and native orchestration
 
-NimBLE SMP/link-layer pairing and bonding are compiled out on all four targets
-(`CONFIG_BT_NIMBLE_SECURITY_ENABLE=n`); protection is Tesla application crypto and NFC/VCSEC key
-enrollment. No host link keys exist. A peer SMP request is dropped with no reply and one `rc=6`
-error; that numeric BLE_HS_ENOMEM means unsupported SMP here, not an allocation failure.
-On esp32c3 and esp32s3 the controller's link-layer encryption, advertising and DTM are compiled out
-as well (`CONFIG_BT_CTRL_BLE_SECURITY_ENABLE=n`, `CONFIG_BT_CTRL_BLE_ADV=n`,
-`CONFIG_BT_CTRL_DTM_ENABLE=n`), so their boot line reads `BLE_INIT: Feature Config, ADV:0, ..., DTM:0,
-..., SMP:0`. [ATT/SMP departures](adr/0005-tesla-ble-seam.md#2-platform-forced-departures-and-reference-deviations).
+All targets build pinned `yoziru/tesla-ble` `v6.4.0` with active hash-checked patches (`0004–0008`, documented in [ADR-0005](adr/0005-tesla-ble-seam.md) and [ADR-0002](adr/0002-idf6-mbedtls4-crypto-seam.md)). NimBLE SMP/bonding is compiled out (`CONFIG_BT_NIMBLE_SECURITY_ENABLE=n`; peer SMP drops with `rc=6` = unsupported SMP, not OOM); C3/S3 also disable controller security, advertising and DTM (`ADV:0, ..., DTM:0, ..., SMP:0`).
 
-All targets use the manifest-pinned v6.4.0 graph and ordered, hash-checked patch series. The firmware
-uses `TeslaBLE::Client` directly; `main/logic/` owns framing, UUID/session tracking and an eight-slot
-command runner: VCSEC auth → wake → Infotainment auth → payload, with backoff. Strict 2-byte BE
-length framing has bounded buffering and inter-chunk timeout; TX preserves the builder's frame.
-
-Patches 0001–0003 are retired. [ADR-0005](adr/0005-tesla-ble-seam.md#5-delivered-architecture-and-patch-retirement)
-owns the complete active patch series, including existing-session key continuity and the PSA seam.
-Peer admission requires an initialized shared secret. Domain request
-hashes remain isolated. Encrypted VCSEC requires an initialized peer and non-empty request hash;
-missing context, failed tags or repeated carried counters (including zero) drop before protobuf,
-sleep updates or callbacks, never falling through to plaintext. Passive plaintext VehicleStatus
-keeps its separate path. Native retries rebuild/sign new UUID/counter bytes; upstream Vehicle's
-identical-byte retry does not change this policy. Upstream C5 support does not add a firmware target.
-The upstream `Vehicle` estimator, poll-result callback and charge-schedule poll are outside the
-native controller's `Client` path. Native charge telemetry reports the vehicle's power and phase
-fields directly. Command completion and telemetry freshness are separate.
-[ADR-0005](adr/0005-tesla-ble-seam.md) records all departures;
-[ADR-0002](adr/0002-idf6-mbedtls4-crypto-seam.md) records wire/key compatibility.
-
-Transactional key rotation exports bounded PEM, rolls back failed persistence and durably journals
-cleanup. An armed `key_rotate` or uncertain probe blocks signing/construction. Interrupted rotation
-retires `key_created` before clearing its journal because the timestamp cannot be bound to the key.
-VIN transitions use
-`vin_txn` so power loss cannot pair a new VIN with an old key/session.
+The firmware drives `TeslaBLE::Client` directly from `main/logic/` framing, UUID/session tracking and an 8-slot command runner (`VCSEC auth → wake → Infotainment auth → payload`, 2-byte BE framing, inter-chunk timeout; upstream `Vehicle` estimator/C5 support unused). Encrypted VCSEC requires an initialized peer secret and non-empty request hash; missing context, bad tags or repeated counters (including `0`) drop before protobuf/sleep/callbacks without plaintext fallback (passive plaintext `VehicleStatus` stays separate; native retries rebuild/sign fresh UUID/counter bytes). Key rotation wipes/exports bounded PEM, rolls back failed persistence and journals `key_rotate` (armed `key_rotate` or uncertain probe blocks signing; interrupted rotation clears `key_created` before clearing journal); VIN transitions use `vin_txn` so power loss never pairs a new VIN with old keys/sessions.
 
 ## Home Assistant MQTT bridge
 
-`mqtt_ha.cpp` reads caches in its own task and subscribes to no command topics. Each discovery
-round snapshots the active IPv4 address for its configuration link. Missing/zero addresses or
-a changed interface omit the link. A later round can refresh it without changing identity or
-state topics. A snapshot cannot prove a lease will survive the publish.
-
-The discovery registry owns rows and metadata. Presence-aware templates return `None` for unknown
-values. Boot timestamps latch only when NTP establishes authority. Stack minima add no entities.
-On reconnect, publish discovery → online availability → state. Invalid domains publish `{}`
-once per connection. Reconnect rearms that clear. Outbox admission is not PUBACK. Sticky JSON
-ownership prevents partial retained objects. Build/print/publish failures rearm the sequence.
-Feed the 60 s watchdog at loop boundaries and after each completed publish.
-[Topics](API.md#mqtt-topics) · [Setup](USER_GUIDE.md#home-assistant-mqtt) · [TLS](SECURITY.md#mqtt-transport)
+`mqtt_ha.cpp` runs in `mqtt_pub` reading caches only (no command subscriptions). Discovery rounds snapshot active IPv4 for configuration links (omitted if missing/changed). Presence-aware templates emit `None` for unknown values; `boot_time` requires NTP authority; stack minima add no entities. On reconnect: publish `discovery → online → state` (invalid domains publish `{}` once per connection, rearmed on reconnect; sticky JSON ownership prevents partial retained objects; build/publish failures rearm; feeds 60 s TWDT at loop boundaries and after each completed publish; [Topics](API.md#mqtt-topics), [Setup](USER_GUIDE.md#home-assistant-mqtt), [TLS](SECURITY.md#mqtt-transport)).
 
 ## Crash diagnostics
 
-`diag_crash.cpp` captures once before service tasks. A bounded shared reader admits the installed
-partition header, verifies its SHA-256 through PSA, checks complete serialized ELF identity and
-only then reads the pinned target's TCB/frame ABI. SDK boot parsing and DRAM capture remain off.
-Foreign or unverified artifacts survive boot; full running/dump hashes and explicit summary flags
-keep identity, availability and corruption separate. RISC-V does not invent a stack unwind.
-
-Boot metadata lives in immutable fixed arrays, published before service tasks without dynamic
-payload allocation. Live readers query a bounded header, borrow those arrays and recheck atomic
-admission after constructing the view. Query errors or invalidation suppress current-build downloads
-and summaries for the rest of that boot. Bootstrap uses a nonallocating reset/fault getter.
-Boot console/ring output uses the same bounded `CRASH` records as Syslog at ERROR severity.
-A notable report without a summary adds the complete running ELF hash separately; foreign dumps
-retain their own hash in the header. Ordinary and dismissed reports produce no crash records.
-Formatting and partial log failures leave admission unchanged and trigger no retry. Renderers may
-allocate; the human multiline helper remains available to host presenters.
-
-Export and deletion share a nonblocking request token held across I/O, without a leaf lock.
-Deletion marks the request outcome uncertain and revokes admission before SDK erase; only actual
-absence or successful erase permits dismissal. Existing effect-aware HTTP replies preserve known
-or unknown outcomes through allocation failure. [API](API.md#diagnostic-export-and-heap-trend)
-owns export modes and response classes; no crash data belongs in public evidence.
+`diag_crash.cpp` captures once before service tasks: a bounded shared reader admits the partition header, verifies SHA-256 via PSA, checks serialized ELF identity, then reads target TCB/frame ABI (SDK boot parsing and DRAM capture stay off; foreign/unverified dumps survive boot; RISC-V does not invent unwind). Boot metadata sits in immutable fixed arrays (no dynamic payload alloc; live readers recheck atomic admission after building view; query errors suppress current-build summaries/downloads for that boot). Notable/unverified crash reports emit bounded `CRASH` ERROR records with running/dump ELF hashes (ordinary/dismissed reports emit none). Export and deletion share one nonblocking request token across I/O without a leaf lock (deletion marks outcome uncertain and revokes admission before erase; only confirmed absence/erase permits dismissal; [API](API.md#diagnostic-export-and-heap-trend)).
 
 ## Syslog forwarder
 
-The log hook mirrors console lines into the RAM ring and a fixed 24-item forwarding queue.
-Each `SyslogMsg` has 256 payload bytes plus a two-byte length (258 bytes per item); FreeRTOS
-queue-control storage is additional. `diag_vprintf_` formats directly into a single `SyslogMsg`
-stack buffer and passes it by reference to `syslog_send_msg()` without duplicating the 256-byte
-frame on the caller stack. Before locking the ring mutex or queueing to Syslog, `diag_vprintf_`
-checks the same task/context predicate (`diag_capture_context_safe_()`, also reused by stack HWM
-sampling) and counts unsafe-context skips under `dropped_lines` instead of invoking FreeRTOS
-mutex/queue primitives from an ISR, critical section or suspended/unstarted scheduler; known
-MQTT credential error redaction on the Serial sink still runs unconditionally.
-RFC5424 facility user severity follows E/W/I/D/V (3/4/6/7), skipping ANSI prefixes; unrecognized
-lines remain info. Firmware boot replay explicitly marks BOOT as INFO and CRASH as ERROR;
-message text alone cannot acquire either replay type. Replay snapshots the live crash report, so
-a dismissed report is not replayed later. Syslog is best-effort and
-[unredacted](SECURITY.md#syslog-and-diagnostic-export).
+Mirrors console lines to the RAM ring and a fixed `24`-item queue (`SyslogMsg`: `256 B` payload + `2 B` length = `258 B`). `diag_vprintf_` formats directly into one stack `SyslogMsg`, checks `diag_capture_context_safe_()` (also used by stack HWM sampling) to skip ISR/critical/nonrunning-scheduler contexts under `dropped_lines`, and runs unconditional MQTT URI error replacement on Serial. RFC5424 facility `user` maps `E/W/I/D/V` → `3/4/6/7` (unrecognized → info; boot replay marks `BOOT` INFO, `CRASH` ERROR from live snapshot so dismissed crashes never replay; best-effort, [unredacted](SECURITY.md#syslog-and-diagnostic-export)).
 
-The ring lock covers bounded copies and sink snapshot only; invoke sinks after unlock. Chunked
-exports bind append count and clear epoch, stop on generation changes, discard a wrapped first line
-and redact overlong logical lines as a whole. Recognized complete V1 library records and application records containing a known identifier
-marker flatten embedded line breaks in the ring copy. A boot-installed sink replaces known credential-bearing MQTT
-URI parse errors before every output even if the ring mutex fails; other raw Serial/Syslog records
-retain their bytes. The boot owner publishes mutex and previous-sink handles atomically; each
-consumer snapshots its handle once. Export limits live in
-[API](API.md#diagnostic-export-and-heap-trend). Configuration changes persist then reboot.
-
-DNS resolve/reprobe is throttled to about 10 s. Delivery requires resolution, not the advisory
-ARP/ICMP result. For local-subnet collectors, `syslog_ping_host()` checks subnet membership via
-`tk::net_active_netif()` / `esp_netif_get_ip_info()` and executes the `etharp_find_addr()` lookup
-inside lwIP's owning `tcpip_thread` via `esp_netif_tcpip_exec()`. Hard route/link errors
-re-resolve; transient resource errors keep ordinary cadence.
-Log only failure/recovery transitions; reject the forwarder's own `syslog:` lines to prevent loops.
-`syslog_start_gate.hpp` publishes the process-lifetime queue only after task creation succeeds;
-a scheduled consumer waits until commit, and cancelled unpublished resources unwind safely.
+Ring lock covers bounded copies and sink snapshots only (sinks run after unlock; chunked exports bind append count + clear epoch, drop wrapped first lines, redact overlong lines whole; recognized V1 library and identifier-bearing app records flatten embedded CR/LF in the ring copy; boot sink replaces known MQTT URI parse errors before all sinks even if ring lock fails; [API](API.md#diagnostic-export-and-heap-trend)). DNS resolves/reprobes every ~`10 s` (delivery needs resolution, not advisory ARP/ICMP); local collectors probe ARP inside lwIP `tcpip_thread` via `esp_netif_tcpip_exec()`, logging only transitions and rejecting `syslog:` lines to prevent loops. `syslog_start_gate.hpp` publishes the process-lifetime queue only after task creation succeeds.
 
 ## Heap-exhaustion watchdog (last-resort escalation)
 
-`heap_supervisor.cpp` is the sole heap sampler and recovery owner. Its essential task starts after
-consuming the typed reboot reason and obtaining BootGuard's verdict, before optional Syslog,
-Ethernet or a non-returning setup portal. It needs no Vehicle handle or lock, so Booting, portal,
-SafeMode, Fatal and a stalled/dead vehicle loop cannot disable the critical decision. Every 30 s
-it samples INTERNAL 8-bit largest block: below 4 KiB for five minutes requests restart, one healthy
-sample resets the run. OTA busy does not clear critical elapsed time. A continuous episode grants
-at most 300000 ms writer grace from its first critical sample; only an actual INTERNAL largest
-block of at least 4096 bytes resets it. Clock regression/expiry is sticky through new attempts.
-After grace expires, a busy writer receives an abort request; the supervisor cannot steal its owner
-or restart before writer quiescence is acknowledged. A network-only cleanup quarantine cannot
-postpone the existing admitted restart. `ota_is_busy()` is atomic state, not a status copy.
-The existing hold uses wrap-safe low-32-bit milliseconds from the 64-bit monotonic timer; late
-samples retain elapsed critical time. Healthy-maintenance freshness does not shorten that hold.
+Subsystem teardown cannot reliably reclaim fragmented live heap while callbacks own resources, so bounded local recovery handles transient OOM and a capped recorded restart handles sustained failure.
 
-The same samples feed the optional retained trend after critical evaluation. Its mutex is prepared
-before task/readers start; cyclic recording uses checked zero-wait acquisition, dropping a sample
-when contended. CRC/layout, retained carry and saturated `logic/uptime.hpp` seconds are unchanged.
-No network, storage or logging occurs under the trend's leaf lock. Optional failures cannot bypass
-critical evaluation. Periodic INFO logs preserve the historical 8-bit `free`, `largest_block` and
-`min_free` fields beside the decisive `internal_largest`; `supervisor_min_stack` labels the
-supervisor's own stack observation separately from Vehicle minima.
+`heap_supervisor.cpp` starts after BootGuard before optional Syslog/Ethernet/portal, needing no Vehicle handle/lock (survives stalled/dead vehicle loop, portal, SafeMode, Fatal). Every `30 s` (`kRecoverySampleMs`), it samples INTERNAL 8-bit largest block: `<4096 B` (`4 KiB`) for `300000 ms` (`5 min`) requests restart; any sample `>=4096 B` resets elapsed time (wrap-safe monotonic ms; `ota_is_busy()` does not reset critical elapsed time, and max `300000 ms` writer grace applies from first critical sample before requesting writer abort without stealing its owner or restarting pre-quiescence; cleanup quarantine never delays an admitted restart).
 
-Restart needs an actual FaultRestart lease, a fresh post-CAS INTERNAL/OTA check, raw Stable
-verification and two confirmed commits: one unit in the shared `boot_fails` ledger, then the
-separate `reboot_why=heap:<n>` diagnostic. All runtime modes use the
-[shared restart ledger](#boot-loop-safe-mode); that section owns its five-unit cap, SafeMode
-admission and boot classification. Missing live,
-malformed, unreadable or unconfirmed counter state grants no reset. A lower visible count cannot
-erase the RAM mirror's confirmed floor. A failed reservation or final reason consumes the
-five-minute write-retry interval; a confirmed reservation is never undone after reason failure.
-
-Failed strong CAS reports its observed owner. Precommit exits release only their own lease.
-After the final confirmed reason, the lease is sealed across logging, the 300 ms Syslog yield,
-throws and an unexpectedly returning restart; the task parks rather than repeating the effect.
-Pending/unknown image state never restarts or becomes confirmed through fault recovery.
-The two commits are not a power-loss transaction: a unit may be consumed without a physical
-reset, and no rollback guarantee applies across old firmware, a known Clean exit or shared-NVS
-changes.
-
-`heap:<n>` keeps its consecutive-heap diagnostic meaning and immutable boot record. The small
-task-local streak can refuse an invalid seed but grants no independent allowance. A confirmed
-shared zero after the qualified 30-minute run is required before refilling it. Neither clear
-reopens the already-closed automatic vehicle activity window. Known Clean boots and later
-explicitly admitted foreground commands retain their separate admission policy.
-Only the configuration pointer and by-value diagnostic seed occupy the static startup record;
-mutable supervisor policy stays on its allocated task stack. Stack/frame and actual INTERNAL
-margin remain separate measurements. Degraded logs share one first/then-five-minute cadence,
-independent of owner changes and storage retries.
-
-### Why a restart, and not in-place recovery
-
-Subsystem teardown cannot reliably reclaim fragmented live heap while callbacks still own resources.
-Use bounded local recovery for transient OOM and the capped, recorded restart only for sustained
-failure. The watchdog's recovery operation must not create a vehicle-draining boot loop.
+Samples feed the `.noinit` retained trend after critical evaluation under a zero-wait mutex (no network/storage/logging under lock; optional failure never blocks watchdog; INFO logs report `free`, `largest_block`, `min_free`, `internal_largest` and separate `supervisor_min_stack`). Restart requires a `FaultRestart` lease, fresh post-CAS INTERNAL/OTA check, raw `Stable` verification and two confirmed commits (`tesla_cfg/boot_fails` increment, then `reboot_why=heap:<n>`, using the [shared restart ledger](#boot-loop-safe-mode); missing/unreadable counter refuses reset; failed reservation/reason waits `5 min` retry; confirmed reservation is never undone; sealed lease parks across logging, `300 ms` Syslog yield and returning restart; Pending/unknown never confirms or restarts; confirmed 30-min healthy clear resets the diagnostic streak without reopening closed vehicle windows).
 
 ## WiFi / LAN connectivity
 
-`net.cpp` owns both transports; `net_link.hpp` derives the active one from leases, with Ethernet
-priority. Both leases may coexist after hot-plug. WiFi RSSI/standard queries require a WiFi lease;
-each transport keeps its own gateway-reachability baseline.
+`net.cpp` owns WiFi and W5500 Ethernet; `net_link.hpp` selects the active transport from leases (Ethernet preferred; both may coexist on hot-plug; each keeps its own gateway-reachability baseline).
 
-### Which transport comes up
-
-ESP32-S3 probes W5500 candidates in configured order. Cache T-Dongle detection before any
-W5500 pin drive: its display shares GPIO5 with the first W5500 candidate. Every candidate must audit
-all SPI and auxiliary INT/RST pins it touches against **every later board**, not only earlier mappings. After a positive probe, resources remain in one startup record until activation.
-Before the first start attempt, cleanup releases resources only after each prerequisite succeeds;
-an unconfirmed step retains the remaining resources and fails boot closed. Once start has been
-attempted, cleanup requests a best-effort stop and retains the entire graph for the existing fatal
-boot path. A successful stop does not prove that every pending RX callback has exited, so handlers,
-driver, MAC/PHY, netif, event group and SPI ownership remain intact until reset. This path neither retries
-startup nor falls back to WiFi. Normal active fallback retains the driver for later cable takeover.
-
-No PHY link falls back after 4 s; link-without-lease waits up to three 20 s intervals. A wired
-boot that obtains DHCP before fallback never initializes WiFi or consumes a trial-credential backup. W5500 polling
-uses 10 ms, no INT/RST pins; the component is S3-only. Ethernet route priority 128 wins off-subnet
-traffic; on-subnet lwIP uses the first registered matching netif, so hot-plug may still use WiFi.
-Board mappings are owned by [User guide](USER_GUIDE.md#wired-networking-optional-esp32s3).
-
-### Keeping the link up
-
-Before any successful lease, the 30 s boot window, or ten fast WiFi failures within it, ends the
-boot attempt. Without a running WiFi station or a successfully started Ethernet driver the setup
-portal waits for the form, including after Ethernet construction fails. With a started Ethernet
-driver but no running WiFi station it instead waits for a late wired lease,
-applies the same AP limits below and makes no station attempts. Closing that AP stops and
-deinitializes its WiFi driver before wired boot continues. With
-a running WiFi station the portal uses APSTA and keeps retrying stored credentials in the background
-(`logic/setup_portal.hpp`): first after 30 s, then with doubling backoff up to 5 min. Before the
-30 min open-time cap this policy starts no new attempt while a phone is on the setup AP. If the
-boot window timed out before the ten-failure budget was spent, the station event handler can
-still use its remaining retries; the portal does not suspend that owner. Once a lease (WiFi or wired)
-exists, the portal is torn down and the boot continues in place. The open AP closes after 10 min
-without a client and 30 min after opening; retries continue. A failed AP close is retried with the
-same backoff, and the boot does not continue while the AP is up. Nothing here reboots: a timed restart would revert a pending OTA image,
-defeat the crash counter and re-seed the vehicle window. A proven WiFi lease permits indefinite
-event-driven WiFi reconnect; Ethernet alone does not prove the radio credentials. A wired lease
-pauses redundant WiFi retries, and cable loss rearms an already-started station. A pending WiFi
-trial consumes its backup only after that WiFi attempt succeeds, never after wired rescue or an
-unpersisted rollback. The 30 s gateway watchdog recovers after two failures only if the link
-claims up and that transport's gateway answered at least once. Never-answering ICMP is unusable
-evidence. Probe setup errors and incomplete transmissions without a reply do not count as failed
-checks. A missing lease or gateway, or a completed probe with every request sent and no replies,
-indicates unreachability.
-Recovery disconnects WiFi (the event handler reconnects) or restarts Ethernet; it never reboots.
-Repeated unchanged MQTT/gateway failures log on transitions and at most hourly thereafter.
-Configuration-read failures surface as service errors; valid legacy configuration remains supported.
-
-Ping state/semaphores are persistent. Each asynchronous session owns a generation. Timeout requests
-stop and waits a second bounded interval; without matching end, quarantine as PendingEnd. No handle
-delete/reuse/new generation until its worker ends; stale callbacks cannot complete a replacement.
-
-Gateway proof is bound to transport, lease generation and gateway IPv4. Link-down/new-IP changes
-reset the failure streak and invalidate in-flight verdicts, even if the next gateway IP is equal.
-A watchdog recovery creates a new lease; it must answer once before another recovery. A new ghost
-association that never answers therefore stays unrecovered rather than inheriting stale proof.
+- **Bring-up (ESP32-S3 W5500 + fallback):** Cache T-Dongle detection before driving any W5500 pin (GPIO5 display conflict); audit every candidate's SPI/INT/RST pins against all later boards. Before first start, failed prerequisites clean up only confirmed steps; after start attempt, cleanup does best-effort stop and retains the graph until reset for fatal boot (no WiFi fallback on fatal init). Normal fallback triggers after `4 s` without PHY link or `3 × 20 s` DHCP intervals (wired DHCP before fallback skips WiFi init and preserves trial backup). W5500 polls at `10 ms` (S3-only, no INT/RST); Ethernet route priority `128` wins off-subnet traffic (on-subnet lwIP uses first matching netif; [board mappings](USER_GUIDE.md#wired-networking-optional-esp32s3)).
+- **Portal, reconnect & gateway watchdog:** Boot tries WiFi for `30 s` or `10` fast fails before portal. Without a WiFi STA or started Ethernet driver, the portal waits until saved; with Ethernet driver and no STA it waits for a wired lease under the AP limits below (closing AP stops/deinits WiFi before wired boot continues); with STA it runs APSTA (`logic/setup_portal.hpp`) retrying credentials at `30 s` then doubling to `5 min` (pauses new attempts while a client is on the AP before the `30 min` cap; STA event handler retains unused retries). Any lease tears down the portal in place (open AP closes after `10 min` idle or `30 min` total; close failures retry with backoff; boot waits while AP is up; never reboots here). A proven WiFi lease enables endless event-driven reconnect (wired lease pauses WiFi; cable loss rearms STA; WiFi trial backup consumes only on WiFi lease). The `30 s` gateway watchdog recovers (disconnects WiFi or restarts Ethernet, never reboots) after `2` completed no-reply probes when link is up and that exact `(transport, lease_generation, gateway_IPv4)` previously answered at least once (link-down/IP-change clears streak; ping uses persistent generation-owned state with `PendingEnd` quarantine on double-timeout until worker exit).
 
 ## Sleep / link-state (the single source of truth)
 
-`VehicleController::link_state()` supplies the web UI, `/status`, MCP, MQTT, the
-`wake_up` decision and the unreachable override of the REST `charging_state`:
+`VehicleController::link_state()` drives web UI, `/status`, MCP, MQTT, `wake_up` and unreachable `charging_state`:
 
 | State | Proof |
 |---|---|
-| AWAKE | Live Infotainment telemetry younger than 60 s |
-| ASLEEP | No live data; uninterrupted VCSEC ASLEEP held about 120 s and BLE reachability younger than 150 s |
-| IDLE | Reachable within 150 s, without proven sleep or fresh Infotainment data |
-| UNREACHABLE | No BLE reachability within 150 s and no live Infotainment data within 60 s |
+| `AWAKE` | Live Infotainment telemetry `<60 s` old |
+| `ASLEEP` | No live data; uninterrupted VCSEC `ASLEEP` held `~120 s` and BLE reachability `<150 s` |
+| `IDLE` | Reachable within `150 s`, without proven sleep or fresh Infotainment data |
+| `UNREACHABLE` | No BLE reachability within `150 s` and no live Infotainment data within `60 s` |
 
-Before first evidence the state is unknown/omitted. Raw VCSEC AWAKE cannot prove AWAKE; raw ASLEEP
-requires debounce; AWAKE and UNKNOWN both reset its run (`next_asleep_since`/`vcsec_asleep_proven`).
-UI labels retained readings as last known; unreachable/unknown offers no action.
-Active-window polling needs recent command or fresh charging contact; stale cached charging cannot
-keep it open. Non-waking VCSEC `GET_STATUS` health checks outside that window must not open Infotainment or wake.
-The request is plaintext; a successful response alone does not prove session authentication.
-
-`ble_phase.hpp` supplies connecting/waiting deadlines together with rounded-up seconds; connecting
-wins overlap, and zero means now. The C++ `ble_row.hpp` presenter has shipped-JS parity. Scanning is
-not a phase input. The no-VIN listing scan, warm-up connect and manual scan do not arm countdown
-deadlines. Local countdowns stop on feed loss.
-
-Connection scheduling uses caller deadlines, a 15 s warm-up throttle and 30 s supervisor idle
-after each health attempt. Automatic same-key enrollment additionally reserves its own bounded
-backoff. There is no global explicit-wake debounce or exponential reconnect gate; a synchronous
-GAP connect-start failure resumes scanning while connect intent remains. Foreground waiters impose
-their own deadline; the direct warm-up connect does not arm one.
-
-Ordinary telemetry readers use caches. `body_controller_state` is an explicit live foreground
-VCSEC query: it may connect, establish a session and send plaintext `GET_STATUS` without requesting
-a wake. `/status` can save an unknown guarded `paired_at` once and query local HCI RSSI. These are
-exceptions to cache-only wording, not evidence of fresh authenticated vehicle acceptance.
-
-Failure classification uses the freshest valid matching target slot (`connectable_us`, tie-broken by
-`last_us`) observed in the current attempt: no valid advert (including zero timestamps) means out of
-range, non-connectable means BLE limit, connectable-but-failed means connection failure. Separate
-90 s history drives the UI. Background logs report first cause, changes and hourly repeats;
-foreground failures always report. Named SCAN_RSP cannot freshen a stale primary connectability bit.
-Health/enrollment timeout policies are distinct from foreground command timeouts.
+Pre-evidence state is unknown/omitted. Raw VCSEC `AWAKE` never proves `AWAKE`; `AWAKE`/`UNKNOWN` reset `ASLEEP` debounce (`next_asleep_since`/`vcsec_asleep_proven`). Plaintext `GET_STATUS` probes outside the active window must not open Infotainment or wake (and do not prove session auth). `ble_phase.hpp` supplies `connecting`/`waiting` deadlines (`connecting` wins overlap; `0` = now; `ble_row.hpp` matches shipped JS; listing/warm-up/manual scans arm no countdown). Connection scheduling enforces caller deadlines, `15 s` warm-up throttle, `30 s` supervisor idle after health probes, and auto-enrollment backoff (no global explicit-wake debounce; GAP connect-start fail resumes scanning). Exceptions to cache-only reads: `body_controller_state` (foreground plaintext `GET_STATUS`) and `/status` (saves unknown guarded `paired_at` once; queries local HCI RSSI). Failure classification uses freshest valid target advert (`connectable_us`, tie-broken `last_us`: none = out of range, non-connectable = BLE limit, connectable-but-failed = connect fail; `90 s` UI history; named `SCAN_RSP` never freshens stale primary connectability).
 
 ## Startup and recovery
 
 ### Startup failure policy (normative)
 
-`runtime_admission.hpp` permits Booting→Ready only after all essential services and both task
-allocations succeed. SafeMode/Fatal are terminal. Vehicle-active HTTP/MCP and commands fail 503
-before Ready; OTA health cannot spend rollback on partial boot. NimBLE admission also requires
-bounded host-sync acknowledgement; timeout stays terminal against late callbacks. Any post-admission
-host reset or loss of sync blocks confirmation.
-
-Essential: NVS, controller primitives/tasks, network primitives/watchdog, NimBLE, primary HTTP
-registration, early heap supervisor and OTA gate task. Fatal PendingVerify yields while a temporary
-operation owner is held, then freshly queries metadata under its own FaultRestart lease and marks
-invalid without confirmation. An uncertain SDK rollback effect retains the lease; Stable/unknown
-metadata releases it and parks with existing diagnostics rather than entering a reboot loop.
-VIN-journal repair and automatic WiFi rollback hold ConfigRestart across their entire mutation and
-committed restart; neither can confirm an image. Initial-key recovery retains its existing identity
-owner without recursively acquiring another lease. Optional MQTT and Syslog
-contain start failures, unwind partial resources and report disabled status.
-
-Fatal diagnostics use only the sinks already started: an NVS failure can halt before networking,
-Syslog or HTTP exists. Retain the serial boot record and its failed component; a missing web UI
-does not distinguish that halt from a network fault. See [recovery steps](USER_GUIDE.md#safe-mode-and-fatal-startup).
+`runtime_admission.hpp` transitions `Booting → Ready` only after all essential services (NVS, controller primitives/tasks, network/watchdog, NimBLE host-sync ack, primary HTTP, early heap supervisor, OTA gate) and both vehicle tasks (`vehicle_loop`, `auto_pair`) succeed (`SafeMode`/`Fatal` are terminal; HTTP/MCP vehicle routes fail `503` pre-Ready; post-admission host reset/sync loss blocks confirmation). Fatal `PendingVerify` yields past temporary owners, re-queries under `FaultRestart`, and marks invalid without confirmation (uncertain rollback retains lease; `Stable`/unknown releases and parks). VIN-journal repair and WiFi rollback hold `ConfigRestart` across mutation + reboot without confirming images; initial-key recovery keeps its identity owner. Optional MQTT/Syslog contain failures and degrade cleanly; pre-HTTP `Fatal` logs only to available sinks ([recovery steps](USER_GUIDE.md#safe-mode-and-fatal-startup)).
 
 ### Boot-loop safe mode
 
-Four shared unhealthy-restart units before a qualified 30-minute normal run latch recovery:
-networking, web UI and OTA remain, while BLE, vehicle, auto-pair and MQTT stay down. The existing
-canonical-decimal `tesla_cfg/boot_fails` record is the common ledger, saturating at 100. Fault
-boots increment even beside a heap breadcrumb; verified heap SW boots preserve their prior
-charge. Non-Clean legacy enrollment takes the maximum of the verified old counter and heap
-streak before charging a current fault. This conservative floor cannot reconstruct the unknown
-historical sum; the single five-unit bound starts at that enrollment point. No new NVS key or
-encoding is introduced. Counter read/write/type/parse or exception failure enters SafeMode;
-unknown reset/reason evidence cannot lower a verified count or grant automatic recovery. Reason
-Error also vetoes healthy clear. Known Clean configuration/OTA/power/reset exits still require
-a valid counter read and confirmed zero commit.
+`kBootFailThreshold = 4` unhealthy restarts before a qualified `1800 s` (`30 min`) normal run latches `SafeMode` (network, UI, OTA stay up; BLE, vehicle, auto-pair, MQTT stay down). `tesla_cfg/boot_fails` (canonical decimal, saturates at `100`) is the shared ledger: faults increment even beside a heap breadcrumb; verified heap SW boots keep prior charge; non-Clean legacy enrollment floors at `max(old_counter, heap_streak)` before charging (`5`-unit bound starts there); counter/parse/exception failures enter `SafeMode`; unknown resets or `Reason Error` veto clears; known Clean exits require valid read + confirmed zero.
 
-`logic/heap_supervision.hpp` qualifies recovery maintenance from 64-bit monotonic observations:
-Ready acquired before any BLE singleton read, current host sync, zero sticky host resets, a successful
-Vehicle iteration within 60 s, a network lease, INTERNAL largest block at least 4 KiB and no OTA.
-Sleeping/unpaired operation is eligible without a probe or wake. Known runner/parse failures do not
-publish successful progress; a terminal vehicle boundary first marks Fatal. Missing, backward,
-ineligible or more-than-60-second-gapped samples restart this healthy interval.
-
-Only this full interval can authorize the pending shared-counter clear. The actual HealthCommit
-owner, a second fresh health/elapsed check and a valid present counter precede the durable zero;
-only its confirmed success refills the RAM mirror and diagnostic streak. Failed/throwing or
-false-visible commits stay pending and retry no faster than five minutes. SafeMode, portal,
-Fatal, stale progress and raw uptime earn no clear. A normal boot may complete this healthy
-repair after a failed reservation/reason, without changing its live runtime admission to
-pseudo-SafeMode. Threshold four governs the next boot's admission.
-
-From verified zero, alternating heap/fault events share five units: H/F/H/F/H reaches SafeMode
-at four, permits the last Stable heap recovery at five, then refuses another. An all-heap path
-has the same cap; an actual fault consumes that same remaining credit. This bounds the cited
-loop when its fault-producing work is disabled in recovery. It cannot prevent externally forced
-resets, unrelated faults still occurring in SafeMode, later faults after a fully qualified
-healthy interval, or explicit known Clean recovery exits. Host multi-boot tests preserve one
-fake durable store and execute the actual startup, reservation and owner programs; they are not
-physical power-cut or live-vehicle evidence.
-
-The supervisor uses a 3072-byte task stack. Its static state, task/TCB allocation, startup
-overlap, INTERNAL largest block and own runtime minimum require separate measurement. Repeated
-resets or firmware rollback do not repair shared NVS. Preserve failure evidence and follow the
-[recovery steps](USER_GUIDE.md#safe-mode-and-fatal-startup).
+`logic/heap_supervision.hpp` requires continuous `64`-bit monotonic samples (`<=60 s` gaps, else interval resets): `Ready` pre-BLE-read, current host sync, zero sticky host resets, successful `vehicle_loop` iteration within `60 s`, network lease, INTERNAL largest `>=4096 B` and no active OTA (sleeping/unpaired eligible without probe/wake; runner/parse failures do not count as progress; `Fatal` marks terminal first). Only a completed `1800 s` run lets `HealthCommit` re-check health + counter and write durable zero (refilling RAM mirror/streak; failures retry no faster than `5 min`; `SafeMode`/portal/Fatal/uptime-only never clear). From verified zero, alternating heap/fault boots share 5 units (`H/F/H/F/H` hits `SafeMode` at 4, allows one final Stable heap recovery at 5, then refuses; does not block external resets, unrelated SafeMode faults, or Clean exits; [recovery steps](USER_GUIDE.md#safe-mode-and-fatal-startup)).
 
 ### Live stack-headroom evidence
 
-`stack_watch.cpp` caches current-task historical high-water samples in 25 explicit context lanes.
-The 24-byte bank publishes packed lanes with strong compare-exchange, recomputing after contention.
-On the single-core C3, the pinned SDK implements 32-bit atomics with short interrupt-masked POD
-operations; other targets require always-lock-free 32-bit atomics. Stack queries happen before
-publication, and atomic operations perform no allocation, logging or task-mutex wait.
-The four original aliases retain their names; values are conservative 256-byte lower bounds,
-measured zero is distinct from unknown, and saturation means at least 15872 bytes. Consumers emit the
-adjacent `stack_min_free_quantum_bytes:256` metadata and never use the diagnostic bank as health,
-restart or command admission. `test/stack_context_hook_owners.json` owns the exact entry-to-lane
-routes (`test/test_stack_context_hooks.py` pins their count), including separate fixed
-PingNet/PingSyslog callbacks without a larger callback argument.
-Actual task entries, iteration scopes and explicit no-unwind delete/restart samples complement
-callback exit scopes placed before local guards. Inner BLE enqueue-only adapters remain unchanged
-and are covered by their outer NimBLE task callbacks. A logger sample is a diagnostic aggregate,
-not proof of an otherwise unregistered caller task: its exit helper refuses ISR, masked-critical,
-nonrunning-scheduler and missing-current-task contexts before scanning. The pinned own-stack scan
-and atomic update chain performs no logger, allocator or application-lock operation; no recursion
-flag/TLS or foreign task handle is added. Unsafe/unexercised contexts remain unknown. Added scan
-work, caller-held SDK-lock cost, task frames, RAM/Flash and measured target minima require their
-own acceptance; configured stack sizes, finite source checks and host measurements cannot prove
-them. The supervisor's separate exact own-stack field keeps its existing semantics.
-All 25 contexts are present in status and MQTT; never-sampled contexts are null. A measured
-zero lower bound represents 0–255 free bytes and does not by itself prove stack overflow.
-The OTA network task has its own lane. Parser callbacks execute in their coordinator caller
-and use a separate OtaParser entry-context aggregate, not the network-task lane.
-Retrospective minima and compiler frame baselines prove different things. Bench policy floors are described in the
-[test guide](../test/README.md#whats-not-covered-by-design).
+`stack_watch.cpp` records current-task high-water minima across `25` context lanes packed into a `24 B` atomic bank via strong CAS (C3 uses SDK interrupt-masked 32-bit atomics; other targets require lock-free 32-bit atomics; stack scans precede CAS with zero allocation, logging or mutex waits). Values are conservative `256 B` lower bounds (`0` = `0–255 B`, `null` = unsampled, `>=15872` saturates; consumers emit `stack_min_free_quantum_bytes:256` and never use the bank for health/restart/command admission; supervisor keeps its separate exact own-stack sample). `test/stack_context_hook_owners.json` (`test/test_stack_context_hooks.py`) pins entry-to-lane mappings including fixed `PingNet`/`PingSyslog` callbacks. Task entries, loop scopes and pre-delete/restart hooks complement callback exit scopes; logger exit refuses ISR/critical/nonrunning-scheduler/no-task contexts and aggregates caller tasks (`OtaParser` likewise aggregates coordinator-caller parser callbacks, separate from `ota_net`).
 
 ### Clock authority and session establishment
 
-At boot the firmware restores a validated Unix-clock estimate when available. BLE sessions are
-established in RAM through the normal authenticated SessionInfo exchange after startup. Stored
-SessionInfo records continue to supply durable pairing evidence. Resuming a session across
-reboots would require a trusted local capture time and the current counter for that vehicle epoch.
-[ADR-0005](adr/0005-tesla-ble-seam.md) records the session policy.
+Boot restores a validated `last_time` checkpoint when below the floor (`1700000000`). BLE sessions establish in RAM via `SessionInfo` (stored `SessionInfo` provides durable pairing evidence; [ADR-0005](adr/0005-tesla-ble-seam.md)). Durable `key_created`, `paired_at` (first NTP-authorized status observation of stored session, not pairing event; failed saves retry later) and MQTT `boot_time` require `clock_is_authoritative()` (`time_sync.hpp`), set only by validated NTP (browser `/set_time` is non-authoritative and never writes `last_time`; restored checkpoints are non-authoritative; historical plausible dates remain readable without invented provenance). Date getters require `(1600000000, ceiling)` (`ceiling` = `year + 10` from build date, or `2033-01-01` from `2023` fallback when build date is omitted; browser/NTP floor is `1700000000`; values at/beyond ceiling are rejected).
 
-Durable `key_created`, `paired_at` and MQTT `boot_time` require an acquired
-`clock_is_authoritative()` before sampling wall time (`time_sync.hpp`). Only a validated successful
-NTP application establishes this boot's authority. Browser time is a temporary estimate; it neither
-writes `last_time` nor permits durable dates. A restored checkpoint is also non-authoritative.
-Historical plausible dates have no stored source marker and remain readable; no provenance is
-invented for them. Date getters require canonical decimal seconds above 1600000000 and below
-the boot-time plausibility ceiling. Normal reproducible builds omit the app date, selecting the
-fallback year 2023 and an exclusive **2033-01-01** ceiling; builds with a valid date use its year
-plus ten. NTP, browser time and durable-date reads at or beyond the ceiling are rejected. The
-ceiling must be revised before 2033. The stricter clock/browser floor remains 1700000000.
-`paired_at` names the first status observation of a stored session with NTP time, not the vehicle's
-pairing event. A failed metadata save may be retried on a later status read.
-
-The strong IDF `sntp_sync_time` extension replaces the pinned weak clock write. NTP and browser
-writers share one boot-initialized static operation mutex; NTP applies once and commits its authority
-before release, so a later browser writer cannot overwrite that commit. Only IMMED mode is used.
-The 100 ms admission wait is not an operation deadline: libc timekeeping locks can wait indefinitely.
-Early `gettimeofday` initializes libc's private locks before producers; that SDK bootstrap can
-allocate and abort on OOM. No storage, logging or network operation runs under the application clock
-gate. After releasing the gate on lwIP `tiT`, `sntp_sync_time` updates SNTP status, publishes the
-synced second count atomically with release ordering, and emits its sync/error status log
-(`ESP_LOGI`/`ESP_LOGE`); checkpoint NVS I/O, time formatting and checkpoint warning logs never run
-on `tiT` and are drained by `heap_supervisor` via `clock_service_ntp_checkpoint()` (with bounded
-`try/catch` containment). The hook catches exceptions before returning to C; failed sync cannot
-clear prior authority.
-
-Checkpoint restore validates the full decimal value/window and applies it only while the warm clock
-is below the clock floor, checking the syscall result. Successful NTP samples offer a checkpoint on
-first sync and after six hours since the last confirmed save, with at least five minutes between
-attempts. Existing SNTP callbacks publish checkpoint opportunities to `heap_supervisor`; there is
-no added task/timer or tight retry. The attempt is recorded before fallible work and save success
-only after storage confirms it. Checkpoint NVS/string/log work follows clock-gate release on
-`heap_supervisor`.
+`sntp_sync_time` (on lwIP `tiT`) shares a static boot mutex with browser time (`IMMED` mode, `100 ms` admission wait, NTP sets authority once before release; early `gettimeofday` initializes libc locks before producers; no storage/logging/time-formatting on `tiT`), updates atomic synced seconds with release ordering, emits sync/error log, and defers checkpoint NVS/formatting/logs to `heap_supervisor` via `clock_service_ntp_checkpoint()` (`try/catch` contained; first sync + every `6 h`, `>=5 min` retry spacing; records attempt before fallible work and success only after NVS confirm; failed sync never clears authority).
 
 ## Pairing lifecycle / invalidation
 
-Pairing requires a plausible 17-character VIN. Without it, the supervisor idles and listing-only
-scans show nearby cars without connect/enrol. The supervisor probes status before automatically
-sending the existing Charging Manager key. There is no manual enrollment endpoint or UI action.
-See [User guide](USER_GUIDE.md#pairing-and-identity).
+Requires a 17-char VIN (else supervisor idles and scans list-only; no manual enrollment endpoint; [User guide](USER_GUIDE.md#pairing-and-identity)). `paired` = stored VCSEC session (not fresh car acceptance). Remote faults/command errors set volatile `reauth` without erasing sessions or rotating keys; `poll_existing_key_()` invalidates only RAM VCSEC peer/runner state (`invalidate_vcsec_ram_session_()`, failing closed on lock timeout, keeping NVS and Infotainment intact so live sessions renegotiate `SessionInfo`; healthy probe clears `reauth`). Confirmed session absence or persistent recovery hint allows same-key enrollment via `logic/auto_enrollment.hpp` (`60/120/240/300 s` pre-I/O backoff, unchanged by healthy/hint oscillation; rechecks VIN/runtime/key/session under command FIFO + Stable OTA gate; uses `Background`, `NoWakeFail`, zero immediate BLE retries, no wake/Infotainment; NVS existence probes cache while read errors retry). Forced keygen and VIN changes clear sessions/cache (changed VIN drops BLE MAC and reboots; same VIN no-ops).
 
-`paired` means a VCSEC session is stored, not that the car has freshly accepted it. Remote status
-faults and command error text set a volatile `reauth` hint; they never erase sessions or rotate
-the key. When that hint is active, `poll_existing_key_()` invalidates only the in-memory VCSEC peer
-and runner session before probing (`invalidate_vcsec_ram_session_()`), failing closed on lock timeout
-while preserving NVS storage and Infotainment state so a usable RAM session still renegotiates
-`SessionInfo` with the vehicle. A successful health response clears only the hint, without proving
-authenticated acceptance.
-After a status probe, positively established session absence or a persistent recovery hint permits
-same-key enrollment. Both durable and usable RAM sessions suppress enrollment without a recovery
-hint, so failed session persistence alone cannot resubmit the key. Storage or runtime-snapshot
-errors fail closed. `logic/auto_enrollment.hpp` reserves backoff before
-I/O (60, 120, 240, then 300 seconds), including unconfirmed sends and exceptions. Healthy/hint
-oscillation does not reset it. The sender rechecks VIN, runtime/key/session state under the command
-FIFO and holds Stable-only OTA exclusion through transmission. It uses Background provenance,
-NoWakeFail and zero immediate BLE retries; it never opens Infotainment or requests a wake.
-Successful local transmission does not prove vehicle approval. Forced key generation and changed VIN are explicit identity changes
-that clear sessions/cache; a changed VIN also forgets the BLE MAC and reboots. Same VIN is a no-op.
-Successful NVS existence probes are cached; read errors retry instead of becoming absent.
+- **Cached recovery & `AutomaticCommitReload`:** `logic/runtime_admission.hpp` packs admission state + first coarse `fatal_component` into one atomic byte (`boot_fatal` publishes before rollback/diag); `logic/identity_recovery.hpp` feeds HTTP/MQTT `identity_state` (cache-only; `ok` = Ready without known local recovery block, not usable key/session/car acceptance). Only an ambiguous commit on the locked automatic first-key path publishes `AutomaticCommitReload`: pairing task may trigger one reload after `ConfigRestart` lease, `100 ms` command-mutex check, fresh Ready/identity facts, raw `VALID`/`UNDEFINED` image state, readable `key_rotate` journal, and `Ready → Ready+claim` CAS in that atomic byte (command mutex unlocks before logging/delay/reboot; Fatal winning first refuses; local failure or returning restart parks with sealed lease; never confirms PendingVerify; next boot replays journal recovery and `HaltAfterEmptyRecovery` blocks auto-regen if empty; pre-HTTP recovery requires USB).
+- **`SessionInfo` & availability:** Existing peer requires identical vehicle pubkey + HMAC check with retained secret (even if `session_valid==false`; key mismatch aborts before peer/storage edits; explicit reset clears binding; [ADR-0005](adr/0005-tesla-ble-seam.md#established-session-continuity-2026-10-23)). Verified `SessionInfo` sets RAM peer/tracker before best-effort NVS save (write failure records persistence error without discarding usable RAM session). `logic/session_availability.hpp` publishes `identity_epoch_`-bound status (`session_available` = usable VCSEC RAM; Infotainment availability is diagnostic only; link loss/cleanup/repair clear affected RAM cache; command cancel preserves it; NimBLE posts fixed `LinkUp` only while vehicle task materializes/persists MAC outside shared locks).
 
-### Cached recovery state and automatic commit reload
-
-`logic/runtime_admission.hpp` packs the terminal admission state and the first coarse fatal
-component into one atomic byte. `boot_fatal` publishes that pair before rollback or diagnostic
-work. HTTP and MQTT read the shared facade; `logic/identity_recovery.hpp` gives both the same
-cached identity-state names. Reading these recovery fields does not probe storage, confirm an image or perform
-recovery. `ok` means no known cached recovery block while Ready, not key/session usability or vehicle
-acceptance. The web page reuses its recovery notice for terminal/local identity failures and keeps
-normal existing-key enrolment automatic.
-
-Only an ambiguous commit begun by the actual locked automatic first-key path publishes
-`AutomaticCommitReload`. The pairing task may then reserve one reload after obtaining its own
-`ConfigRestart` lease, a finite 100 ms command-mutex admission, fresh Ready/identity facts, raw
-VALID/UNDEFINED image metadata and the existing readable `key_rotate` journal. After every
-fallible check, an exact Ready-to-Ready+claim CAS in the same atomic byte linearizes this process's
-single reload. Fatal winning first refuses it; a later Fatal remains visible with its first component
-and does not reopen the consumed claim. No new global object, persistent allowance or image
-confirmation is added. Pending, unknown,
-missing journal, a boot already recovering that journal, generic runtime mismatch, VIN transition,
-cleanup or another owner prevents the attempt. The command transaction mutex permits this journal
-read; no Vehicle/leaf cache lock is held. The lease is sealed without throwing immediately after
-the claim, before command unlock or any diagnostic. The command mutex is released before logging,
-delay or restart. If the local reservation unexpectedly fails after the global claim, the sealed
-owner is retained and the caller parks without an effect. Returning/throwing restart also parks;
-neither path releases or retries the consumed admission. No image is marked valid by this path.
-
-There is no new NVS schema, key replacement or direct persistence command in the reload helper.
-The next boot uses the existing journal-recovery policy, which can remove obsolete sessions and
-pairing dates before loading the saved identity. If that recovery leaves no private key, the
-existing `HaltAfterEmptyRecovery` rule prevents automatic regeneration. A recovered boot or a
-runtime mismatch without automatic-commit provenance cannot earn another restart. These rules
-bound this automatic path; they do not prove physical restart, flash durability or identity
-preservation. Pre-HTTP configuration recovery is outside this path and requires its separately reviewed
-USB recovery procedure.
-
-SessionInfo verification selects its domain explicitly. Existing peer material requires the same
-vehicle public key and HMAC authentication with its retained secret, including when only the
-session-valid flag is false. Key refusal precedes peer, availability and storage changes. Explicit
-peer reset still clears the binding; see [ADR-0005](adr/0005-tesla-ble-seam.md#established-session-continuity-2026-10-23).
-A verified SessionInfo establishes the RAM peer and runner tracker before its best-effort NVS
-save. A false return or exception records a persistence error without discarding that usable
-session or retrying the write. A later ordinary SessionInfo can confirm a successful save.
-`logic/session_availability.hpp` defines the bounded per-domain metadata. Vehicle-serialized
-updates publish a cache bound to `identity_epoch_`; readers never inspect a live Peer or NVS.
-Link loss, identity cleanup and authenticated domain repair invalidate the affected RAM cache.
-Ordinary command cancellation preserves it. Temporary identity admission failure hides the cache
-until rollback restores the same identity; a new identity cannot inherit the old metadata.
-`session_available` reports usable VCSEC RAM only. The supervisor, background eligibility and
-UI presentation accepts durable presence or usable VCSEC RAM while retaining its
-existing recovery, sleep, wake and foreground arbitration. Infotainment availability is diagnostic
-only. Public `paired` and its guarded timestamp remain durable facts; persistence errors add no
-manual key action or automatic storage retry.
-
-NimBLE posts fixed LinkUp only. The vehicle task owns GATT-ready generation, materializes the MAC
-after unlock and persists it once outside shared locks. Startup MAC strings stay startup-only.
 ## Configuration durability
 
-MQTT/Syslog target updates are limited to 64 UTF-8 bytes across HTTP and the UI. The version1
-encoder preserves existing targets up to 120 bytes through unrelated saves, including LAN WiFi
-trials and their credential rollback. The unchanged reader retains its 256-byte string sanity
-bound. Short-value wire bytes and CRC/layout are unchanged. Unchanged WiFi retains its no-write
-success after the shared restart/image-state admission. Explicit service edits can shorten one
-target while preserving the other. Setup explicitly replaces WiFi and retires old trial state;
-it creates no rollback trial. An older 64-byte writer cannot save a configuration containing longer
-targets, so a downgrade retaining them remains unsupported. Values above 120 bytes also remain
-unsupported; nothing is silently truncated or disabled.
-
-The encoder owns a private static 512-byte scratch buffer through a nonblocking operation permit.
-Busy/reentrant saves return false before encoding, logging or storage and never touch the owner's
-bytes. Owned exits, including exceptions, wipe the entire buffer through volatile writes before
-releasing the permit. Blob commit and best-effort mirror order are unchanged. This permit waits
-on no lock and acquires no vehicle/cache owner; it is not a leaf cache/result lock. Its permanent
-RAM and compiler frames are separate from measured runtime INTERNAL largest-block margins.
-
-`cfg_load_state()` accepts one complete CRC-checked blob. Only exact absence permits legacy
-per-key loading; present unreadable, CRC/schema-invalid or uncertain blobs fail closed. Saves commit
-one coherent blob entry before best-effort legacy mirrors for downgrade compatibility. A failed
-write/commit leaves durability unconfirmed; it does not prove the previous blob is intact. A mirror
-failure after a confirmed blob commit does not turn that save into a failed operation.
-
-Every read-modify-save route and provisioning uses `cfg_load_for_update()`. With the blob absent,
-**any** unreadable legacy key rejects the whole snapshot and every mutation; an armed VIN journal
-also blocks boot recovery. Explicitly empty legacy values remain valid. Never replace a committed
-identity/settings snapshot with stale mirrors or a partially read legacy configuration.
+HTTP/UI cap new MQTT/Syslog targets at `64` UTF-8 bytes; ConfigBlob v1 preserves existing targets up to `120 B` across unrelated saves (WiFi trials/rollback included; reader bound stays `256 B`; >`120 B` unsupported, never silently truncated; setup replaces WiFi and retires trial state without rollback; downgrade to an old `64 B` writer with >`64 B` targets is unsupported). Encoder uses a private static `512 B` scratch buffer guarded by a nonblocking permit (no wait/vehicle/cache lock; busy returns false; all exits wipe via `volatile`). `cfg_load_state()` accepts one CRC-checked blob (legacy per-key load runs only when blob is strictly absent; corrupt/unreadable blobs fail closed); `cfg_load_for_update()` rejects the whole snapshot on **any** unreadable legacy key when blob is absent (empty values stay valid; saves commit blob before best-effort legacy mirrors).
 
 ## HTTP request-body and allocator-failure contract
 
-The shared body reader has a 15 s monotonic total receive budget, checked before/after each read;
-progress cannot reset it. A 5 s socket timeout can extend wall duration to about 20 s excluding
-scheduling; two consecutive recoverable timeouts remain an additional bound. Late/incomplete bodies
-never parse or persist. Both adapters shut down read-side on failure while retaining reply writes.
-The wildcard handler advertises Connection: close and retires every body-bearing connection even
-on early route/Origin/admission rejection or exceptions. Bodyless requests keep existing behavior
-(except dispatched `/ota/check` and `/ota/update` responses, which also emit `Connection: close` when `req->content_len == 0`);
-captive preflight failures return ESP_FAIL to reject unread input.
+Shared body reader enforces a `15 s` monotonic receive budget (unchecked by progress) plus `5 s` socket timeout (~`20 s` max excluding scheduling; 2 consecutive recoverable timeouts cap); late/incomplete bodies never parse or persist, both adapters shut down read-side on failure, and wildcard sends `Connection: close` retiring every body-bearing connection (plus dispatched `/ota/check` and `/ota/update` with `content_len==0`; captive preflight fails return `ESP_FAIL`). `read_body_result()` distinguishes empty/oversize/OOM/recv-fail (`2 KiB` cap; `/ota/upload` streams separately). Captive `POST /save` caps at `1024 B` (`400` pre-parse on empty/oversize/fail).
 
-`read_body_result()` distinguishes empty, oversize, OOM and receive failure (normal cap 2 KiB).
-The dev-only binary `/ota/upload` has a separate streamed slot-size bound and async owner;
-it does not raise the JSON/MCP cap or use the shared allocating body reader.
+`json_syntax.hpp` validates UTF-8/escapes, depth ≤`16`, no `U+0000` and single document before `cJSON` (valid syntax returning null = OOM; three HTTP materializers cap values at `64`, excluding keys, while syntax errors keep priority; manifest materializer stays unlimited); `json_input_validation.hpp` enforces unique decoded keys and canonical decimal strings across REST/MCP. Arguments copy out and body/tree free before BLE/probe/NVS/restart; MQTT/Syslog/WiFi run authoritative config load (plus MQTT probe) and changed submissions take `ConfigRestart` before save (WiFi acquires pre-compare; captive `/save` loads/checks VIN pre-lease without LAN probe; `""` disables MQTT/Syslog).
 
-See the [REST reply classes](API.md#response-classes) and [MCP errors](MCP.md#json-rpc-error-codes)
-for wire-level status and correlation.
+`JsonBuilder` failures discard the tree; pre-effect OOM returns `503` fallback. Mutations hold `HttpEffectReply` (`logic/effect_reply.hpp`) inside `GuardedReq` across unwind: `http_effect_reply.hpp` emits allocation-free fixed JSON on post-effect OOM, latches terminal before headers/chunks (stopping retries after outer catch), consumes once-only restart continuations (`ConfigRestart` stays held; `IdentityMutation` seals `OtaIdentityMutationGuard` across unwind until reboot), and never retries effects ([REST classes](API.md#response-classes), [MCP errors](MCP.md#json-rpc-error-codes)). During active OTA download/flash, time/MQTT/Syslog/WiFi/channel mutations return `409` before body intake (entry snapshot; OTA check holds operation gate so changed MQTT/Syslog and WiFi return `409` on `ConfigRestart`, key/VIN return `503`, crash clear/dismiss stay unguarded).
 
-No rejected input dispatches or persists. `json_syntax.hpp` validates before cJSON; valid supported
-syntax followed by a null parse tree is OOM, not bad input. The three HTTP request materializers
-explicitly cap root/container/scalar values at 64; names do not count. An over-budget flag does not
-stop syntax validation, so existing malformed/NUL/depth errors retain priority. The generic
-materializer's default remains unlimited for OTA manifests. `json_input_validation.hpp` shares
-allocation-free decoded-key uniqueness and canonical decimal-string argument checks across REST
-and MCP; finite/integral/range checks, boolean rules and registry defaults remain in their adapters. Copy bounded arguments and release body
-and parse tree before BLE/probe/NVS/restart. MQTT/Syslog/WiFi use an authoritative config load
-and, for MQTT, an optional broker probe. Changed submissions require a ConfigRestart lease before
-durable save; WiFi acquires it before credential comparison, including a later no-op. The captive
-portal validates its form and performs the authoritative load/VIN guard before the lease, without a
-LAN probe. Rejection or a pre-effect failure prevents later steps. A response failure after a durable
-save or vehicle command cannot undo that effect; reply atomicity remains a separate limitation
-documented in [API](API.md#response-classes). Empty MQTT/Syslog values intentionally disable.
-The separate captive `POST /save` has a fixed 1024 B limit and returns 400 before parsing on empty,
-oversize or receive failure.
-
-Sticky `JsonBuilder` failure discards the entire tree. `json_http_reply` sets no success status or
-sends bytes before printing succeeds. Pre-effect OOM sets 503 before one fixed fallback.
-Mutation handlers also carry a trivial request-owned `HttpEffectReply` through `GuardedReq`; it
-outlives handler unwind and stores primary outcome, possible effects, a validated fixed RPC ID and
-an independent already-decided restart continuation. `logic/effect_reply.hpp` owns the pure state.
-`http_effect_reply.hpp` retains normal complete replies and supplies allocation-free project JSON
-on post-effect construction failure. The terminal latch precedes header setup, and every checked
-header/chunk failure stops the attempt. The outer catch cannot start another reply after that latch.
-Continuation consumption precedes the once-only restart attempt, including on response failure.
-Configuration-restart continuations retain their already-held ConfigRestart owner; identity-recovery
-continuations seal their `OtaIdentityMutationGuard` (`IdentityMutation` owner) across handler exit
-or OOM unwind so the operation gate remains held until the mandatory identity-recovery reboot. There
-is no effect retry, no borrowed handler-local data and no global outcome snapshot.
-Networking allocations, actual receipt and composed runtime stack headroom still require device
-validation; [API](API.md#response-classes) owns the wire outcome semantics.
-Pinned-cJSON allocation matrices verify these production seams, not the device scheduler/allocator.
-
-While downloading/flashing, time/MQTT/Syslog/WiFi/channel mutations return 409 before body
-intake. This is an entry snapshot, not atomic exclusion. An OTA check holds the shared operation
-gate without setting the download/flash flag. Changed MQTT/Syslog submissions and WiFi admission
-require ConfigRestart ownership and return 409 before saving when the check owns the gate.
-Unchanged MQTT/Syslog acknowledgements need no restart lease. Key/VIN mutations return 503;
-time/channel retain their entry-snapshot guard. Crash clear/dismiss routes are outside this guard.
-External fields/errors are in [API](API.md).
-
-## MCP endpoint (/mcp)
-
-REST and MCP share `command_registry.hpp` bounds and `command_exec.cpp` dispatch. Captured
-arguments and IDs outlive the input tree, which is released before blocking work. Static registry
-strings use cJSON references. All handlers enter through contained `handle_all` and `GuardedReq`.
-Cached charge uses the same `get_charge_state` admission as REST.
-[Wire contract](MCP.md) · [Reply ownership](#http-request-body-and-allocator-failure-contract)
+**MCP endpoint (`/mcp`):** Shares `command_registry.hpp` bounds, `command_exec.cpp` dispatch, `get_charge_state` admission, `handle_all`/`GuardedReq` containment, static cJSON registry refs, and pre-work tree release ([MCP](MCP.md)).
 
 ## Concurrency (normative contract)
 
 New code must fit this contract or revise it with implementation and evidence in the same change.
+- **Scope & Evidence:** Configured stack sizes, compiler frame baselines (`4096 B`), finite source/allocation-matrix checks and host multi-boot/mock tests verify structure and deterministic seams only—they do not establish target runtime stack/RAM/timing margins, physical power-cut/flash durability, or live vehicle acceptance (which require pinned 4-target IDF builds and explicit bench tests; [test scope](../test/README.md#whats-not-covered-by-design)).
 
 ### Lock hierarchy (`VehicleController`)
 
@@ -952,55 +161,14 @@ New code must fit this contract or revise it with implementation and evidence in
 | `ble_events_.mux` | dedicated `portMUX`, bounded POD and lock-free timer read | every ready/queue push, pop and clear; same-generation/window RX bytes pack into 16 static 244-byte cells; arrival and empty-queue timestamps are linearized here; ordered link barriers; unlock before generation/Client/runner/storage/link work |
 | `telemetry_pending_mux_` | `portMUX`, innermost, POD only | the fixed latest-value nanopb mailboxes, pending mask and charging-amps feedback generation written synchronously by tesla-ble callbacks |
 
-Order for identity/OTA-coordinated transactions: shared operation-gate admission →
-`command_mutex_` → `vehicle_mutex_`. The operation gate is an atomic exclusive owner, not a
-mutex held while waiting. Ordinary commands start at command ownership. Cache/result locks are
-independent leaves. `client_` has no public raw-pointer accessor; only controller-owned paths use it.
-`init()` constructs the Client and sets/loads/probes its identity before publishing BLE callbacks
-or starting controller tasks; those exclusive startup calls need no Vehicle lock. After publication,
-controller-owned runtime Client/runner access requires Vehicle ownership.
-The deferred mailbox owns its bytes; no callback-local buffer or mbuf pointer survives return.
-A callback of 1..244 bytes is accepted completely or refused before mutation. The Vehicle consumer
-copies at most 20 RX bytes per pop into an independent result, retaining the head offset until the
-cell is exhausted. RX arrival time is sampled with the allocation-free, RTOS-lock-free
-`esp_timer_get_time()` under the mailbox mux. Coalescing retains first/last arrival times within
-one 3 s window; a later arrival starts a new cell. The framer checks the first arrival against the
-previous batch and renews partial-frame expiry from the last, including when a cell fits one pop.
-Empty-queue observation and the periodic expiry clock share the same mux, so drain latency cannot
-erase a queued timely continuation or hide a real gap. The 256-byte cell, 32-byte pop and 4100-byte
-queue limits remain fixed. One fresh 2050-byte framed response within that window occupies nine cells even with one-byte
-notifications. This is not an unlimited-burst, scheduling or allocator-capacity guarantee. Old
-LinkDown remains a barrier; LinkUp/RX require the current stable generation. An observed overflow
-clears/reset/disconnects fail-closed; flag publication, queue clear and the entire drain are not one
-atomic transaction. Continuous producer traffic is not a new total-drain time bound.
-The BLE mailbox mux permits bounded POD copies and the above timer read; the telemetry pending mux
-permits only bounded POD copies. Neither permits semaphore waits, allocation, logging,
-parsing or callbacks. Use `tk::SemGuard`/`MutexGuard` and `InFlightGuard` for unwind-safe ownership.
+Order for identity/OTA-coordinated work: operation gate (atomic exclusive owner, non-blocking) → `command_mutex_` → `vehicle_mutex_`. Cache/result locks are independent leaves. `init()` builds/probes `client_` before publishing BLE callbacks/tasks; post-publication access requires `vehicle_mutex_` (no raw-pointer escape). Use `tk::SemGuard`/`MutexGuard` and `InFlightGuard`.
 
-- Hold Vehicle lock only for Client/runner access, never across completion-semaphore wait.
-- Vehicle ownership includes synchronous BLE chunk writes (with 10 ms inter-chunk delays) and
-  best-effort session persistence after verified peer/tracker establishment. These operations can
-  delay another Vehicle-lock owner; the lock is not a bounded-latency cache lock. No completion
-  semaphore wait is permitted there.
-- Background enqueue rechecks `cmd_in_flight_` under Vehicle ownership after the scheduler's earlier
-  snapshot, so a foreground start in that gap prevents admission.
-- Cache snapshots are copied without calls out; parse/publish after releasing Vehicle lock.
-- `clear_session_and_cache_()` acquires Vehicle internally; do not call it while holding that lock.
-- Request-local shared completion survives timeout; generation invalidation prevents late completion
-  of another request. Both `CommandCompletion` and `StatusCompletion` callbacks write fixed fields
-  (including `StatusCompletion`'s bounded error buffer) and signal even after their catch-all,
-  without logging or allocating. Runner callbacks execute synchronously under Vehicle
-  ownership: normally on the Vehicle task, or in the controller caller during cancellation/clear.
-  They borrow the runner's error only until return and copy bounded visible bytes before signalling,
-  without an intermediate heap-owned error or nested completion adapter.
-  They are not NimBLE-host or SDK C callbacks.
-- Command task publishes result text after waiting. `cmd_in_flight_` is set under command ownership;
-  it pauses background work but orders no other fields.
+- **`ble_events_.mux` & `telemetry_pending_mux_`:** Neither permits semaphore waits, allocation, logging, parsing or callbacks. `ble_events_.mux` accepts `1..244 B` callbacks all-or-nothing into `16 × 244 B` static cells (`3 s` coalescing window; RX arrival uses allocation/lock-free `esp_timer_get_time()` linearized with empty-queue expiry; Vehicle pops `<=20 B` per read; fixed `256 B` cell / `32 B` pop / `4100 B` queue limits; `2050 B` framed response uses 9 cells; old `LinkDown` is a barrier, `LinkUp`/RX require current generation; overflow clears/resets fail-closed).
+- **Vehicle & completion rules:** Never hold `vehicle_mutex_` across completion-semaphore waits (though synchronous `10 ms`-chunked BLE writes and best-effort session saves hold it). Background enqueue rechecks `cmd_in_flight_` under `vehicle_mutex_`. `clear_session_and_cache_()` takes `vehicle_mutex_` internally (never call while holding it). Shared `CommandCompletion`/`StatusCompletion` survive timeouts with generation checks, write fixed buffers and signal even after catch-all without logging/allocating; synchronous runner callbacks run under `vehicle_mutex_` (Vehicle task or caller cancel), copy bounded error bytes before signalling, and are not NimBLE/SDK C callbacks. `cmd_in_flight_` (under `command_mutex_`) pauses background work without ordering other fields.
 
 ### Other synchronization owners
 
-These are separate subsystem owners, not a single global nesting order. Keep diagnostic/cache
-snapshots as leaves; do not call network, storage, logging or an external sink under their locks.
+Separate subsystem owners (no single global nesting order); keep diagnostic/cache locks as leaves with zero network, storage, logging or external sinks underneath:
 
 | Primitive | Protects / permitted context |
 |---|---|
@@ -1015,45 +183,19 @@ snapshots as leaves; do not call network, storage, logging or an external sink u
 | OTA shared operation gate | mutually exclusive Ota, IdentityMutation, FaultRestart, HealthCommit or ConfigRestart owner; refusals do not acquire another owner's operation |
 | heap-trend `mutex()` | retained ring adoption, carry, seal and bounded snapshots; adoption logging runs after unlock, with no NVS or network operation under this lock |
 
-The diagnostic/OTA mutex handles are atomically published; each consumer takes one handle
-snapshot. Boot-owned handles and fixed queues are not deleted after publication. Shared completion
-records and the ping end acknowledgement separately own their asynchronous lifetime.
+Diagnostic/OTA mutex handles publish atomically (snapshotted once by consumers; boot-owned handles/queues never delete; completion records and ping end ack own their async lifetime).
 
 ### Task fault containment and explicit watchdog retirement
 
-Vehicle iteration catches retain task-owned fault-report state across successful
-iterations. The first fault logs immediately; later reports are at least 30 monotonic seconds apart
-and include a saturating suppressed-error count. The shared helper advances state before calling
-the sink and contains sink exceptions without changing task delays or arbitration. An outer
-terminal catch reports its once-only task exit. Each task keeps its
-16-byte reporting state locally, outside the iteration, without increasing controller storage. The optional
-telemetry round keeps its snapshot and builders in a separate non-inlined frame; the loop retains
-its scheduling/attempt timestamp and exception boundary. Compiler frames do not bound composed
-runtime call depth.
-
-Both the MQTT publisher and `vehicle_loop` use shared `tk::TaskWatchdogSubscription` to confirm
-current-task TWDT removal or absence before self-deletion; unconfirmed cleanup parks that same task
-without replaying discovery/state or polling iterations, emits one contained diagnostic, feeds and
-(for `vehicle_loop`) samples its stack lane. Self-delete does not imply C++ scope unwinding. The network
-watchdog contains per-iteration failures, discards its local failure/gateway proof, and requires a
-new matching reply before another recovery. It preserves the persistent asynchronous ping owner,
-semaphore and generation while a late completion is outstanding. Unknown SDK cleanup remains
-unknown; host facades do not establish target WDT feeding or network timing.
+Task iteration catches hold a `16 B` task-local fault state across passes (first logs immediately, subsequent `>=30 s` monotonic with saturating suppressed count; advances before sink; outer catch logs terminal exit; optional telemetry round isolates snapshot/builders in a non-inlined frame). Both `mqtt_pub` and `vehicle_loop` use `tk::TaskWatchdogSubscription` to verify TWDT removal before self-deletion (unconfirmed cleanup parks without replaying work, logs once, feeds, and samples stack on `vehicle_loop`). `net_wd` contains iteration faults, clears gateway proof, and keeps persistent ping owners/semaphores across pending late completions.
 
 ### HTTP request serialization
 
-One `esp_http_server` task runs the synchronous handlers. A command can occupy it for its command
-budget (normally up to 20 seconds), and automatic enrollment uses a separate background task.
-Status, diagnostics, UI fetches and other clients wait while that worker is occupied. Identity
-operations can also wait for command ownership, so the command budget is not a universal upper
-bound on every HTTP response. Client timeouts must allow queueing plus the requested operation;
-a client timeout does not prove a vehicle command failed and must not trigger automatic replay.
-These are source-level scheduling limits, not measured worst-case hardware latency.
+One `esp_http_server` task runs synchronous handlers: commands can hold it up to their budget (`20 s` default), auto-enrollment uses `auto_pair`, and identity operations can also wait on `command_mutex_`. Concurrent status/UI/evcc clients queue behind active handlers—size client timeouts for queueing + operation (a client timeout never proves command failure or authorizes auto-retry).
 
 ### Task inventory
 
-Project-created task priorities come from `task_config.hpp`; stacks remain at creation sites.
-The narrative inventory requires review alongside source changes; it is not generated evidence.
+Project priorities live in `task_config.hpp`; stacks live at creation sites (narrative inventory; reviewed alongside source edits):
 
 | Task | Priority | Stack | Created in | Purpose |
 |---|---|---|---|---|
@@ -1069,18 +211,9 @@ The narrative inventory requires review alongside source changes; it is not gene
 | `heapsup` | `kPrioHeapSupervisor` = 4 | 3072 | `heap_supervisor.cpp` | essential early independent INTERNAL heap sampling/recovery and qualified healthy-counter maintenance; own stack observation, no Vehicle handle |
 | `syslog_task` | `kPrioSyslog` = 3 | 6144 | `syslog.cpp` | best-effort UDP Syslog forwarder (opt-in; degraded-not-fatal on a failed start) |
 
-The two OTA allocations reuse the existing per-role 8192-byte value. Concurrent coordinator plus
-network stacks, dynamic operation, TLS peak, new translation units and composed frames need
-separate four-target measurements; this inventory grants no RAM/flash/frame budget increase.
-Neither OTA role is an essential HTTP, health-gate or heap-supervisor task.
+OTA roles reuse the `8192 B` stack limit and are non-essential. Vehicle/`auto_pair` startup uses `Creating→Running/Cancelled` acknowledgement (on second-create fail, first self-deletes—never cross-core delete—after TWDT unwind, then waits for runtime admission).
 
-Vehicle/auto-pair creation uses Creating→Running/Cancelled with acknowledgement. Before release,
-entries only wait one tick; on second-create failure the first self-deletes, never external deletion
-across cores. Both then wait for global runtime admission; TWDT ownership unwinds before self-delete.
-
-IDF/library tasks also execute project code. Sizes below are configuration/creation values, not
-measured headroom. The listed SDK stack settings are shared by the pinned four-target defaults;
-review generated `sdkconfig` when changing the SDK or target configuration.
+IDF/library tasks also run project code (configured/default sizes shared across the 4 targets; review generated `sdkconfig` on SDK/config changes):
 
 | Context | Stack source | Project work |
 |---|---|---|
@@ -1094,36 +227,12 @@ review generated `sdkconfig` when changing the SDK or target configuration.
 | ping session task | project leaves `ESP_PING_DEFAULT_CONFIG()` task settings unchanged | network-watchdog and Syslog ping completion callbacks |
 | lwIP task | `CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=3072` | `sntp_sync_time` clock update, atomic checkpoint publication and sync/error status log (no checkpoint NVS or time formatting), plus `syslog_arp_lookup_cb` via `esp_netif_tcpip_exec` |
 
-The SDK also owns the FreeRTOS timer-service (`CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=2048`)
-and driver tasks. A configured stack allocation
-does not prove callback headroom. The runtime-boundary inventory checks registrations/containment;
-it does not generate this table or establish maximum composed stack use.
+SDK also owns FreeRTOS `timer_svc` (`CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=2048`) and driver tasks.
 
 ### Atomics doctrine
 
-Use atomics for independent cross-task scalars; multi-field snapshots and strings need a mutex.
-`volatile` creates no happens-before edge. Transport, diagnostic, BLE and MQTT scalar flags follow
-this rule; flags do not make surrounding mutable state safe. Default operations use sequential
-consistency. Explicit acquire/release pairs must name the ownership/publication edge they establish;
-relaxed counters/independent scalar samples must not order another field's publication or lifetime.
-A change in memory order requires review of both producer and consumer.
+Use atomics for independent cross-task scalars (`volatile` provides no happens-before edge); multi-field snapshots and strings require mutexes. Default to `seq_cst`; explicit `acquire`/`release` pairs must document the ownership/publication edge (relaxed counters/samples never order other fields; memory-order edits require reviewing both sides).
 
 ### Exception containment (normative)
 
-Exceptions cannot escape C/RTOS frames. Vehicle and MQTT loops contain expected
-iteration failures with RAII cleanup and retry delays; their outer task boundaries may still stop.
-The network watchdog has an outer terminal catch and deletes its task after an unexpected
-exception; it does not automatically resume. One-shot OTA jobs publish terminal error. Callbacks catch locally or
-have a mechanical fixed-buffer/C/atomic audit and return valid API results. Every throwing boundary
-has terminal `catch (...)`; standard-exception detail may precede it. Catching does not prevent a
-blocked callback, so host/timer locks remain zero-wait. `app_main` contains fatal startup failures.
-
-`test_runtime_boundary_contract.py` derives tasks/callbacks from shipped sources and actual
-registrations, rejecting hidden or runtime-selected boundaries. Host tests prove containment
-structure and deterministic seams; the four-target IDF build proves C-frame integration.
-
-### Deferred: owned BLE-ops queue
-
-A single owner queue could replace current command/Vehicle-lock coordination, but adds static cost
-and migration risk. Revisit when a new command class or another queue-position incident defeats
-current arbitration; it is not implemented behavior.
+Exceptions must never escape C/RTOS frames. Vehicle and MQTT loops contain expected failures with RAII cleanup + retry delays (outer boundary may stop); `net_wd` deletes itself on unexpected outer catch without auto-resume; OTA jobs publish terminal errors; callbacks catch locally (terminal `catch (...)`) or pass fixed-buffer/C/atomic audits while keeping host/timer locks zero-wait; `app_main` contains fatal startup failures. `test_runtime_boundary_contract.py` derives tasks/callbacks from source registrations and rejects hidden or runtime-selected boundaries.

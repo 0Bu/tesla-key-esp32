@@ -11,8 +11,7 @@ additional authorization. Canonical skills live under `.agents/skills/`; hooks e
 This project's local verification loop lives in [`test/`](../../../test/): IDF-free decision and
 conversion cores live in [`main/logic/`](../../../main/logic/), the firmware **delegates** to them,
 and [`test/test_logic.cpp`](../../../test/test_logic.cpp) exercises them with a plain host compiler.
-Strict macOS browser coverage uses Linux Docker. The local handoff and protected publication
-require the strict host suite. Complete it once on the committed integration candidate before push.
+Run the strict host suite on the committed candidate before push.
 
 **Single source of truth is the whole point:** the *one* implementation the test pins must be the
 one that runs. Never copy logic into a header and leave the original behind.
@@ -45,18 +44,11 @@ the firmware delegates from.
 
 ```cpp
 #pragma once
-
 #include <cstdint>
 
-// Pure, hardware-free logic shared by the firmware and the host-side mock build
-// (test/, built without ESP-IDF). Keep this file free of IDF/FreeRTOS/NimBLE/NVS/
-// cJSON/esp_http_server includes so it compiles with a plain host toolchain.
-// Single source of truth — <FirmwareCallSite> delegates here. See test/README.md.
-namespace tk {
-
-inline int example(int x) { return x * 2; }
-
-}  // namespace tk
+// Pure, hardware-free logic shared by firmware and host mock build (test/, no ESP-IDF/FreeRTOS/
+// NimBLE/NVS/cJSON). Single source of truth — <FirmwareCallSite> delegates here. See test/README.md.
+namespace tk { inline int example(int x) { return x * 2; } }
 ```
 
 ### 2. Make the firmware delegate
@@ -94,18 +86,9 @@ already points at `main/` ([`test/CMakeLists.txt`](../../../test/CMakeLists.txt)
 3. Call `test_<name>();` from `main()` alongside the existing `test_*()` calls.
 
 Available macros: `CHECK(cond)`, `CHECK_STR(got, want)` (nullptr-safe C-string compare),
-`CHECK_NEAR(got, want)` (float tolerance `1e-6`). Cover the way the existing tests do — not just
-the happy path but **boundaries, asymmetries and negatives** (study `test_vin`, `test_units`,
-`test_link_state`): off-by-one at each threshold, rejected inputs, the "must-NOT-happen" cases.
-
-```cpp
-static void test_example() {
-    CHECK(tk::example(0) == 0);
-    CHECK(tk::example(21) == 42);
-    CHECK(tk::example(-1) == -2);   // negative path, not just the happy one
-}
-// …and add `test_example();` inside main().
-```
+`CHECK_NEAR(got, want)` (float tolerance `1e-6`). Cover boundaries, asymmetries, and negative
+paths (e.g., `test_vin`, `test_units`, `test_link_state`): off-by-ones, rejected inputs, and
+must-not-happen cases.
 
 ### 3a. State machines, timers, and long-term quiescence
 
@@ -128,12 +111,9 @@ evidence token (e.g. `"test": "test/test_logic.cpp", "evidence": "test_<name>("`
 scripts/run-mock-tests.sh
 ```
 
-The runner builds the C++ binaries through `cmake -S test -B build_mock && cmake --build
-build_mock && ctest --test-dir build_mock --output-on-failure`. CMake is required for the complete
-suite; `scripts/run-fast-tests.sh --logic` remains the portable direct-compiler iteration loop.
-Compilation uses `-Wall -Wextra -Werror`, so warnings fail too.
-These commands alone do not replace the runner's additional contract, parity and browser checks.
-Fix any failures before recording a successful candidate check.
+CMake is required for the full suite; `scripts/run-fast-tests.sh --logic` runs the pure-logic
+binary directly. Both compile with `-Wall -Wextra -Werror` and do not replace parity or browser
+gates. Fix any failures before recording a candidate check.
 
 ### 5. (If the value mirrors a compile-time constant) lock it with a `static_assert`
 
@@ -144,8 +124,7 @@ the host-tested mapping can't drift (see the image-suffix `static_assert` in
 
 ### 6. Keep docs in sync
 
-If the new unit is a notable core, update the appropriate evidence summary in
-[`test/README.md`](../../../test/README.md). For a mirrored unit, name its shipped consumer and
-parity harness. Describe the header as spec-only only when no firmware translation unit uses it.
-If it changes how a documented subsystem behaves,
-the `$project-review` skill will flag any doc/code drift — run it before merging.
+If the new unit is a notable core, update the evidence summary in
+[`test/README.md`](../../../test/README.md) (name shipped consumer and parity harness for mirrored
+units; mark spec-only if unused by firmware). Update owning docs if subsystem behavior changes
+(`$project-review` checks doc/code drift).

@@ -53,10 +53,10 @@ body:
       description: Tick the ones the implementer must respect. See AGENTS.md.
       options:
         - label: Target-agnostic — must still build for all four chips (esp32 / esp32s3 / esp32c3 / esp32c6).
-        - label: Heap-safe — no new large *contiguous* allocations; HTTP handlers stay under the handle_all try/catch.
-        - label: Doc-sync — update AGENTS.md and docs/ (ARCHITECTURE / SECURITY / MCP / README) where behavior changes.
+        - label: Heap-safe — no new large *contiguous* allocations; contain exceptions/OOM at HTTP/MCP (handle_all), task and C callback boundaries.
+        - label: Doc-sync — update the owning doc in docs/ (from docs/README.md) where behavior changes; update AGENTS.md only for runner policy.
         - label: New hardware-free logic goes in main/logic/ with a CHECK in test/test_logic.cpp ($add-logic-test skill).
-        - label: Verify via scripts/run-mock-tests.sh and $project-review before merge.
+        - label: Verify via scripts/check-local.sh --candidate and required PR gates ($skill-audit, $project-review, $pr-hygiene, plus conditional $feature-docs / $vehicle-command-audit) before merge.
   - type: markdown
     attributes:
       value: |

@@ -47,8 +47,10 @@ frozen committed candidate. Keep independent review and publication authority se
    Codex and Antigravity adapters, effective hook trust and reviewer permissions.
 3. Compare docs→code and code→docs; verify endpoints, bounds, optional fields, persistent records,
    defaults, UI labels and build/dependency/layout facts. Re-derive runtime invariants below.
-4. Assess documentation quality and audit every affected canonical skill/reviewer (all in full scope) using the
-   [skill-audit checklist](../skill-audit/SKILL.md#per-target-checklist).
+4. Assess documentation quality and audit every affected canonical skill/reviewer (all in full scope)
+   using the [skill-audit checklist](../skill-audit/SKILL.md#per-target-checklist); check this
+   workflow's own source coverage, invariants, owner references, and recent source commits against
+   its last update too.
 5. Run proportionate local checks permitted by the scope, then produce evidence-bounded findings
    and coverage. Do not contact hardware to prove a hypothesis.
 6. Only a complete clean assessment may provide the records below for a separately authorized
@@ -61,10 +63,9 @@ frozen committed candidate. Keep independent review and publication authority se
 
 ## Documentation quality (required in every review)
 
-Every review assesses documentation in its scope and all affected mirrors: `README.md`, `docs/`, `test/README.md`,
-`AGENTS.md`, scoped rules, skills and reviewer instructions. Keep repository documentation in English;
-the user-facing entry point must be understandable to technically experienced users without firmware
-internals. Inspect changed documentation in depth and check surrounding structure and repeated topics. Full scope covers the whole documentation tree.
+Assess all in-scope documentation and affected mirrors (`README.md`, `docs/`, `test/README.md`,
+`AGENTS.md`, scoped rules, skills, reviewer instructions; whole doc tree in full scope): English
+prose, user-facing clarity without firmware internals, and surrounding structure/duplication.
 
 - **Structure:** each document has a clear purpose and audience; navigation separates setup,
   operation, integration and development, with deeper references linked where needed.
@@ -78,10 +79,9 @@ internals. Inspect changed documentation in depth and check surrounding structur
 - **Completeness:** preserve safety conditions, limits, errors, compatibility and evidence boundaries;
   keep decisions traceable to their maintained references, code or tests.
 
-Report material failures as `DOC-QUALITY` with path/line, concrete reader impact and a specific
-cut, consolidation or rewrite; cite both locations for duplication. Minor optional polish is `NIT`.
-The report states coverage and a documentation-quality verdict. An incomplete assessment or unresolved
-material `DOC-QUALITY` finding prevents a `$project-review` clean verdict. Review remains read-only.
+Report material failures as `DOC-QUALITY` (path/line, reader impact, and specific fix; cite both
+locations for duplication) and minor polish as `NIT`. Unresolved material `DOC-QUALITY` findings
+or an incomplete assessment block a `$project-review` clean verdict. Review remains read-only.
 
 ## Runtime review checklist
 
@@ -118,12 +118,6 @@ For every changed contract, follow **all** its consumers:
 Use `$vehicle-command-audit` for upstream/local/pinned-library evidence when its relevance predicate
 applies. [FEATURES](../../../docs/FEATURES.md) remains a pointer catalog, not another contract.
 
-## Reviewing the skills
-
-[Skill-audit](../skill-audit/SKILL.md#per-target-checklist) owns the per-sibling checklist; execute it
-rather than maintaining a second copy here. Check this workflow's discovered source coverage,
-invariants, owner references and recent source commits against its last update too.
-
 ## Verification discipline
 
 Distinguish confirmed paths/reproductions from suspected risks; cite the signal that separates them.
@@ -138,9 +132,9 @@ mark missing boundaries not run. A green build is not review or physical accepta
 
 ## Report
 
-State baseline SHA, scope/exclusions and overall verdict. List findings by impact with category
-`BUG`, `INCONSISTENCY`, `DOC-DRIFT`, `DOC-QUALITY`, `SKILL-DRIFT`, `RISK` or `NIT`, separate severity,
-path/line (both sides for drift), cause, reader/runtime impact, evidence/confidence and specific fix.
-Report doc↔code, config/build, cross-cutting consumers, **documentation-quality scope/verdict/limits**,
-and affected skill/reviewer coverage (every entry in full scope). End with prioritized actions and exact-head readiness or reason
-withheld. Unresolved material documentation findings or incomplete assessment prevent clean.
+State baseline SHA, scope/exclusions, and overall verdict. List findings by impact (`BUG`,
+`INCONSISTENCY`, `DOC-DRIFT`, `DOC-QUALITY`, `SKILL-DRIFT`, `RISK`, or `NIT`), giving severity,
+path/line (both sides for drift), cause, reader/runtime impact, evidence/confidence, and specific
+fix. Summarize doc↔code, config/build, cross-cutting consumers, documentation-quality verdict/limits,
+and affected skill/reviewer coverage (every entry in full scope). End with prioritized actions
+and exact-head readiness or reason withheld.

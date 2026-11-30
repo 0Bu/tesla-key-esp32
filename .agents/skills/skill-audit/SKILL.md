@@ -22,18 +22,14 @@ CI, hardware evidence or publication authorization.
 
 ## Audit
 
-0. **Step 0 — pin the baseline and review purpose.** Use a permitted fresh `git fetch origin`
-   or the operator's verified fresh fetch result. A main audit requires HEAD equal current
-   `origin/main`; an audit of a published PR requires HEAD equal its exact remote head.
-   For a separately authorized PR-create or pre-push review, pin the clean local candidate SHA
-   and intended branch instead. Inspect fresh main, merge-base and intervening changes; if a PR
-   already exists, the candidate must descend from its published head without rewriting history.
-   State whether the reviewed SHA is a local publication candidate or an actual remote PR head;
-   neither local review nor its records establish remote CI or merge readiness. After push,
-   re-read GitHub and require the remote head to equal that reviewed SHA before using its records.
-   **Fail-fast on divergence unexplained by the selected review purpose, or local drift**; report
-   synchronization limits rather than certifying stale content.
-   **State reviewed SHA in report, together with baseline evidence.**
+0. **Step 0 — pin the baseline and review purpose.** Use a permitted fresh `git fetch origin` (or
+   verified fetch result). Require HEAD to equal `origin/main` (main audit) or exact remote PR head
+   (published PR review); for pre-push/PR-create, pin the clean local candidate SHA and branch,
+   verify against fresh main/merge-base, and ensure an existing PR's published head is an ancestor
+   without history rewrites. State whether the SHA is a local candidate or remote PR head; after
+   push, re-read GitHub to confirm the remote head matches before using records.
+   **Fail-fast on divergence or local drift**; report sync limits rather than certifying stale text.
+   **State reviewed SHA in report** with baseline evidence.
 1. Discover every canonical `.agents/skills/*/SKILL.md` and reviewer; do not hardcode the inventory.
    Check generated registrations for Codex and Antigravity with `sync-codex.mjs --check`, effective
    primary-checkout hook trust and parent runtime overrides. Global host/cluster skills are outside this project audit.
@@ -127,15 +123,13 @@ After clean complete coverage, provide without inserting:
 ```
 
 `tools/agent-hooks/require-pr-gates.sh` and `pr-gate-lib.sh` require unique top-level current-head
-records; fenced/quoted/HTML/dynamic/ambiguous/foreign or stale forms fail. No file marker exists.
-PR creation uses one exact body source; an authorized existing-body edit precedes push. Unreadable
-GitHub state fails closed; new commits stale every record. Hygiene remains an independent gate.
+records in the PR body (no file marker; fenced/quoted/HTML/dynamic/ambiguous/foreign/stale forms,
+unreadable GitHub state, and new commits fail closed; hygiene stays independent). Supply the
+record in the initial body or edit an existing PR before push.
 
-Guarded create/push/merge must be the only shell segment. The gate classifies command text and
-configured aliases; it does not execute shell expansion. Recognized actions with changed
-cwd/repository, foreign remotes or ambiguous context fail closed. Do not mutate HEAD/config/PR
-before the action within the same call. `scripts/test-pr-gates.sh` tests the supported forms and
-selected limits below; the hook is lexical defense in depth, not a shell interpreter.
+Guarded create/push/merge must be the sole shell segment; the hook classifies text and configured
+aliases lexically (not shell expansion) and fails closed on cwd/repo changes, foreign remotes,
+ambiguous context, or prior HEAD/config/PR mutations. `scripts/test-pr-gates.sh` pins these limits.
 
 | Form | Local gate behavior |
 |---|---|
