@@ -585,6 +585,7 @@ public:
                         cmd->state = CommandState::Failed;
                         return TxAction::None;
                     case WakePolicy::WakeIfNeeded:
+                        info_session_.invalidate();
                         cmd->state = CommandState::WaitingWake;
                         cmd->phase = CommandPhase::EnsuringAwake;
                         cmd->phase_started_at_ms = now_ms;
@@ -592,6 +593,7 @@ public:
                 }
             } else if (!cmd->wake_confirmed && !is_awake && cmd->wake_policy == WakePolicy::WakeIfNeeded) {
                 // Sleep status is Unknown; WakeIfNeeded policy coordinates wake sequence
+                info_session_.invalidate();
                 cmd->state = CommandState::WaitingWake;
                 cmd->phase = CommandPhase::EnsuringAwake;
                 cmd->phase_started_at_ms = now_ms;
@@ -682,6 +684,16 @@ public:
                 cmd->state = CommandState::Idle;
             }
         }
+    }
+
+    // Invalidate cached Infotainment readiness when VCSEC reports ASLEEP so the
+    // next wake/Infotainment command proves Infotainment is awake via SessionInfo
+    // before sending a payload. Preserve an active wake-confirmed command whose
+    // fresh Infotainment session arrived while raw VCSEC still reported ASLEEP.
+    void notify_vehicle_asleep() noexcept {
+        const CommandRequest* cmd = current_command();
+        if (cmd && !cmd->is_completed && cmd->wake_confirmed) return;
+        info_session_.invalidate();
     }
 
     // Notify link loss: fail in-flight command immediately
