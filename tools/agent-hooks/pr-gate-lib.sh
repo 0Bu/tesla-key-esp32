@@ -971,6 +971,68 @@ gate_gh_alias_kind() {
   return 1
 }
 
+# gate_simple_pr_create_payload <cmd>
+#   Extract the raw arguments after `gh pr create ` only when the command is a standalone,
+#   single-line `gh pr create ...` invocation whose unquoted shell tokens contain zero metacharacters
+#   and whose quoted strings contain zero expansions (`$`, backticks, backslashes, `!`). This lets
+#   literal PR titles with punctuation such as `(scope)` pass into `gate_pr_create_body` without
+#   broadening metacharacter, wrapper, or expansion handling. Rejects `-R`/`--repo`/`--hostname`/`--head`.
+gate_simple_pr_create_payload() {
+  command -v python3 >/dev/null 2>&1 || return 1
+  python3 - "$1" <<'PY'
+import re
+import shlex
+import sys
+
+raw = sys.argv[1]
+if not raw or any(ch in raw for ch in "\r\n\x00"):
+    raise SystemExit(1)
+
+UNQUOTED_META = set(";|&(){}<>$`\\*?[]~#!")
+DOUBLE_UNSAFE = set("$`\\!")
+quote = None
+for ch in raw:
+    if quote is None:
+        if ch == "'":
+            quote = "'"
+        elif ch == '"':
+            quote = '"'
+        elif ch in UNQUOTED_META:
+            raise SystemExit(1)
+    elif quote == "'":
+        if ch == "'":
+            quote = None
+    elif quote == '"':
+        if ch == '"':
+            quote = None
+        elif ch in DOUBLE_UNSAFE:
+            raise SystemExit(1)
+
+if quote is not None:
+    raise SystemExit(1)
+
+match = re.match(r"^\s*gh\s+pr\s+create\s+(.+)$", raw)
+if not match:
+    raise SystemExit(1)
+
+try:
+    words = shlex.split(raw, posix=True)
+except ValueError:
+    raise SystemExit(1)
+
+if len(words) < 4 or words[:3] != ["gh", "pr", "create"]:
+    raise SystemExit(1)
+
+for token in words[3:]:
+    if token in {"-R", "-H", "--repo", "--hostname", "--head"} or token.startswith(
+        ("-R", "-H", "--repo=", "--hostname=", "--head=")
+    ):
+        raise SystemExit(1)
+
+sys.stdout.write(match.group(1))
+PY
+}
+
 # gate_bash_actions <cmd>
 #   Prints every guarded Bash action as `<kind><TAB><payload>`, one record per segment. Kinds are
 #   `create`, `merge`, and `push`. Consumers MUST count records and fail closed on more than one:
@@ -986,7 +1048,8 @@ gate_gh_alias_kind() {
 gate_bash_actions() {
   local raw="$1" normalized_raw segments segment payload git_rest segment_count shell_unsafe=0
   local action_env_unsafe=0 emitted_create emitted_merge emitted_push lex_kind raw_lex_kind scan_raw
-  local dynamic_scan git_command alias_kind gh_rest gh_command line_continuation
+  local dynamic_scan git_command alias_kind gh_rest gh_command line_continuation simple_create
+  local any_create=0 any_merge=0 any_push=0 segment_quote_error=0 lex_rc=0
   # Only proven literal read argv may contain inert action names. Unknown forms continue through
   # every conservative wrapper, substitution and publication check below.
   if printf '%s' "$raw" | python3 "$(dirname "${BASH_SOURCE[0]}")/shell_read.py" 2>/dev/null; then
@@ -998,6 +1061,10 @@ gate_bash_actions() {
   line_continuation=$'\\\n'
   normalized_raw="${raw//"$line_continuation"/}"
   [ "$normalized_raw" = "$raw" ] || shell_unsafe=1
+  if [ "$shell_unsafe" -eq 0 ] && simple_create="$(gate_simple_pr_create_payload "$normalized_raw" 2>/dev/null)" && [ -n "$simple_create" ]; then
+    printf 'create\t%s\n' "$simple_create"
+    return 0
+  fi
   segments="$(gate_bash_segments "$normalized_raw")"
   # Count raw segments before wrapper/assignment normalisation. A standalone `FOO=x; git push`
   # is still two commands even though the first segment normalises to an empty string.
@@ -1247,7 +1314,11 @@ gate_bash_actions() {
       fi
     fi
 
-    lex_kind="$(gate_lex_guarded_action "$segment" 2>/dev/null || true)"
+    lex_rc=0
+    lex_kind="$(gate_lex_guarded_action "$segment" 2>/dev/null)" || lex_rc=$?
+    if [ "$lex_rc" -eq 2 ]; then
+      segment_quote_error=1
+    fi
     case "$lex_kind" in
       create)
         if [ "$emitted_create" -eq 0 ]; then
@@ -1306,23 +1377,44 @@ gate_bash_actions() {
     # Unknown execution wrappers (shell -c/eval/sudo/etc.) are not provably transparent. If their
     # textual payload contains a guarded action, classify it with the unsafe marker instead of
     # allowing the spelling to bypass the hook. Ordinary echo/commit arguments are not commands.
-    if ! printf '%s' "$segment" | grep -Eq \
+    if printf '%s' "$segment" | grep -Eq \
         '^([^[:space:]]*/)?(bash|sh|zsh|env|eval|exec|sudo|nohup|nice|time|timeout|xargs)([[:space:]]|$)'; then
-      continue
+      if [ "$emitted_create" -eq 0 ] && printf '%s' "$segment" \
+          | grep -Eq 'gh[[:space:]]+pr[[:space:]]+create([[:space:]]|$)'; then
+        printf 'create\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        emitted_create=1
+      fi
+      if [ "$emitted_merge" -eq 0 ] && printf '%s' "$segment" \
+          | grep -Eq 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)'; then
+        printf 'merge\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        emitted_merge=1
+      fi
+      if [ "$emitted_push" -eq 0 ] && printf '%s' "$segment" \
+          | grep -Eq 'git[[:space:]]+([^[:space:]]+[[:space:]]+)*push([[:space:]]|$)'; then
+        printf 'push\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        emitted_push=1
+      fi
     fi
-    if [ "$emitted_create" -eq 0 ] && printf '%s' "$segment" \
-        | grep -Eq 'gh[[:space:]]+pr[[:space:]]+create([[:space:]]|$)'; then
-      printf 'create\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
-    fi
-    if [ "$emitted_merge" -eq 0 ] && printf '%s' "$segment" \
-        | grep -Eq 'gh[[:space:]]+pr[[:space:]]+merge([[:space:]]|$)'; then
-      printf 'merge\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
-    fi
-    if [ "$emitted_push" -eq 0 ] && printf '%s' "$segment" \
-        | grep -Eq 'git[[:space:]]+([^[:space:]]+[[:space:]]+)*push([[:space:]]|$)'; then
-      printf 'push\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
-    fi
+    [ "$emitted_create" -eq 0 ] || any_create=1
+    [ "$emitted_merge" -eq 0 ] || any_merge=1
+    [ "$emitted_push" -eq 0 ] || any_push=1
   done <<< "$segments"
+  if [ "$segment_quote_error" -ne 0 ]; then
+    case "$raw_lex_kind" in
+      push) [ "$any_push" -ne 0 ] || printf 'push\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__' ;;
+      create) [ "$any_create" -ne 0 ] || printf 'create\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__' ;;
+      merge) [ "$any_merge" -ne 0 ] || printf 'merge\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__' ;;
+      github_dynamic|github_write)
+        [ "$any_create" -ne 0 ] || printf 'create\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        [ "$any_merge" -ne 0 ] || printf 'merge\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        ;;
+      all_dynamic)
+        [ "$any_push" -ne 0 ] || printf 'push\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        [ "$any_create" -ne 0 ] || printf 'create\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        [ "$any_merge" -ne 0 ] || printf 'merge\t%s\n' '__GATE_UNSAFE_SHELL_CONTEXT__'
+        ;;
+    esac
+  fi
 }
 
 # gate_pr_create_body <arguments-after-gh-pr-create> <execution-cwd>

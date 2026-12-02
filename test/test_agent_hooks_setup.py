@@ -65,6 +65,34 @@ with tempfile.TemporaryDirectory(prefix="agent-source-canary-", dir=ROOT) as dir
                     f"- [x] $pr-hygiene clean — content gate @ {head}\n")
     command = f"gh pr create --body-file {body}"
     assert allowed(run_pre_tool(ag_tool("run_command", {"CommandLine": command, "Cwd": str(ordinary)})))
+    assert allowed(run_pre_tool(ag_tool("run_command", {
+        "CommandLine": f'gh pr create --body-file {body} --title "chore(agent): retire Codex"',
+        "Cwd": str(ordinary),
+    })))
+    assert allowed(run_pre_tool(ag_tool("run_command", {
+        "CommandLine": f"gh pr create --body-file {body} --title 'feat(ble): a & b | (c)'",
+        "Cwd": str(ordinary),
+    })))
+    assert denied(run_pre_tool(ag_tool("run_command", {
+        "CommandLine": f'gh pr create --body-file {body} --title "chore(agent): $(whoami)"',
+        "Cwd": str(ordinary),
+    })))
+    assert denied(run_pre_tool(ag_tool("run_command", {
+        "CommandLine": f'gh pr create --body-file {body} --title "chore(agent): ok" && git push',
+        "Cwd": str(ordinary),
+    })))
+    title_first = run_pre_tool(ag_tool("run_command", {
+        "CommandLine": f'gh pr create --title "chore(agent): ok" --body-file {body}',
+        "Cwd": str(ordinary),
+    }))
+    assert denied(title_first) and "gh pr create needs one literal first --body/--body-file source." in title_first.get("reason", "")
+    missing_hygiene = fixture / "missing_hygiene.md"
+    missing_hygiene.write_text(f"- [x] $skill-audit clean — PR create/push gate @ {head}\n")
+    no_hygiene_res = run_pre_tool(ag_tool("run_command", {
+        "CommandLine": f'gh pr create --body-file {missing_hygiene} --title "chore(agent): ok"',
+        "Cwd": str(ordinary),
+    }))
+    assert denied(no_hygiene_res) and f"$pr-hygiene record for {head}." in no_hygiene_res.get("reason", "")
     assert denied(run_pre_tool(ag_tool("run_command", {"CommandLine": command, "Cwd": str(nested)})))
     subprocess.run(["git", "-C", str(nested), "config", "core.worktree", str(ROOT)],
                    check=True, capture_output=True)
@@ -186,6 +214,12 @@ oversized = json.dumps(ag_tool("run_command", {"CommandLine": "x" * 1048577, "Cw
 assert denied(run_pre_tool(oversized))
 redacted_pr = run_pre_tool(ag_tool("run_command", {"CommandLine": f"gh pr merge 1 --admin #{sentinel}", "Cwd": str(ROOT)}))
 assert denied(redacted_pr) and sentinel not in json.dumps(redacted_pr)
+repo_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+redacted_repo = run_pre_tool(ag_tool("run_command", {
+    "CommandLine": f'gh --repo "https://evil/{sentinel}" pr merge 1 --match-head-commit {repo_head} --squash',
+    "Cwd": str(ROOT),
+}))
+assert denied(redacted_repo) and sentinel not in json.dumps(redacted_repo)
 
 # A denied secret/partition call must never start the independent PR gate.
 with patch.object(HOOK, "invoke_pr_gate", side_effect=AssertionError("PR gate started after safety denial")):
