@@ -1,6 +1,6 @@
 ---
 name: feature-docs
-description: Keep docs/FEATURES.md (this firmware's technical-feature catalog) in sync when a platform feature lands or changes — including runner-neutral agent policy under AGENTS.md, .agents/, .codex/, .github/PULL_REQUEST_TEMPLATE.md, tools/agent-hooks/, tools/agent-config/, and scripts/with-host-python.sh. Use after implementing or changing a technical feature, before opening the PR. Required before merging a PR whose diff reaches those agent-policy paths, main/, test/, sdkconfig.defaults, partitions.csv, the shipped Pages runtime, release-relevance.sh, or the build/signed-preview/preview-cleanup/PR-policy/bench-acceptance workflows.
+description: Keep docs/FEATURES.md (this firmware's technical-feature catalog) in sync when a platform feature lands or changes — including runner-neutral agent policy under AGENTS.md, .agents/, .github/PULL_REQUEST_TEMPLATE.md, tools/agent-hooks/, tools/agent-config/, and scripts/with-host-python.sh. Use after implementing or changing a technical feature, before opening the PR. Required before merging a PR whose diff reaches those agent-policy paths, main/, test/, sdkconfig.defaults, partitions.csv, the shipped Pages runtime, release-relevance.sh, or the build/signed-preview/preview-cleanup/PR-policy/bench-acceptance workflows.
 ---
 
 Invoke `$feature-docs`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no
@@ -15,7 +15,7 @@ answers "does this device do X, and where does X live?" for someone who has not 
 
 [`tools/agent-hooks/require-pr-gates.sh`](../../../tools/agent-hooks/require-pr-gates.sh) gates a merge on this having been run — but only when the
 PR's diff reaches `main/`, `test/`, `sdkconfig.defaults*`, `partitions.csv`, runner-neutral
-agent policy (`AGENTS.md`, `.agents/`, `.codex/`, `.github/PULL_REQUEST_TEMPLATE.md`,
+agent policy (`AGENTS.md`, `.agents/`, `.github/PULL_REQUEST_TEMPLATE.md`,
 `tools/agent-hooks/`, `tools/agent-config/`, `scripts/with-host-python.sh`) or
 the shipped Pages runtime (`docs/index.html`, `installer-bootstrap.mjs`,
 `serial-port-release.mjs`, `web-installer.mjs`, `docs/vendor/`) or

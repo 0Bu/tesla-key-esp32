@@ -309,15 +309,13 @@ class LocalChecks(unittest.TestCase):
             images["browser"] = None
             self.assertNotEqual(checks.runtime_identity(self.root), after)
 
-    def test_actual_runtime_removes_call_metadata_and_tracks_other_environment(self):
+    def test_actual_runtime_ignores_volatile_environment_and_tracks_other_environment(self):
         self.runtime.stop()
-        self.runner.write_text(self.runner.read_text() + '[ -z "${CODEX_TOOL_CALL_ID+x}" ]\n')
         with patch.object(checks.platform, "system", return_value="Linux"):
-            with patch.dict(os.environ, {"CODEX_TOOL_CALL_ID": "first-call"}):
+            with patch.dict(os.environ, {"OLDPWD": "/first/dir"}):
                 before = checks.runtime_identity(self.root)
-                self.assertNotIn("CODEX_TOOL_CALL_ID", checks.subprocess_environment())
                 self.assertEqual(self.run_checks(), 0)
-            with patch.dict(os.environ, {"CODEX_TOOL_CALL_ID": "second-call"}):
+            with patch.dict(os.environ, {"OLDPWD": "/second/dir"}):
                 self.assertEqual(checks.runtime_identity(self.root), before)
                 self.assertEqual(self.run_checks(), 0)
                 self.assertEqual(self.count(), 1)
@@ -336,9 +334,8 @@ class LocalChecks(unittest.TestCase):
 
     def test_executed_git_environment_matches_the_sanitized_snapshot(self):
         self.runner.write_text(self.runner.read_text() +
-            '[ -z "${GIT_DIR-}" ] && [ -z "${GIT_CONFIG_COUNT-}" ] && [ -z "${CODEX_TOOL_CALL_ID+x}" ]\n')
-        with patch.dict(os.environ, {"GIT_DIR": "/synthetic/foreign", "GIT_CONFIG_COUNT": "99",
-                                    "CODEX_TOOL_CALL_ID": "synthetic-call"}):
+            '[ -z "${GIT_DIR-}" ] && [ -z "${GIT_CONFIG_COUNT-}" ]\n')
+        with patch.dict(os.environ, {"GIT_DIR": "/synthetic/foreign", "GIT_CONFIG_COUNT": "99"}):
             self.assertEqual(self.run_checks(force=True), 0)
 
     def test_failure_does_not_leave_success(self):

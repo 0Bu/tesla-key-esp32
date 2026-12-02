@@ -1,6 +1,6 @@
 ---
 name: skill-audit
-description: Read-only drift audit of every canonical skill under .agents/skills and read-only reviewer in .agents/subagents.json against tesla-key-esp32. Report contradictions and gate readiness only; never correct files, edit or stamp a PR body, commit, push, merge, release, flash, OTA, or contact a live device/vehicle unless the user separately authorizes implementation.
+description: Read-only drift audit of every canonical skill under .agents/skills and read-only reviewer under .agents/agents/ against tesla-key-esp32. Report contradictions and gate readiness only; never correct files, edit or stamp a PR body, commit, push, merge, release, flash, OTA, or contact a live device/vehicle unless the user separately authorizes implementation.
 ---
 
 # Skill audit
@@ -31,8 +31,8 @@ CI, hardware evidence or publication authorization.
    **Fail-fast on divergence or local drift**; report sync limits rather than certifying stale text.
    **State reviewed SHA in report** with baseline evidence.
 1. Discover every canonical `.agents/skills/*/SKILL.md` and reviewer; do not hardcode the inventory.
-   Check generated registrations for Codex and Antigravity with `sync-codex.mjs --check`, effective
-   primary-checkout hook trust and parent runtime overrides. Global host/cluster skills are outside this project audit.
+   Check Antigravity reviewer definitions under `.agents/agents/` and hook configuration with
+   `tools/agent-config/selftest.sh`, effective hook trust and runtime overrides. Global host/cluster skills are outside this project audit.
 2. Extract claims about paths, numbers, targets, pins, hooks, commands, permissions and evidence.
    Verify against source/config/scripts and owning docs with `rg` and safe host checks. The library
    pin is v6.4.0 here; always compare to `main/idf_component.yml`, not this remembered value.
@@ -88,7 +88,7 @@ workflow scripts and [deep document owners](../../../docs/README.md), not histor
 - **`$pr-hygiene`**: independent privacy/English gate on title/body/all commits/touched docs/comments;
   create/push/merge requirement, redacted findings and current-head invalidation.
 - **`$feature-docs`**: verify `gate_feature_docs_relevant` against `main/`, `test/`,
-  `sdkconfig.defaults*`, `partitions.csv`, `AGENTS.md`, `.agents/`, `.codex/`,
+  `sdkconfig.defaults*`, `partitions.csv`, `AGENTS.md`, `.agents/`,
   `.github/PULL_REQUEST_TEMPLATE.md`, `tools/agent-hooks/`, `tools/agent-config/`, `scripts/with-host-python.sh`,
   shipped Pages (`docs/index.html`, `installer-bootstrap.mjs`, `serial-port-release.mjs`,
   `web-installer.mjs`, `docs/vendor/`),

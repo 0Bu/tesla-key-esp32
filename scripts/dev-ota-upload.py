@@ -19,7 +19,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import socket
 import stat
 import subprocess
@@ -35,7 +34,6 @@ MAX_IMAGE = 0x1F0000
 MAX_JSON = 65536
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?\Z")
-REVIEW_AREAS = ("ota_heap_security", "persistence_pairing", "ble_evcc", "documentation_ui")
 BUILD_GATES = ("dependency_contract", "configuration_source", "partition_source", "configure",
                "sdkconfig_defaults", "application_role", "compile", "otadata", "effective_build",
                "partition_binary", "firmware_identity", "stack_observed", "idf_size",
@@ -325,12 +323,12 @@ class Case:
 
     def invalidate(self, kind: str) -> None:
         """Withdraw old PASS authority before a new attempt, retaining its private history."""
-        phases = ("tests", "build", "image", "review")
+        phases = ("tests", "build", "image")
         kinds = phases[phases.index(kind):]
         history = self.directory / "history"
         require(not history.is_symlink(), "unsafe evidence history")
         history.mkdir(mode=0o700, exist_ok=True)
-        for name in [f"{phase}.json" for phase in kinds] + (["review-result.json"] if "review" in kinds else []):
+        for name in [f"{phase}.json" for phase in kinds]:
             path = self.directory / name
             if path.exists() or path.is_symlink():
                 require(not path.is_symlink() and path.is_file(), "unsafe prior evidence")
@@ -452,77 +450,12 @@ class Case:
             verifier.validate_app(self.plan["target"], self.plan["version"], frozen,
                                   signed_app=True, expected_public_key_digest=pin)
 
-    def review(self) -> None:
-        self.invalidate("review")
-        self.unchanged()
-        self.receipt("tests")
-        self.receipt("build")
-        image = self.receipt("image")
-        data = regular(self.directory / "signed.bin", MAX_IMAGE)
-        require(digest(data) == image["sha256"], "signed image changed")
-        self.validate_signed(data)
-        registry = json.loads(regular(self.root / ".agents/subagents.json"))
-        roles = {row["TypeName"]: row for row in registry["subagents"]}
-        selected = ("heap_safety_reviewer", "multi_target_build_reviewer", "doc_drift_checker", "agent_config_reviewer")
-        require(all(name in roles and roles[name].get("SandboxMode") == "read-only" for name in selected),
-                "required read-only reviewer registrations are missing")
-        schema = {"type": "object", "additionalProperties": False,
-                  "properties": {"outcome": {"type": "string", "enum": ["ready", "blocked"]},
-                                 "source_id": {"type": "string"}, "image_sha256": {"type": "string"},
-                                 "areas": {"type": "array", "items": {"type": "string"}},
-                                 "findings": {"type": "array", "items": {"type": "object",
-                                     "additionalProperties": False, "properties": {
-                                         "severity": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
-                                         "detail": {"type": "string"}, "blocking": {"type": "boolean"}},
-                                     "required": ["severity", "detail", "blocking"]}}},
-                  "required": ["outcome", "source_id", "image_sha256", "areas", "findings"]}
-        write_private(self.directory / "review-schema.json", canonical(schema))
-        prompt = ("Perform an independent read-only review of the complete current local intended source, "
-                  "including untracked files, against HEAD. Never edit, publish, sign, access secrets/NVS, "
-                  "contact a board/vehicle/cluster, or send commands. Use the existing project-review and "
-                  "vehicle-command-audit instructions where relevant. Review actual code and tests; do not "
-                  "treat successful compilation as review proof. Mark material documentation quality "
-                  "findings blocking even if severity is P3. Include OTA/heap/security, persistence/"
-                  "NVS/pairing, BLE/evcc meaning, documentation quality and UI where relevant. Read the "
-                  "private evidence source/tests/build/image receipts and logs as needed; inventory is not "
-                  "part of review. Report ready only with no blocking findings or missing required evidence.\n"
-                  f"Source ID: {self.plan['source_id']}\nSigned image SHA-256: {image['sha256']}\n"
-                  f"Evidence directory: {self.directory}\nRequired areas: {', '.join(REVIEW_AREAS)}\n" +
-                  "\n\n".join(roles[name]["Prompt"] for name in selected))
-        executable = shutil.which("codex")
-        require(executable is not None, "Codex CLI is required for an actual independent read-only review")
-        command = [executable, "exec", "--ignore-user-config", "--sandbox", "read-only", "--config", 'approval_policy="never"',
-                   "--ephemeral", "--color", "never", "--json", "--output-schema",
-                   str(self.directory / "review-schema.json"), "--output-last-message",
-                   str(self.directory / "review-result.json"), "-C", str(self.root), prompt]
-        rows = self.run_commands("review", [command], 3600)
-        report = json.loads(regular(self.directory / "review-result.json", MAX_JSON))
-        events = []
-        for line in regular(self.directory / rows[0]["log"]).splitlines():
-            try:
-                events.append(json.loads(line))
-            except (json.JSONDecodeError, UnicodeDecodeError):
-                pass
-        threads = [row.get("thread_id") for row in events if isinstance(row, dict) and row.get("type") == "thread.started"]
-        require(len(threads) == 1 and isinstance(threads[0], str) and bool(threads[0]), "reviewer execution identity missing")
-        require(report.get("outcome") == "ready" and report.get("source_id") == self.plan["source_id"] and
-                report.get("image_sha256") == image["sha256"] and
-                set(report.get("areas", [])) == set(REVIEW_AREAS) and isinstance(report.get("findings"), list) and
-                all(isinstance(row, dict) and row.get("severity") == "P3" and row.get("blocking") is False
-                    for row in report["findings"]), "independent review is blocked or incomplete")
-        self.record("review", commands=rows, reviewer_thread=threads[0], sandbox="read-only", approval="never",
-                    image_sha256=image["sha256"], report_sha256=digest(canonical(report)))
-
     def ready(self) -> tuple[dict, bytes]:
         self.unchanged()
-        tests, build, image, review = (self.receipt(kind) for kind in ("tests", "build", "image", "review"))
+        tests, build, image = (self.receipt(kind) for kind in ("tests", "build", "image"))
         require(len(tests.get("commands", [])) == 3 and len(build.get("commands", [])) == 1 and
-                tuple(row.get("label") for row in build.get("gates", [])) == BUILD_GATES and
-                len(review.get("commands", [])) == 1 and review.get("sandbox") == "read-only" and
-                review.get("approval") == "never" and review.get("reviewer_thread") and
-                review.get("image_sha256") == image.get("sha256"), "required executed evidence is missing")
-        require(digest(canonical(json.loads(regular(self.directory / "review-result.json", MAX_JSON)))) ==
-                review.get("report_sha256"), "review result changed")
+                tuple(row.get("label") for row in build.get("gates", [])) == BUILD_GATES,
+                "required executed evidence is missing")
         require(build.get("target") == image.get("target") == self.plan["target"] and
                 build.get("version") == image.get("version") == self.plan["version"], "artifact target/version differs")
         data = regular(self.directory / "signed.bin", MAX_IMAGE)
@@ -717,7 +650,7 @@ def main(argv: list[str] | None = None) -> int:
         container_build(selected.build_dir, selected.target, selected.version)
         return 0
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("prepare", "tests", "build", "bind-image", "review", "check", "preflight", "execute"))
+    parser.add_argument("command", choices=("prepare", "tests", "build", "bind-image", "check", "preflight", "execute"))
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--inventory", type=Path)
     parser.add_argument("--board")
@@ -733,7 +666,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"case_id": case.plan["case_id"], "source_id": case.plan["source_id"], "target": case.plan["target"]}))
         return 0
     case = Case(args.evidence)
-    if args.command in ("tests", "build", "review"):
+    if args.command in ("tests", "build"):
         getattr(case, args.command)()
     elif args.command == "bind-image":
         require(args.image is not None and args.sha256 is not None, "bind-image requires file and exact SHA-256")

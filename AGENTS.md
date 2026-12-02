@@ -123,12 +123,9 @@ Update the owner with the changed code/configuration. Do not duplicate technical
 
 Skills use `$skill-name` and `.agents/skills/`; legacy `/skill-name` is historical only.
 Hook policy lives in `tools/agent-hooks/`, configuration in `.agents/` and `tools/agent-config/`.
-Native Codex and Antigravity registrations share reviewer prompts and checks. Check/regenerate with
-`node tools/agent-config/sync-codex.mjs --check` / `--write`. Codex hooks require project and current
-hook trust through `/hooks`; linked worktrees load declarations from the primary checkout. Keep its
-reviewed setup in sync or run gates explicitly. Codex reviewers inherit effective parent permissions.
-Antigravity reviewers use an explicit read-tool list. For both clients, read the linked scoped
-instructions before editing those directories. `scripts/with-host-python.sh` selects a
+Antigravity read-only reviewers live directly under `.agents/agents/` with an explicit
+read-tool list and shell/MCP inheritance disabled, validated by `tools/agent-config/selftest.sh`.
+`scripts/with-host-python.sh` selects a
 capable host Python for gates. Hooks are lexical defense in depth, not authorization or sandboxing.
 
 ## PR and review
@@ -141,7 +138,7 @@ capable host Python for gates. Hooks are lexical defense in depth, not authoriza
   and evidence. Focused review never implies whole-project certification. Material `DOC-QUALITY`
   findings in scope prevent clean. `$pr-hygiene` is required at PR creation, every push, and every merge. It checks
   privacy and English independently of the other reviews.
-- `$feature-docs` is required when its cataloged surface changes, including native `.codex/` adapters
+- `$feature-docs` is required when its cataloged surface changes, including `.agents/` configuration
   and `scripts/with-host-python.sh`. `$vehicle-command-audit` is
   required when the BLE/command relevance classifier in `tools/agent-hooks/pr-gate-lib.sh` applies.
   Consult those skills for exact scope; no silent relevance exemptions.

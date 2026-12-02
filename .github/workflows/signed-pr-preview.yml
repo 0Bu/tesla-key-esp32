@@ -131,7 +131,6 @@ jobs:
           python3 scripts/wait-pages-build.py --self-test
           python3 scripts/generate-ota-changelog.py --self-test
           python3 scripts/check-build-gate-contract.py --self-test
-          python3 tools/agent-hooks/agent_hook.py build-efficiency --self-test
           test "$(./scripts/idf-version.sh)" = v6.1
 
           ./scripts/test-pr-gates.sh

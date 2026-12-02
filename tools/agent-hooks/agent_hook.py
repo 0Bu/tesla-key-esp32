@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Runner-neutral repository hooks.
+"""Repository pre-tool safety and PR policy hooks.
 
 Hook payloads are read from stdin. Payload-sensitive guards inspect `cwd`,
-`tool_name`, and `tool_input`; repository-scoped lifecycle, context, and formatting
-actions stay anchored to the versioned hook core's own worktree.
+`tool_name`/`toolCall.name`, and `tool_input`/`toolCall.args`; repository-scoped
+checks stay anchored to the versioned hook core's own worktree.
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from typing import Any
@@ -37,6 +36,8 @@ FILE_MUTATING_TOOLS = {
 FILE_TOOLS = FILE_READ_TOOLS | FILE_MUTATING_TOOLS
 PATCH_TOOLS = {"apply_patch"}
 SHELL_TOOLS = {"bash", "exec_command", "shell", "shell_command", "run_command"}
+GITHUB_MCP_RE = re.compile(r"^mcp__.*github.*$", re.IGNORECASE)
+MAX_PAYLOAD_BYTES = 1048576
 HOOK_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -48,8 +49,7 @@ def normalized_tool(value: object) -> str:
     return tool.lower()
 
 
-def read_payload(*, fail_closed: bool) -> tuple[dict[str, Any] | None, str | None]:
-    raw = sys.stdin.read()
+def parse_payload_text(raw: str, *, fail_closed: bool) -> tuple[dict[str, Any] | None, str | None]:
     if not raw.strip():
         return (None, "hook payload is empty") if fail_closed else ({}, None)
     try:
@@ -59,6 +59,10 @@ def read_payload(*, fail_closed: bool) -> tuple[dict[str, Any] | None, str | Non
     if not isinstance(payload, dict):
         return (None, "hook payload must be a JSON object") if fail_closed else ({}, None)
     return payload, None
+
+
+def read_payload(*, fail_closed: bool) -> tuple[dict[str, Any] | None, str | None]:
+    return parse_payload_text(sys.stdin.read(), fail_closed=fail_closed)
 
 
 def extract_raw_tool(payload: dict[str, Any]) -> Any:
@@ -1110,259 +1114,45 @@ def run_pre_tool_guards(args: argparse.Namespace) -> int:
     return 0
 
 
-def eligible_format_path(root: Path, target: str) -> Path | None:
-    path = Path(target).expanduser()
-    if not path.is_absolute():
-        path = root / path
-    path = path.resolve(strict=False)
-    try:
-        relative = path.relative_to(root)
-    except ValueError:
-        return None
-    parts = relative.parts
-    if not parts or path.suffix not in {".cpp", ".hpp"}:
-        return None
-    if parts[0] == "main" and len(parts) >= 2 and parts[1] != "def":
-        return path
-    if parts[0] == "test":
-        return path
-    return None
-
-
-def run_format(_: argparse.Namespace) -> int:
-    payload, _ = read_payload(fail_closed=False)
-    if not payload or shutil.which("clang-format") is None:
-        print("{}", end="")
-        return 0
-    tool = normalized_tool(extract_raw_tool(payload))
-    targets = path_targets(payload)
-    if tool in PATCH_TOOLS:
-        targets.extend(patch_targets(command_from(payload)))
-    root = HOOK_ROOT
-    for target in dict.fromkeys(targets):
-        path = eligible_format_path(root, target)
-        if path is not None and path.is_file():
-            subprocess.run(["clang-format", "-i", str(path)], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("{}", end="")
-    return 0
-
-
-def run_capabilities(_: argparse.Namespace) -> int:
-    payload, _ = read_payload(fail_closed=False)
-    root = HOOK_ROOT
-    print(f"tesla-key-esp32 capabilities ({root}):")
-    docker = shutil.which("docker")
-    docker_ok = False
-    if docker:
-        try:
-            docker_ok = subprocess.run(
-                [docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False
-            ).returncode == 0
-        except subprocess.SubprocessError:
-            docker_ok = False
-    print("  + Docker daemon: firmware builds available" if docker_ok else "  - No Docker daemon: firmware build unavailable")
-    esptool = shutil.which("esptool") or shutil.which("esptool.py")
-    ports = []
-    for pattern in ("cu.usbmodem*", "ttyUSB*", "ttyACM*"):
-        ports.extend(str(path) for path in Path("/dev").glob(pattern))
-    if esptool and ports:
-        print("  + esptool and serial device present: local USB work may be possible after explicit authorization")
-    elif esptool:
-        print("  ~ esptool present, no serial device detected")
-    else:
-        print("  - No esptool: USB flashing unavailable")
-    host = any(shutil.which(tool) for tool in ("cmake", "g++", "clang++"))
-    print("  + Host C++ toolchain: mock tests available" if host else "  - No host C++ toolchain: rely on CI")
-    return 0
-
-
-def run_subagent_context(_: argparse.Namespace) -> int:
-    payload, _ = read_payload(fail_closed=False)
-    payload = payload or {}
-    root = HOOK_ROOT
-    agent_type = str(payload.get("agent_type") or "subagent")
-    print("<repository-subagent-context>")
-    print(f"Project root: {root}")
-    print(f"Agent type: {agent_type}")
-    print("Work only inside the scope assigned by the parent. Treat other worktree changes as another agent's work.")
-    print("Review agents remain read-only; writing agents use explicit file ownership and report changed files plus checks.")
-    print("Never read signing, vehicle, pairing, BLE-session, credential, or NVS-dump material; never edit partitions.csv.")
-    print("Do not wake the vehicle, send commands, flash, OTA, erase, restore, publish, or merge without explicit authority.")
-    print("Keep hardware-free logic in main/logic with host tests and separate host, CI, signing, USB, vehicle, and UI evidence.")
-    print("</repository-subagent-context>")
-    return 0
-
-
-def verify_build_efficiency_report_only() -> tuple[bool, str]:
-    """Prove the SessionStart handler itself contains only context I/O, never mutation calls."""
-    import ast
-    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
-    function = next(
-        node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "run_build_efficiency"
+def invoke_pr_gate(payload: dict[str, Any], timeout: int = 180) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(HOOK_ROOT / "tools/agent-hooks/require-pr-gates.sh")],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        cwd=HOOK_ROOT,
+        timeout=timeout,
+        check=False,
     )
-    allowed = {"print", "read_payload", "verify_build_efficiency_report_only"}
-    calls = {
-        node.func.id
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-    attribute_calls = {
-        node.func.attr
-        for node in ast.walk(function)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    }
-    unexpected = sorted((calls - allowed) | attribute_calls)
-    helper = next(
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef) and node.name == "verify_build_efficiency_report_only"
-    )
-    helper_names = {
-        node.func.id
-        for node in ast.walk(helper)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-    }
-    helper_attributes = {
-        node.func.attr
-        for node in ast.walk(helper)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-    }
-    helper_allowed_names = {"Path", "isinstance", "next", "sorted"}
-    helper_allowed_attributes = {"extend", "join", "parse", "read_text", "walk"}
-    unexpected.extend(sorted(helper_names - helper_allowed_names))
-    unexpected.extend(sorted(helper_attributes - helper_allowed_attributes))
-    return (not unexpected, ", ".join(unexpected))
 
 
-def run_build_efficiency(args: argparse.Namespace) -> int:
-    if args.self_test:
-        safe, unexpected = verify_build_efficiency_report_only()
-        if not safe:
-            print(f"build-efficiency report-only self-test failed: unexpected calls: {unexpected}", file=sys.stderr)
-            return 2
-        print("build-efficiency report-only self-test: PASS")
-        return 0
-    read_payload(fail_closed=False)
-    print("<build-efficiency-context>")
-    print("Report-only: inspect the latest completed main build for cache hit rate, duration, artifacts, and target sizes.")
-    print("SessionStart must not create issues, branches, commits, or draft PRs; any mutation needs an explicit user request.")
-    print("Use the pinned ESP-IDF 6.1 Docker entrypoints and keep esp32/esp32s3/esp32c3/esp32c6 evidence separate.")
-    print("</build-efficiency-context>")
-    return 0
-
-
-def run_antigravity_pre_invocation(_: argparse.Namespace) -> int:
-    payload, _ = read_payload(fail_closed=False)
-    payload = payload or {}
-    inv_num = payload.get("invocationNum", 1)
-    if inv_num == 1:
-        docker = shutil.which("docker")
-        docker_ok = False
-        if docker:
-            try:
-                docker_ok = subprocess.run(
-                    [docker, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False
-                ).returncode == 0
-            except subprocess.SubprocessError:
-                docker_ok = False
-        esptool = shutil.which("esptool") or shutil.which("esptool.py")
-        host = any(shutil.which(tool) for tool in ("cmake", "g++", "clang++"))
-        lines = [
-            f"[tesla-key-esp32 capabilities ({HOOK_ROOT})]",
-            "  + Docker daemon: firmware builds available" if docker_ok else "  - No Docker daemon: firmware build unavailable (CI builds only)",
-            "  + esptool present" if esptool else "  - No esptool: USB flashing unavailable",
-            "  + Host C++ toolchain: mock tests available (scripts/run-mock-tests.sh)" if host else "  - No host C++ toolchain: rely on CI",
-            "  * Protected: partitions.csv, signing keys, NVS dumps, and -Os optimization level.",
-            "  * PR publish/merge require stamped checklist gates ($skill-audit, $project-review, $pr-hygiene).",
-        ]
-        msg = "\n".join(lines)
-        print(json.dumps({"injectSteps": [{"ephemeralMessage": msg}]}, separators=(",", ":")))
-    else:
-        print(json.dumps({"injectSteps": []}, separators=(",", ":")))
-    return 0
-
-
-def run_stop_logic_tests(_: argparse.Namespace) -> int:
-    payload, _ = read_payload(fail_closed=False)
-    payload = payload or {}
-    if payload.get("stop_hook_active") is True:
-        return 0
-    root = HOOK_ROOT
-    if shutil.which("git"):
-        watch_paths = ["main/", "test/"]
-        unstaged = subprocess.run(
-            ["git", "-C", str(root), "diff", "--quiet", "--", *watch_paths],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode
-        staged = subprocess.run(
-            ["git", "-C", str(root), "diff", "--cached", "--quiet", "--", *watch_paths],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode
-        untracked = subprocess.run(
-            ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard", "--", *watch_paths],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if unstaged == 0 and staged == 0 and untracked.returncode == 0 and not untracked.stdout.strip():
-            return 0
-    def block(reason: str) -> int:
-        message = ("Host logic tests could not prove the changed main/test boundary:\n" + reason)[:4000]
-        is_antigravity = bool(payload.get("conversationId") or payload.get("terminationReason") or payload.get("workspacePaths"))
-        decision = "continue" if is_antigravity else "block"
-        print(
-            json.dumps(
-                {
-                    "decision": decision,
-                    "reason": message,
-                    "hookSpecificOutput": {
-                        "hookEventName": "Stop",
-                        "permissionDecision": "block",
-                        "permissionDecisionReason": message,
-                    },
-                },
-                separators=(",", ":"),
-            )
-        )
-        return 0
-
-    missing = [tool for tool in ("git", "python3", "cmake", "node") if shutil.which(tool) is None]
-    if not any(shutil.which(tool) for tool in ("g++", "clang++")):
-        missing.append("g++ or clang++")
-    if missing:
-        return block("required --require-all tools are unavailable: " + ", ".join(missing))
-    script = root / "scripts/run-mock-tests.sh"
-    if not script.is_file() or script.is_symlink() or not os.access(script, os.X_OK):
-        return block("scripts/run-mock-tests.sh is missing, a symlink, or not executable")
-    coordinator = root / "scripts/run-local-checks.py"
-    python_wrapper = root / "scripts/with-host-python.sh"
-    if not coordinator.is_file() or coordinator.is_symlink():
-        return block("scripts/run-local-checks.py is missing or a symlink")
-    if not python_wrapper.is_file() or python_wrapper.is_symlink() or not os.access(python_wrapper, os.X_OK):
-        return block("scripts/with-host-python.sh is missing or unsafe")
+def run_pre_tool(_: argparse.Namespace) -> int:
+    payload: dict[str, Any] | None = None
     try:
-        result = subprocess.run(
-            [str(python_wrapper), "python3", str(coordinator), "--require-all"],
-            cwd=root,
-            env={key: value for key, value in os.environ.items()
-                 if key not in ("OTA_SIGNING_KEY", "OTA_SIGNING_KEY_FILE")},
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=1210,
-        )
-        if result.returncode == 0:
+        raw = sys.stdin.read(MAX_PAYLOAD_BYTES + 1)
+        if len(raw) > MAX_PAYLOAD_BYTES:
+            emit_permission("deny", "Project pre-tool hook rejected an oversized payload.")
             return 0
-        output = (result.stdout + result.stderr).strip()
-    except subprocess.TimeoutExpired as exc:
-        output = f"host logic tests exceeded the 20-minute strict suite budget: {exc}"
-    except OSError as exc:
-        output = f"host logic tests could not be started: {exc}"
-    return block(output or f"host logic tests exited {result.returncode} without diagnostics")
+        payload, error = parse_payload_text(raw, fail_closed=True)
+        if error is not None or payload is None:
+            emit_permission("deny", f"Blocked by the repository hook: {error or 'invalid payload'}.", payload=payload)
+            return 0
+        raw_tool = extract_raw_tool(payload)
+        tool = normalized_tool(raw_tool)
+        is_github_mcp = isinstance(raw_tool, str) and bool(GITHUB_MCP_RE.match(raw_tool.strip()))
+        if not is_github_mcp:
+            if guard_secrets(payload, None) or guard_partitions(payload, shell_only=False) or guard_invariants(payload):
+                return 0
+        if tool in SHELL_TOOLS or is_github_mcp:
+            result = invoke_pr_gate(payload, timeout=180)
+            if result.returncode:
+                emit_permission("deny", "Project PR policy refused the requested action.", payload=payload)
+                return 0
+        print('{"decision":"allow"}')
+        return 0
+    except Exception:
+        emit_permission("deny", "Project pre-tool hook failed.", payload=payload)
+        return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1371,19 +1161,8 @@ def build_parser() -> argparse.ArgumentParser:
     guards = subparsers.add_parser("pre-tool-guards")
     guards.add_argument("--partition-shell-only", action="store_true")
     guards.set_defaults(func=run_pre_tool_guards)
-    formatter = subparsers.add_parser("format")
-    formatter.set_defaults(func=run_format)
-    capabilities = subparsers.add_parser("capabilities")
-    capabilities.set_defaults(func=run_capabilities)
-    subagent = subparsers.add_parser("subagent-context")
-    subagent.set_defaults(func=run_subagent_context)
-    build_efficiency = subparsers.add_parser("build-efficiency")
-    build_efficiency.add_argument("--self-test", action="store_true")
-    build_efficiency.set_defaults(func=run_build_efficiency)
-    stop_tests = subparsers.add_parser("stop-logic-tests")
-    stop_tests.set_defaults(func=run_stop_logic_tests)
-    antigravity_pre = subparsers.add_parser("antigravity-pre-invocation")
-    antigravity_pre.set_defaults(func=run_antigravity_pre_invocation)
+    pre_tool = subparsers.add_parser("pre-tool")
+    pre_tool.set_defaults(func=run_pre_tool)
     return parser
 
 
@@ -1392,18 +1171,8 @@ def main() -> int:
         cmd = sys.argv[1]
         if cmd == "pre-tool-guards":
             return run_pre_tool_guards(argparse.Namespace(partition_shell_only=False))
-        if cmd == "format":
-            return run_format(argparse.Namespace())
-        if cmd == "antigravity-pre-invocation":
-            return run_antigravity_pre_invocation(argparse.Namespace())
-        if cmd == "stop-logic-tests":
-            return run_stop_logic_tests(argparse.Namespace())
-        if cmd == "subagent-context":
-            return run_subagent_context(argparse.Namespace())
-        if cmd == "capabilities":
-            return run_capabilities(argparse.Namespace())
-        if cmd == "build-efficiency":
-            return run_build_efficiency(argparse.Namespace(self_test=False))
+        if cmd == "pre-tool":
+            return run_pre_tool(argparse.Namespace())
     parser = build_parser()
     args = parser.parse_args()
     return int(args.func(args))

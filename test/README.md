@@ -66,7 +66,7 @@ The [runner](../scripts/run-mock-tests.sh) owns exact order, timeouts and profil
 | Gate | Coverage |
 |---|---|
 | `scripts/repo-lint.sh` | Repository syntax, links, workflow and host gate contracts, ESP-IDF inventory and logic ownership |
-| `test_codex_setup.py`, `test_hook_read_contract.py`, `tools/agent-config/selftest.sh` | Canonical policy, native adapters and hook boundaries, with controlled payloads |
+| `test_agent_hooks_setup.py`, `test_hook_read_contract.py`, `tools/agent-config/selftest.sh` | Canonical policy, reviewer/hook configuration and hook boundaries, with controlled payloads |
 | `scripts/test-pr-gates.sh`, `test_change_scope.py`, `test_local_checks.py` | Head-bound records, local receipt invalidation and cleanup, selected profiles and failure propagation |
 | `scripts/release-relevance.sh --self-test`, `scripts/test-build-contracts.sh` | Release/Dev/PR selectors, four-target layout and artifact contracts, real Pages assembler, disposable RSA fixtures |
 | `test_ci_checkout.py`, `test_deploy_candidate.py` | Filtered exact-source Git checkout and actual consumer steps with disposable fixtures |
@@ -123,7 +123,7 @@ Artifact fixtures use test keys. They establish neither signed delivery nor live
   stale offers, loss of transport and uncertain terminal effects against passive SDK doubles.
 - The cJSON gate drives actual OTA entry, status, update, notes, channel and raw-upload bodies,
   including prefix and hash validation, manifest lifetime and ownership at commit.
-- `test_dev_ota_upload.py` covers source/build/image/review binding and consumed attempts.
+- `test_dev_ota_upload.py` covers source/build/image binding and consumed attempts.
   `test_bootloader_preflight.py` checks retained-bootloader admission and USB consumer wiring.
 - `web_installer.test.mjs` and `serial_port_release.test.mjs` cover installed-layout decisions,
   one serial open, port leases/quarantine, Clean flash confirmation and activation last.

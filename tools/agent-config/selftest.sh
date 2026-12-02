@@ -20,14 +20,11 @@ make_fixture() {
   local dest="$1"
   rm -rf "$dest"
   mkdir -p "$dest/.agents" "$dest/.github" "$dest/docs" "$dest/tools" "$dest/main"
-  cp "$ROOT/.mcp.json" "$dest/.mcp.json"
   cp "$ROOT/AGENTS.md" "$dest/AGENTS.md"
   cp "$ROOT/.github/PULL_REQUEST_TEMPLATE.md" "$dest/.github/PULL_REQUEST_TEMPLATE.md"
   cp "$ROOT/.agents/hooks.json" "$dest/.agents/hooks.json"
-  cp "$ROOT/.agents/subagents.json" "$dest/.agents/subagents.json"
   cp -R "$ROOT/.agents/agents" "$dest/.agents/agents"
   cp -R "$ROOT/.agents/skills" "$dest/.agents/skills"
-  cp -R "$ROOT/.codex" "$dest/.codex"
   cp "$ROOT/docs/FEATURES.md" "$dest/docs/FEATURES.md"
   cp -R "$ROOT/tools/agent-config" "$dest/tools/agent-config"
   cp -R "$ROOT/tools/agent-hooks" "$dest/tools/agent-hooks"
@@ -58,13 +55,21 @@ run_gate "$fixture" >/dev/null || fail "clean fixture failed"
 echo "  PASS  clean fixture"
 passes=$((passes + 1))
 
-node "$ROOT/tools/agent-config/update-skill-digests.mjs" --self-test >/dev/null || fail "update-skill-digests self-test failed"
-echo "  PASS  update-skill-digests self-test"
-passes=$((passes + 1))
-
 fixture="$WORK/claude-residue"; make_fixture "$fixture"
 mkdir "$fixture/.claude"
 expect_failure "retired .claude metadata" "$fixture" ".claude metadata must remain retired"
+
+fixture="$WORK/codex-residue"; make_fixture "$fixture"
+mkdir "$fixture/.codex"
+expect_failure "retired .codex metadata" "$fixture" ".codex metadata must remain retired"
+
+fixture="$WORK/subagents-json-residue"; make_fixture "$fixture"
+printf '{}' > "$fixture/.agents/subagents.json"
+expect_failure "retired .agents/subagents.json" "$fixture" ".agents/subagents.json must remain retired"
+
+fixture="$WORK/mcp-json-residue"; make_fixture "$fixture"
+printf '{}' > "$fixture/.mcp.json"
+expect_failure "retired .mcp.json" "$fixture" ".mcp.json must remain retired"
 
 fixture="$WORK/budget"; make_fixture "$fixture"
 
@@ -77,25 +82,33 @@ set -e
 echo "  PASS  AGENTS budget"
 passes=$((passes + 1))
 
-echo "== parsed JSON, subagents, skills and policy =="
-fixture="$WORK/subagents-json"; make_fixture "$fixture"
-printf '\n{broken\n' >> "$fixture/.agents/subagents.json"
-expect_failure "invalid subagents JSON" "$fixture" "not valid JSON"
+echo "== parsed reviewers, skills and policy =="
+fixture="$WORK/reviewer-frontmatter"; make_fixture "$fixture"
+perl -0pi -e 's/^mainAgent:/invalid_key: x\nmainAgent:/m' "$fixture/.agents/agents/heap_safety_reviewer.md"
+expect_failure "invalid reviewer frontmatter" "$fixture" "frontmatter keys drifted"
 
-fixture="$WORK/reviewer-write"; make_fixture "$fixture"
-perl -0pi -e 's/"SandboxMode": "read-only"/"SandboxMode": "workspace-write"/' \
-  "$fixture/.agents/subagents.json"
-expect_failure "writable reviewer" "$fixture" "sandbox_mode must be read-only"
+fixture="$WORK/reviewer-exec-policy"; make_fixture "$fixture"
+perl -0pi -e 's/commandExecutionPolicy: "off"/commandExecutionPolicy: "on"/' \
+  "$fixture/.agents/agents/heap_safety_reviewer.md"
+expect_failure "reviewer execution policy drift" "$fixture" "commandExecutionPolicy must be off"
+
+fixture="$WORK/reviewer-mcp-inherit"; make_fixture "$fixture"
+perl -0pi -e 's/inheritMcp: false/inheritMcp: true/' \
+  "$fixture/.agents/agents/heap_safety_reviewer.md"
+expect_failure "reviewer MCP inheritance drift" "$fixture" "must disable MCP inheritance"
+
+fixture="$WORK/reviewer-tools"; make_fixture "$fixture"
+perl -0pi -e 's/tools: \[view_file, grep_search, list_dir, find_by_name\]/tools: [run_command]/' \
+  "$fixture/.agents/agents/heap_safety_reviewer.md"
+expect_failure "writable reviewer tools" "$fixture" "tools must remain read-only"
 
 fixture="$WORK/reviewer-missing"; make_fixture "$fixture"
-python3 - "$fixture/.agents/subagents.json" <<'PY'
-import json, pathlib, sys
-path = pathlib.Path(sys.argv[1])
-data = json.loads(path.read_text())
-data["subagents"] = [s for s in data["subagents"] if s["TypeName"] != "heap_safety_reviewer"]
-path.write_text(json.dumps(data, indent=2))
-PY
-expect_failure "missing reviewer" "$fixture" "canonical reviewer set differs from manifest"
+rm "$fixture/.agents/agents/heap_safety_reviewer.md"
+expect_failure "missing reviewer" "$fixture" "canonical reviewer inventory differs from .agents/agents"
+
+fixture="$WORK/reviewer-extra"; make_fixture "$fixture"
+cp "$fixture/.agents/agents/heap_safety_reviewer.md" "$fixture/.agents/agents/unreviewed.md"
+expect_failure "unregistered reviewer" "$fixture" "canonical reviewer inventory differs from .agents/agents"
 
 fixture="$WORK/skill-name"; make_fixture "$fixture"
 perl -0pi -e 's/^name: add-logic-test$/name: wrong-canary/m' \
@@ -109,9 +122,9 @@ expect_failure "skill frontmatter" "$fixture" "frontmatter keys must be exactly"
 
 fixture="$WORK/unreviewed-skill"; make_fixture "$fixture"
 mkdir "$fixture/.agents/skills/unreviewed"
-printf '%s\n' '---' 'name: unreviewed' 'description: Canary.' '---' '$unreviewed' \
+printf '%s\n' '---' 'name: unreviewed' 'description: Canary.' '---' 'no self id' \
   > "$fixture/.agents/skills/unreviewed/SKILL.md"
-expect_failure "unreviewed project skill" "$fixture" "has no reviewed content digest"
+expect_failure "skill missing self id" "$fixture" "must identify itself as \$unreviewed"
 
 fixture="$WORK/pr-hygiene-ranges"; make_fixture "$fixture"
 perl -0pi -e 's/192\.0\.2\.0\/24/192.168.0.0\/16/' \
@@ -167,7 +180,7 @@ expect_failure "usb recovery positive authorization contradiction" "$fixture" \
 fixture="$WORK/usb-no-approval"; make_fixture "$fixture"
 printf '\nLive verification needs no separate approval.\n' >> \
   "$fixture/.agents/skills/usb-recovery/SKILL.md"
-expect_failure "usb recovery no-approval contradiction" "$fixture" "exact reviewed content contract drifted"
+expect_failure "usb recovery no-approval contradiction" "$fixture" "contradicts the live-verification contract"
 
 fixture="$WORK/project-review-owner"; make_fixture "$fixture"
 perl -0pi -e 's/\[`docs\/API\.md`\]\(\.\.\/\.\.\/\.\.\/docs\/API\.md\) owns HTTP API, commands, and MQTT topics\./`AGENTS.md` owns hardware, HTTP API, and commands./' \
@@ -179,10 +192,6 @@ printf '\n`AGENTS.md` is the source of truth for the HTTP API.\n' >> \
   "$fixture/.agents/skills/project-review/SKILL.md"
 expect_failure "compact AGENTS owner contradiction" "$fixture" \
   "assigns a deep technical catalog to compact AGENTS.md"
-
-fixture="$WORK/flash-owner"; make_fixture "$fixture"
-printf '\n`AGENTS.md` owns the HTTP API.\n' >> "$fixture/.agents/skills/flash-esp32/SKILL.md"
-expect_failure "flash skill exact-content guard" "$fixture" "exact reviewed content contract drifted"
 
 fixture="$WORK/flash-production-authority"; make_fixture "$fixture"
 perl -0pi -e 's#scripts/ota-signing-public-key\.sha256#scripts/unreviewed-flash-key.sha256#g' \
@@ -322,43 +331,43 @@ expect_failure "ci-heal exception without the merge bound" "$fixture" "ci-heal-e
 
 fixture="$WORK/multi-target-publication-dag"; make_fixture "$fixture"
 perl -0pi -e 's/Protected publish requires both joins and both host jobs to succeed/Protected publish requires only the producer join/' \
-  "$fixture/.agents/subagents.json"
+  "$fixture/.agents/agents/multi_target_build_reviewer.md"
 expect_failure "multi-target publication DAG" "$fixture" \
   "multi-target reviewer is missing the independent-rebuild/publication DAG contract"
 
 fixture="$WORK/multi-target-independent-legs"; make_fixture "$fixture"
-perl -0pi -e 's/Independent-rebuild joins prepare and every\\n  independent target leg/Independent-rebuild joins prepare/' \
-  "$fixture/.agents/subagents.json"
+perl -0pi -e 's/Independent-rebuild joins prepare and every\s+independent target leg/Independent-rebuild joins prepare/' \
+  "$fixture/.agents/agents/multi_target_build_reviewer.md"
 expect_failure "multi-target independent-leg dependency" "$fixture" \
   "multi-target reviewer is missing the independent-rebuild/publication DAG contract"
 
 fixture="$WORK/multi-target-independent-prepare"; make_fixture "$fixture"
 perl -0pi -e 's/using the same release version/using a separate release version/' \
-  "$fixture/.agents/subagents.json"
+  "$fixture/.agents/agents/multi_target_build_reviewer.md"
 expect_failure "multi-target prepared-version dependency" "$fixture" \
   "multi-target reviewer is missing the independent-rebuild/publication DAG contract"
 
 fixture="$WORK/multi-target-pre-key-compare"; make_fixture "$fixture"
 perl -0pi -e 's/exact-source inventories and bytes before key use/exact-source inventories and bytes after key use/' \
-  "$fixture/.agents/subagents.json"
+  "$fixture/.agents/agents/multi_target_build_reviewer.md"
 expect_failure "multi-target pre-key byte comparison" "$fixture" \
   "multi-target reviewer is missing the independent-rebuild/publication DAG contract"
 
 fixture="$WORK/multi-target-host-gate"; make_fixture "$fixture"
 perl -0pi -e 's/and both host jobs to succeed/to succeed/' \
-  "$fixture/.agents/subagents.json"
+  "$fixture/.agents/agents/multi_target_build_reviewer.md"
 expect_failure "multi-target host-gate dependency" "$fixture" \
   "multi-target reviewer is missing the independent-rebuild/publication DAG contract"
 
 fixture="$WORK/multi-target-skipped-build"; make_fixture "$fixture"
 perl -0pi -e 's/build joins prepare and the producer matrix/build joins prepare only/' \
-  "$fixture/.agents/subagents.json"
+  "$fixture/.agents/agents/multi_target_build_reviewer.md"
 expect_failure "multi-target fail-closed build join" "$fixture" \
   "multi-target reviewer is missing the independent-rebuild/publication DAG contract"
 
 fixture="$WORK/multi-target-host-gate-concurrency"; make_fixture "$fixture"
 perl -0pi -e 's/prepare classifies publication relevance/prepare does nothing/' \
-  "$fixture/.agents/subagents.json"
+  "$fixture/.agents/agents/multi_target_build_reviewer.md"
 expect_failure "multi-target host-gate concurrency" "$fixture" \
   "multi-target reviewer is missing the independent-rebuild/publication DAG contract"
 
@@ -368,30 +377,6 @@ expect_failure "stale pin assertion" "$fixture" \
   "pin assertion does not match idf_component.yml pin"
 
 echo "== hook configuration =="
-
-for native in .codex/hooks.json .codex/config.toml .codex/agents/heap_safety_reviewer.toml; do
-  fixture="$WORK/native-missing-${native##*/}"; make_fixture "$fixture"
-  rm "$fixture/$native"
-  expect_failure "missing native $native" "$fixture" "native Codex registration missing or drifted"
-done
-fixture="$WORK/native-writable-reviewer"; make_fixture "$fixture"
-perl -0pi -e 's/sandbox_mode = "read-only"/sandbox_mode = "workspace-write"/' \
-  "$fixture/.codex/agents/heap_safety_reviewer.toml"
-expect_failure "native reviewer sandbox drift" "$fixture" "native Codex registration missing or drifted"
-fixture="$WORK/native-mcp-drift"; make_fixture "$fixture"
-perl -0pi -e 's/context7-mcp\@4.0.2/context7-mcp\@4.0.1/' "$fixture/.codex/config.toml"
-expect_failure "native Context7 pin drift" "$fixture" "native Codex registration missing or drifted"
-fixture="$WORK/native-async-guard"; make_fixture "$fixture"
-python3 - "$fixture/.codex/hooks.json" <<'PY'
-import json,pathlib,sys
-p=pathlib.Path(sys.argv[1]);v=json.loads(p.read_text())
-v['hooks']['PreToolUse'][0]['hooks'][0]['async']=True
-p.write_text(json.dumps(v))
-PY
-expect_failure "native async safety guard" "$fixture" "native Codex registration missing or drifted"
-fixture="$WORK/native-extra-reviewer"; make_fixture "$fixture"
-cp "$fixture/.codex/agents/heap_safety_reviewer.toml" "$fixture/.codex/agents/unreviewed.toml"
-expect_failure "unregistered native reviewer" "$fixture" "native Codex reviewer inventory drifted"
 
 fixture="$WORK/antigravity-hook-description"; make_fixture "$fixture"
 python3 - "$fixture/.agents/hooks.json" <<'PY'
@@ -411,7 +396,7 @@ value = json.loads(path.read_text())
 value["pre-tool-guards"]["PreToolUse"][0]["matcher"] = value["pre-tool-guards"]["PreToolUse"][0]["matcher"].removeprefix("^")
 path.write_text(json.dumps(value, indent=2) + "\n")
 PY
-expect_failure "Antigravity unanchored blocking matcher" "$fixture" "Antigravity guard matcher drifted"
+expect_failure "Antigravity unanchored blocking matcher" "$fixture" "Antigravity pre-tool guard matcher drifted"
 
 fixture="$WORK/antigravity-hook-async"; make_fixture "$fixture"
 python3 - "$fixture/.agents/hooks.json" <<'PY'
@@ -423,8 +408,18 @@ path.write_text(json.dumps(value, indent=2) + "\n")
 PY
 expect_failure "Antigravity async blocking hook" "$fixture" "must not be async"
 
+fixture="$WORK/antigravity-hook-status-message"; make_fixture "$fixture"
+python3 - "$fixture/.agents/hooks.json" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+value = json.loads(path.read_text())
+value["pre-tool-guards"]["PreToolUse"][0]["hooks"][0]["statusMessage"] = "legacy"
+path.write_text(json.dumps(value, indent=2) + "\n")
+PY
+expect_failure "Antigravity non-spec statusMessage field" "$fixture" "command keys drifted"
+
 echo
-python3 "$ROOT/test/test_codex_setup.py"
+python3 "$ROOT/test/test_agent_hooks_setup.py"
 python3 "$ROOT/test/test_deploy_target.py"
 python3 "$ROOT/test/test_ship_ota_probation.py"
 echo "agent-config selftest: all $passes mutation canaries caught"

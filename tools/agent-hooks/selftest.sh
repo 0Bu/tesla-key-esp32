@@ -244,7 +244,7 @@ expect_ag_guard allow "$(ag_args_payload edit_file '{"Path":"main/logic/units.hp
 expect_ag_guard allow "$(ag_args_payload edit_file '{"Path":"main/www/app.js","Target":"a","Replacement":"revalidate(x)"}' "$root")" 'Antigravity edit_file benign main/www allowed'
 expect_ag_guard allow "$(ag_args_payload write_file '{"Path":"main/www/app.js","Content":"revalidate(x)"}' "$root")" 'Antigravity write_file benign main/www allowed'
 
-# Claude/Codex Edit (new_string) and MultiEdit (edits[]) invariant coverage (F-15).
+# Generic Edit (new_string) and MultiEdit (edits[]) invariant coverage (F-15).
 expect_guard deny "$(tool_args_payload Edit '{"file_path":"sdkconfig.defaults","old_string":"x","new_string":"-Os"}' "$root")" 'Edit new_string -Os denied'
 expect_guard deny "$(tool_args_payload Edit '{"file_path":"sdkconfig.defaults","old_string":"x","new_string":"CONFIG_COMPILER_OPTIMIZATION_SIZE=y"}' "$root")" 'Edit new_string CONFIG_COMPILER_OPTIMIZATION_SIZE=y denied'
 expect_guard deny "$(tool_args_payload Edit '{"file_path":"main/logic/units.hpp","old_string":"//","new_string":"#include <esp_log.h>"}' "$root")" 'Edit new_string main/logic IDF include denied'
@@ -255,73 +255,6 @@ expect_guard deny "$(tool_args_payload MultiEdit '{"file_path":"docs/README.md",
 expect_guard deny "$(tool_args_payload MultiEdit '{"file_path":"docs/README.md","edits":[{"file_path":"main/www/app.js","old_string":"a","new_string":"eval(x)"}]}' "$root")" 'MultiEdit per-item main/www eval denied'
 expect_guard deny "$(tool_args_payload MultiEdit '{"file_path":"main/www/app.js","edits":[{"old_string":"a","new_string":"document.write(x)"}]}' "$root")" 'MultiEdit fallback target document.write denied'
 expect_guard allow "$(tool_args_payload MultiEdit '{"file_path":"sdkconfig.defaults","edits":[{"file_path":"docs/README.md","old_string":"a","new_string":"-Os"}]}' "$root")" 'MultiEdit per-item target does not apply sdkconfig ban to docs'
-
-if python3 - "$root" "$hook" <<'PY'
-import importlib.util,pathlib,sys
-sys.path.insert(0,str(pathlib.Path(sys.argv[2]).parent))
-spec=importlib.util.spec_from_file_location("h",sys.argv[2]); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-r=pathlib.Path(sys.argv[1])
-assert m.eligible_format_path(r,"main/main.cpp")==r/"main/main.cpp"
-assert m.eligible_format_path(r,"test/test_logic.cpp")==r/"test/test_logic.cpp"
-assert m.eligible_format_path(r,"main/www/app.js") is None
-assert m.eligible_format_path(r,"../foreign.cpp") is None
-PY
-then pass_case 'formatter targets only first-party C/C++'; else fail_case 'formatter target filter'; fi
-
-if python3 - "$hook" "$tmp" <<'PY'
-import contextlib,importlib.util,io,json,pathlib,subprocess,sys
-sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parent))
-spec=importlib.util.spec_from_file_location("h",sys.argv[1]); m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-r=pathlib.Path(sys.argv[2])/"stop"; (r/"scripts").mkdir(parents=True)
-runner=r/"scripts/run-mock-tests.sh"; runner.write_text("#!/bin/sh\nexit 0\n"); runner.chmod(0o755)
-script=r/"scripts/run-local-checks.py"; script.write_text("# passive coordinator fixture\n")
-wrapper=r/"scripts/with-host-python.sh"; wrapper.write_text("#!/bin/sh\nexit 0\n"); wrapper.chmod(0o755)
-m.HOOK_ROOT=r
-class R:
-  def __init__(self,code=0,out=""): self.returncode=code; self.stdout=out; self.stderr=""
-def invoke(script_result=R(), missing_tool=None, timeout=False):
-  calls=[]
-  def run(argv,*a,**k):
-    calls.append([str(x) for x in argv])
-    if "ls-files" in argv: return R(0,"main/logic/new.hpp\n")
-    if str(script) in [str(x) for x in argv]:
-      if timeout: raise subprocess.TimeoutExpired(argv,540)
-      return script_result
-    return R(1,"")
-  m.subprocess.run=run
-  def mock_which(tool):
-    if missing_tool=="compiler" and tool in ("g++","clang++"): return None
-    return None if tool==missing_tool else "/usr/bin/tool"
-  m.shutil.which=mock_which
-  old_stdin=sys.stdin; sys.stdin=io.StringIO("{}"); output=io.StringIO()
-  try:
-    with contextlib.redirect_stdout(output): rc=m.run_stop_logic_tests(type("A",(),{})())
-  finally: sys.stdin=old_stdin
-  return rc,output.getvalue(),calls
-rc,out,calls=invoke()
-assert rc==0 and not out and any(c==[str(wrapper),"python3",str(script),"--require-all"] for c in calls)
-for kwargs in ({"missing_tool":"git"},{"missing_tool":"python3"},{"missing_tool":"cmake"},{"missing_tool":"node"},
-               {"missing_tool":"compiler"},{"script_result":R(9,"failed")},{"timeout":True}):
-  rc,out,_=invoke(**kwargs); assert rc==0 and json.loads(out)["decision"]=="block"
-script.unlink()
-rc,out,_=invoke(); assert rc==0 and json.loads(out)["decision"]=="block"
-old_stdin=sys.stdin; sys.stdin=io.StringIO('{"conversationId":"ag-123"}'); output=io.StringIO()
-try:
-  with contextlib.redirect_stdout(output): rc=m.run_stop_logic_tests(type("A",(),{})())
-finally: sys.stdin=old_stdin
-ag_out=json.loads(output.getvalue())
-assert rc==0 and ag_out["decision"]=="continue" and ag_out["hookSpecificOutput"]["permissionDecision"]=="block"
-assert any("main/" in str(arg) for call in calls for arg in call)
-assert any("test/" in str(arg) for call in calls for arg in call)
-PY
-then pass_case 'Stop hook requires strict tools/script and blocks failure/timeout'; else fail_case 'Stop strict fail-closed contract'; fi
-
-sub="$(printf '{"agent_type":"reviewer"}' | python3 "$hook" subagent-context)"
-if printf '%s' "$sub" | grep -qF 'Do not wake the vehicle' && printf '%s' "$sub" | grep -qF 'Review agents remain read-only'; then pass_case 'SubagentStart boundary context'; else fail_case 'SubagentStart context'; fi
-build="$(printf '{}' | python3 "$hook" build-efficiency)"
-if printf '%s' "$build" | grep -qF 'Report-only' && printf '%s' "$build" | grep -qF 'must not create issues, branches, commits, or draft PRs'; then pass_case 'SessionStart build context is report-only'; else fail_case 'SessionStart build context'; fi
-selftest_build="$(python3 "$hook" build-efficiency --self-test 2>&1)"; selftest_rc=$?
-if [ "$selftest_rc" = 0 ] && [ "$selftest_build" = 'build-efficiency report-only self-test: PASS' ]; then pass_case 'build-efficiency self-test proves report-only behavior'; else fail_case 'build-efficiency self-test'; fi
 
 . "$root/tools/agent-hooks/pr-gate-lib.sh"
 project_record='- [x] $project-review clean — merge gate @ '"$sha"
