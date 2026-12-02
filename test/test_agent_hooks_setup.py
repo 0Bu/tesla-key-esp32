@@ -93,6 +93,16 @@ with tempfile.TemporaryDirectory(prefix="agent-source-canary-", dir=ROOT) as dir
         "Cwd": str(ordinary),
     }))
     assert denied(no_hygiene_res) and f"$pr-hygiene record for {head}." in no_hygiene_res.get("reason", "")
+    for blocked_cmd in [
+        f'true && \'gh\' pr create --body-file {body} --title "chore(agent): x"',
+        'true && \'git\' push origin main -o "a(b)"',
+        'true && gh pr new --body "a(b)"',
+        f'gh pr create --body-file {body} --title "chore(agent): x" -dR owner/foreign',
+        f'gh pr create --body-file {body} --title "chore(agent): x" -dH other-branch',
+        f'gh pr create --body-file {body} --title "chore(agent): x" -dF {missing_hygiene}',
+        f'gh pr create --body-file {body} --title "chore(agent): x" -db unreviewed',
+    ]:
+        assert denied(run_pre_tool(ag_tool("run_command", {"CommandLine": blocked_cmd, "Cwd": str(ordinary)}))), blocked_cmd
     assert denied(run_pre_tool(ag_tool("run_command", {"CommandLine": command, "Cwd": str(nested)})))
     subprocess.run(["git", "-C", str(nested), "config", "core.worktree", str(ROOT)],
                    check=True, capture_output=True)
