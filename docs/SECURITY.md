@@ -126,9 +126,7 @@ Use release-mode encryption, hardware Secure Boot v2 and NVS encryption with a r
 
 [AGENTS.md](../AGENTS.md) owns authorization; read-only reviewers and lexical hooks do not replace sandboxing, protected environments or human approval. GitHub Actions are full-SHA pinned with bounded permissions/timeouts; runner OS and orchestration remain trusted infrastructure. Bench ingest hashes the report without proving physical firmware/signature/NVS observations.
 
-Generated Codex and Antigravity adapters must match canonical reviewer and hook sources. Synchronous `PreToolUse` hooks guard secrets, partitions and protected GitHub actions (trust hook definitions via the runner UI; Codex worktrees load declarations from the primary checkout and reviewers inherit parent permissions; Antigravity reviewers declare read tools only and disable shell/MCP inheritance—verify in the running client before relying on a reviewer).
-
-Pinned Context7 avoids floating updates without providing an npm integrity lock or privacy sandbox: first use executes downloaded code and inputs leave the local boundary. Never send keys, credentials, dumps, unredacted captures or CI secrets (disable locally if policy forbids it; firmware builds and CI do not depend on it).
+`.agents/agents/*.md` and `.agents/hooks.json` are validated by `tools/agent-config/selftest.sh`. The synchronous `PreToolUse` hook guards secrets, partitions, invariants and protected GitHub actions (Antigravity reviewers declare read tools only and disable shell/MCP inheritance—verify in the running client before relying on a reviewer).
 
 ## Configuration-only physical maintenance
 

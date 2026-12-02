@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static and mutation-tested fail-closed contract for CI/Stop host gates."""
+"""Static and mutation-tested fail-closed contract for CI and local host gates."""
 
 from __future__ import annotations
 
@@ -620,7 +620,6 @@ def require_native_stack_joins(root: Path, cmake_code: str, run_mock: str, fast:
 def validate(root: Path) -> None:
     run_mock = (root / "scripts/run-mock-tests.sh").read_text(encoding="utf-8")
     idf_verify = (root / "scripts/ci-build-verify.sh").read_text(encoding="utf-8")
-    hook = (root / "tools/agent-hooks/agent_hook.py").read_text(encoding="utf-8")
     cmake = (root / "test/CMakeLists.txt").read_text(encoding="utf-8")
     sanitizers = (root / "scripts/run-sanitizer-tests.sh").read_text(encoding="utf-8")
     browser_gate = (root / "test/web_ui_browser_gate.py").read_text(encoding="utf-8")
@@ -729,7 +728,7 @@ def validate(root: Path) -> None:
         "test/ota_http_parser/provenance.json",
         "test/ota_http_parser/http_parser.c",
         "test/ota_http_parser/http_parser.h",
-        "test/test_codex_setup.py",
+        "test/test_agent_hooks_setup.py",
         "test/test_local_checks.py",
         "scripts/run-local-checks.py",
         "scripts/check-bench-acceptance.py",
@@ -793,14 +792,6 @@ def validate(root: Path) -> None:
             "        scripts/check-otadata-contract.py \\\n" in run_mock and
             "        scripts/prepare-reused-release.py \\\n" in run_mock,
             "run-mock-tests.sh strict gate_file inventory omits dependency/otadata/reuse validators")
-    require('[str(python_wrapper), "python3", str(coordinator), "--require-all"]' in hook,
-            "Stop hook does not invoke the strict host gate")
-    require('("git", "python3", "cmake", "node")' in hook,
-            "Stop hook tool inventory is incomplete")
-    require("script.is_symlink()" in hook and "os.access(script, os.X_OK)" in hook,
-            "Stop hook does not fail closed for a missing/unsafe script")
-    require("except subprocess.TimeoutExpired" in hook and "except OSError" in hook,
-            "Stop hook does not block timeout/start failures")
     require("COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/generate_background_poll_adapter.py" in cmake and
             "target_sources(runtime_boundary_tests PRIVATE test_background_poll.cpp" in cmake and
             "TEST_BACKGROUND_POLL_ADAPTER=1" in cmake,
@@ -1292,7 +1283,6 @@ def self_test(root: Path) -> None:
          '# removed real cJSON intake tests', "locked cJSON intake/OOM"),
         ("scripts/run-mock-tests.sh", "need_tool cmake", "# removed", "cmake"),
         ("scripts/run-mock-tests.sh", "tools/agent-hooks/run_with_timeout.py", "missing.py", "bounded"),
-        ("tools/agent-hooks/agent_hook.py", '[str(python_wrapper), "python3", str(coordinator), "--require-all"]', "[str(script)]", "strict"),
         ("test/CMakeLists.txt", "add_test(NAME stack_sample_tests COMMAND stack_sample_tests)",
          "# omitted stack sample CTest", "Stack sample CMake/source group"),
         ("scripts/run-mock-tests.sh", 'run_gate "execute stack sample tests" 120 "$BUILD_DIR/stack_sample_tests"',
@@ -1590,7 +1580,6 @@ def self_test(root: Path) -> None:
                 "scripts/run-sanitizer-tests.sh",
                 "scripts/run-fast-tests.sh",
                 "scripts/check-ble-row-parity.sh",
-                "tools/agent-hooks/agent_hook.py",
                 "test/CMakeLists.txt",
                 "test/test_f137_host.py",
                 'test/f137_process.py',

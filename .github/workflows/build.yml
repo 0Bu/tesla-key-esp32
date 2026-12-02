@@ -209,7 +209,6 @@ jobs:
         run: |
           ./scripts/ci-build-all.sh --self-test
           python3 scripts/check-sdkconfig-defaults.py --self-test
-          python3 tools/agent-hooks/agent_hook.py build-efficiency --self-test
           test "$(./scripts/idf-version.sh)" = v6.1
 
       # The PR-gate command matcher (tools/agent-hooks/pr-gate-lib.sh). Cheap, offline, and it

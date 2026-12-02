@@ -26,7 +26,7 @@ def classify(paths: list[str]) -> str:
     for path in paths:
         if not path or path.startswith("/") or ".." in Path(path).parts:
             return "full"
-        if path.endswith("AGENTS.md") or path.startswith((".agents/", ".codex/", "tools/agent-", ".githooks/")):
+        if path.endswith("AGENTS.md") or path.startswith((".agents/", ".claude/", ".codex/", "tools/agent-", ".githooks/")):
             return "full"
         if path in CHECKED_MARKDOWN:
             return "full"

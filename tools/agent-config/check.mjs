@@ -2,9 +2,7 @@
 // Deterministic project-agent instruction and safety contract.
 import fs from "node:fs";
 import path from "node:path";
-import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { execFileSync } from "node:child_process";
 
 function die(code, message) {
   console.error(`agent-config: ${message}`);
@@ -60,7 +58,7 @@ const root = path.resolve(
   process.env.AGENT_CONFIG_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), "../.."),
 );
 const repoPath = (relative) => path.join(root, ...relative.split("/"));
-const budget = positiveInteger(process.env.AGENT_INSTRUCTIONS_BUDGET_BYTES || "24576", "AGENTS budget");
+const budget = positiveInteger(process.env.AGENT_INSTRUCTIONS_BUDGET_BYTES || "24000", "AGENTS budget");
 
 function regularFile(relative, label) {
   let stat;
@@ -71,6 +69,15 @@ function regularFile(relative, label) {
 
 if (fs.existsSync(repoPath(".claude"))) {
   die(1, ".claude metadata must remain retired; use AGENTS.md, .agents and tools/agent-hooks");
+}
+if (fs.existsSync(repoPath(".codex"))) {
+  die(1, ".codex metadata must remain retired; use AGENTS.md, .agents and tools/agent-hooks");
+}
+if (fs.existsSync(repoPath(".agents/subagents.json"))) {
+  die(1, ".agents/subagents.json must remain retired; edit .agents/agents/*.md directly");
+}
+if (fs.existsSync(repoPath(".mcp.json"))) {
+  die(1, ".mcp.json must remain retired; configure MCP servers in Antigravity user/plugin config");
 }
 regularFile("AGENTS.md", "canonical instructions");
 const agentsSize = fs.statSync(repoPath("AGENTS.md")).size;
@@ -112,28 +119,11 @@ const ownerContracts = new Map([
 ]);
 const deepOwnerTerms = /(?:HTTP|\bAPI\b|(?<![-/])\bcommands?\b|\bMCP\b|\bNVS\b|\bMQTT\b|link-state|pairing)/i;
 const usbPositiveAuthorization = /USB-write approval[^.!?]*(?:also\s+)?(?:authorizes|allows|permits|covers|includes|is sufficient for)[^.!?]*(?:live verification|HTTP|GET)/i;
-const usbNoApprovalNeeded = /(?:live verification|HTTP requests?|(?:GET|POST|HTTP) endpoints?)[^.!?]*(?:without (?:separate )?(?:approval|authorization)|requires? no (?:approval|authorization)|need not (?:be )?(?:approved|authorized))/i;
+const usbNoApprovalNeeded = /(?:live verification|HTTP requests?|(?:GET|POST|HTTP) endpoints?)[^.!?]*(?:without (?:separate )?(?:approval|authorization)|(?:requires?|needs?) no (?:separate )?(?:approval|authorization)|need not (?:be )?(?:approved|authorized))/i;
 const usbOtaNotStateChanging = /(?:GET|POST) \/ota\/check[^.!?]*(?:is not|isn't|not) state-changing/i;
 const usbAbsentApprovalProceeds = /(?:(?:approval|authorization)[^.!?]*(?:absent|missing|not obtained)|without (?:separate )?(?:approval|authorization))[^.!?]*(?:continue|proceed|run|contact|send|request)/i;
-const reviewedSkillSha256 = new Map([
-  ["add-logic-test", "9a514827bcca0f4f9c70eb5f4dbdf422290c1e9aecb9493a6ee4a8bb8ac05e22"],
-  ["ci-heal", "da95faef407ac5937765eb024b823449b034a40ca05fa3abe3eceb8a224e8880"],
-  ["deploy", "292ef665c9e6b1e108575e0fa30d0f7271f3ae4f37f71f76c4a97668dee07fa7"],
-  ["deploy-bench", "aa41ba64d2514963857257b090d46e0cba36faad6f5a85bee1a83b0c802dc516"],
-  ["device-diag", "a253d8ff0021ea30d54eab19ae44a003919cd6d594c4e4f06b8f911dd11b90a5"],
-  ["feature-docs", "4419b55dd3894a88e53be9a919517259fa9e70c932d2e5033d199bf5d712e859"],
-  ["flash-esp32", "c0bbdcf05988488685ab0c7688174b2c5d5c5b27b767efd3d86872ce65b7b2af"],
-  ["mock-test", "8f4a9155d551290ac64275cf711279e429bd6a30c85307fc1af562ff2fd42707"],
-  ["ota-release-verify", "71a20183ff15130768ac3c00f670cbc2b941666ea38272f7402da21889bea980"],
-  ["pr-hygiene", "37aed08093e008f347aeb39bdfa0c4a98d8a4278972d44ac4be431764e4248db"],
-  ["project-review", "81889ec86ba190001a8b41d6d49aec83714552c7176f57736bf4ad32ab204d28"],
-  ["ship", "7f19a89eb8bf0594b784fc06ac156d0269a0efe7419bf01c3b7bfd857ab65cda"],
-  ["skill-audit", "42155da28f15b1ee858d2ae4c63da8b30c68809479f40fd276d311926d270202"],
-  ["usb-recovery", "8f4cd8247984ce1f39c3f159d6113186f9e7614e705aa403f506c49eaa9cfa06"],
-  ["vehicle-command-audit", "0d302bd0331e2090c5027ccd8de981325318f98d9df41f4dafe98822682951b4"],
-]);
 const featureDocsScopeTokens = [
-  "main/", "test/", "sdkconfig.defaults*", "partitions.csv", "AGENTS.md", ".agents/", ".codex/",
+  "main/", "test/", "sdkconfig.defaults*", "partitions.csv", "AGENTS.md", ".agents/",
   ".github/PULL_REQUEST_TEMPLATE.md",
   "tools/agent-hooks/", "tools/agent-config/", "docs/index.html", "installer-bootstrap.mjs",
   "serial-port-release.mjs", "web-installer.mjs", "docs/vendor/",
@@ -344,12 +334,6 @@ for (const name of canonicalSkills) {
   if (readOnlySkills.has(name) && !/read-only|does not (?:edit|modify)|must not (?:edit|modify)/is.test(canonical.text)) {
     die(1, `review/diagnostic skill ${name} must state its read-only boundary`);
   }
-  const expectedDigest = reviewedSkillSha256.get(name);
-  if (!expectedDigest) die(1, `skill ${name} has no reviewed content digest`);
-  const digest = createHash("sha256").update(canonical.text).digest("hex");
-  if (digest !== expectedDigest) {
-    die(1, `canonical ${name} exact reviewed content contract drifted`);
-  }
 }
 
 for (const [relative, contracts] of new Map([
@@ -372,10 +356,23 @@ for (const [relative, contracts] of new Map([
   }
 }
 
-regularFile(".agents/subagents.json", "canonical subagents manifest");
-const subagentsDoc = readJson(repoPath(".agents/subagents.json"), "subagents manifest");
-if (!subagentsDoc || !Array.isArray(subagentsDoc.subagents)) {
-  die(1, ".agents/subagents.json must contain a subagents array");
+function unquoteYamlScalar(value, label) {
+  if (!value) return value;
+  if (value.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(value);
+      if (typeof parsed === "string") return parsed;
+    } catch { die(1, `${label} has invalid quoted frontmatter scalar`); }
+  }
+  return value;
+}
+
+const agentsDir = repoPath(".agents/agents");
+let agentsDirStat;
+try { agentsDirStat = fs.lstatSync(agentsDir); }
+catch { die(1, "canonical reviewer directory is missing: .agents/agents"); }
+if (agentsDirStat.isSymbolicLink() || !agentsDirStat.isDirectory()) {
+  die(1, "canonical reviewer directory must be a real directory: .agents/agents");
 }
 const canonicalReviewerTypes = [
   "agent_config_reviewer",
@@ -383,25 +380,48 @@ const canonicalReviewerTypes = [
   "heap_safety_reviewer",
   "multi_target_build_reviewer",
 ];
-const actualReviewerTypes = subagentsDoc.subagents
-  .map((s) => s.TypeName)
-  .sort();
-if (canonicalReviewerTypes.join("\0") !== actualReviewerTypes.join("\0")) {
-  die(1, "canonical reviewer set differs from manifest");
+const expectedReviewerFiles = canonicalReviewerTypes.map((name) => `${name}.md`).sort();
+const actualReviewerFiles = fs.readdirSync(agentsDir).sort();
+if (expectedReviewerFiles.join("\0") !== actualReviewerFiles.join("\0")) {
+  die(1, "canonical reviewer inventory differs from .agents/agents");
 }
-if (actualReviewerTypes.length !== 4) {
-  die(1, `expected four canonical reviewers, got ${actualReviewerTypes.length}`);
-}
-for (const subagent of subagentsDoc.subagents) {
-  if (subagent.SandboxMode !== "read-only") {
-    die(1, `${subagent.TypeName} sandbox_mode must be read-only`);
+const reviewerBodies = new Map();
+const expectedReviewerKeys = [
+  "commandExecutionPolicy", "description", "inheritMcp", "mainAgent", "name", "subagent", "tools",
+].join("\0");
+for (const typeName of canonicalReviewerTypes) {
+  const relative = `.agents/agents/${typeName}.md`;
+  const fullPath = repoPath(relative);
+  if (fs.lstatSync(fullPath).isSymbolicLink()) {
+    die(1, `unsafe reviewer registration path: ${relative}`);
   }
-  if (!subagent.Prompt || typeof subagent.Prompt !== "string" || !subagent.Prompt.trim()) {
-    die(1, `${subagent.TypeName} has empty prompt`);
+  const parsed = restrictedFrontmatter(fullPath, `reviewer ${typeName}`);
+  const actualKeys = [...parsed.values.keys()].sort().join("\0");
+  if (actualKeys !== expectedReviewerKeys) {
+    die(1, `reviewer ${typeName} frontmatter keys drifted`);
   }
+  if (unquoteYamlScalar(parsed.values.get("name"), typeName) !== typeName) {
+    die(1, `reviewer ${typeName} frontmatter name mismatch`);
+  }
+  const description = unquoteYamlScalar(parsed.values.get("description"), typeName);
+  if (!description || !description.trim()) {
+    die(1, `reviewer ${typeName} needs a description`);
+  }
+  if (parsed.values.get("mainAgent") !== "false" || parsed.values.get("subagent") !== "true") {
+    die(1, `reviewer ${typeName} must remain a subagent`);
+  }
+  if (unquoteYamlScalar(parsed.values.get("commandExecutionPolicy"), typeName) !== "off") {
+    die(1, `${typeName} commandExecutionPolicy must be off`);
+  }
+  if (parsed.values.get("inheritMcp") !== "false") {
+    die(1, `${typeName} must disable MCP inheritance`);
+  }
+  if (parsed.values.get("tools") !== "[view_file, grep_search, list_dir, find_by_name]") {
+    die(1, `${typeName} tools must remain read-only`);
+  }
+  reviewerBodies.set(typeName, parsed.body);
 }
-const multiTargetReviewerObj = subagentsDoc.subagents.find((s) => s.TypeName === "multi_target_build_reviewer");
-const multiTargetReviewer = normalizeProse(multiTargetReviewerObj?.Prompt || "");
+const multiTargetReviewer = normalizeProse(reviewerBodies.get("multi_target_build_reviewer") || "");
 const multiTargetPublicationContracts = [
   "prepare classifies publication relevance",
   "build-target and independent-rebuild-target each need only prepare",
@@ -424,8 +444,7 @@ if (teslaBlePinMatch) {
   if (!multiTargetReviewer.includes(`yoziru/tesla-ble remains ${currentPin}`)) {
     die(1, `multi-target reviewer pin assertion does not match idf_component.yml pin (${currentPin})`);
   }
-  const docDriftReviewerObj = subagentsDoc.subagents.find((s) => s.TypeName === "doc_drift_checker");
-  const docDriftReviewer = normalizeProse(docDriftReviewerObj?.Prompt || "");
+  const docDriftReviewer = normalizeProse(reviewerBodies.get("doc_drift_checker") || "");
   if (!docDriftReviewer.includes(`yoziru/tesla-ble ${currentPin}`)) {
     die(1, `doc drift checker pin assertion does not match idf_component.yml pin (${currentPin})`);
   }
@@ -452,10 +471,5 @@ for (const invariant of safety.invariants) {
   }
 }
 
-try {
-  execFileSync(process.execPath, [repoPath("tools/agent-config/sync-codex.mjs"), "--check"], {
-    env: { ...process.env, AGENT_CONFIG_ROOT: root }, stdio: "inherit",
-  });
-} catch { die(1, "native Codex registration check failed"); }
-console.log(`agent-config: ${canonicalSkills.length} canonical skills, ${actualReviewerTypes.length} reviewers and ${invariantIds.size} instruction invariants clean`);
+console.log(`agent-config: ${canonicalSkills.length} canonical skills, ${canonicalReviewerTypes.length} reviewers and ${invariantIds.size} instruction invariants clean`);
 console.log(`agent-config: AGENTS.md budget ${agentsSize}/${budget} bytes`);

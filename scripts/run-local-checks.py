@@ -23,8 +23,7 @@ import time
 TOOLS = ("git", "bash", "python3", "cmake", "ctest", "cc", "c++", "g++", "clang++",
          "gcc", "clang", "node", "ruby", "jq", "rsync", "docker", "google-chrome",
          "google-chrome-stable", "chromium", "chromium-browser")
-TRANSIENT_RUNNER_ENVIRONMENT = {"CODEX_TOOL_CALL_ID"}
-VOLATILE_ENVIRONMENT = {"_", "SHLVL", "PWD", "OLDPWD", "TESLA_LOCAL_CHECK_LOCK_FD"} | TRANSIENT_RUNNER_ENVIRONMENT
+VOLATILE_ENVIRONMENT = {"_", "SHLVL", "PWD", "OLDPWD", "TESLA_LOCAL_CHECK_LOCK_FD"}
 CHECK_TIMEOUT = 1200
 BROWSER_IMAGE_REF = "tesla-key-esp32-host-browser:local"
 
@@ -38,9 +37,8 @@ def digest(value: object) -> str:
 
 
 def subprocess_environment() -> dict[str, str]:
-    # Git hook selectors and per-call runner metadata must not alter snapshot/test execution.
-    return {key: value for key, value in os.environ.items()
-            if not key.startswith("GIT_") and key not in TRANSIENT_RUNNER_ENVIRONMENT}
+    # Git hook selectors must not alter snapshot/test execution.
+    return {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
 
 
 def git(root: Path, *args: str) -> bytes:
@@ -184,7 +182,7 @@ def run(root: Path, *, force: bool = False, staged: bool = False) -> int:
     with os.fdopen(os.open(state / "host.lock", flags, 0o600), "r+") as lock:
         if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode) or os.fstat(lock.fileno()).st_nlink != 1:
             raise ValueError("local check lock must be a private regular file")
-        # A simultaneous Stop/commit waits, then checks whether that exact run already passed.
+        # A concurrent local check waits, then checks whether that exact run already passed.
         fcntl.flock(lock, fcntl.LOCK_EX)
         source, runtime = source_identity(root), runtime_identity(root)
         key = digest({"schema": 1, "source": source, "runtime": runtime, "command": command})

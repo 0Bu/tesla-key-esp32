@@ -40,12 +40,10 @@ def check_handler_list(handlers: Any, commands: list[tuple[str, int]], label: st
             fail(f"{label} command hook must be an object")
         if hook.get("async") is True:
             fail(f"{label} blocking hook must not be async")
-        if set(hook) != {"type", "command", "statusMessage", "timeout"}:
-            fail(f"{label} command keys drifted; blocking hooks must not be async")
+        if set(hook) != {"type", "command", "timeout"}:
+            fail(f"{label} command keys drifted; blocking hooks must not be async or use statusMessage")
         if hook.get("type") != "command" or hook.get("command") != command:
             fail(f"{label} command drifted")
-        if not isinstance(hook.get("statusMessage"), str) or not hook["statusMessage"]:
-            fail(f"{label} needs a statusMessage")
         if hook.get("timeout") != timeout:
             fail(f"{label} timeout drifted")
 
@@ -69,28 +67,21 @@ def command_hook(
 
 
 git_root = "$(git rev-parse --show-toplevel)"
-py = f'python3 "{git_root}/tools/agent-hooks/agent_hook.py"'
+dispatch = f'bash "{git_root}/scripts/with-host-python.sh" python3 "{git_root}/tools/agent-hooks/agent_hook.py" pre-tool'
+fallback = """printf '%s\\n' '{"decision":"deny","reason":"Project hook bootstrap failed"}'"""
 
 agents = load_json(".agents/hooks.json")
 if set(agents) != {"pre-tool-guards"} or not isinstance(agents["pre-tool-guards"], dict):
     fail(".agents/hooks.json must contain only the pre-tool-guards object")
 
 pre_tools = agents["pre-tool-guards"].get("PreToolUse")
-if not isinstance(pre_tools, list) or len(pre_tools) != 2:
+if not isinstance(pre_tools, list) or len(pre_tools) != 1:
     fail("Antigravity PreToolUse group count drifted")
 command_hook(
     pre_tools[0],
-    matcher="^(?:run_command|view_file|replace_file_content|write_to_file|read_file|edit_file|write_file|apply_patch|Read|Edit|MultiEdit|Write|Bash|exec_command|shell|shell_command)$",
-    commands=[(f"{py} pre-tool-guards", 15)],
-    label="Antigravity guard",
-)
-dispatch = f'bash "{git_root}/scripts/with-host-python.sh" python3 "{git_root}/tools/agent-config/codex_hook.py"'
-fallback = """printf '%s\\n' '{"decision":"deny","reason":"Project hook bootstrap failed"}'"""
-command_hook(
-    pre_tools[1],
-    matcher="^(?:run_command|Bash|exec_command|shell|shell_command|mcp__.*(?:github|GitHub).*)$",
-    commands=[(f"{dispatch} AntigravityPR || {fallback}", 200)],
-    label="Antigravity PR policy",
+    matcher="^(?:run_command|view_file|replace_file_content|write_to_file|read_file|edit_file|write_file|apply_patch|Read|Edit|MultiEdit|Write|Bash|exec_command|shell|shell_command|mcp__.*(?:github|GitHub).*)$",
+    commands=[(f"{dispatch} || {fallback}", 200)],
+    label="Antigravity pre-tool guard",
 )
 
 core_files = {

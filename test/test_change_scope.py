@@ -29,6 +29,7 @@ class ChangeScope(unittest.TestCase):
             (["main/http_api.cpp", "main/www/app.js"], "full"),
             (["AGENTS.md"], "full"), (["main/AGENTS.md"], "full"),
             ([".agents/skills/mock-test/SKILL.md"], "full"),
+            ([".claude/CLAUDE.md"], "full"), ([".codex/README.md"], "full"),
             ([".github/PULL_REQUEST_TEMPLATE.md"], "full"),
             (["docs/FEATURES.md"], "full"), (["docs/THIRD_PARTY.md"], "full"),
             (["main/idf_component.yml"], "full"), (["sdkconfig.defaults"], "full"),

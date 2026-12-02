@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline source/reviewer/image/one-write controls for the actual local OTA helper.
+"""Offline source/image/one-write controls for the actual local OTA helper.
 
 Only disposable project-verifier RSA fixtures and passive transport/process doubles are used.
 No board, vehicle, production signing key or publication is accessed.
@@ -55,10 +55,8 @@ class LocalOtaTests(unittest.TestCase):
         self.root = self.base / "repo"
         self.root.mkdir()
         (self.root / "scripts").mkdir()
-        (self.root / ".agents").mkdir()
         (self.root / ".gitignore").write_text("__pycache__/\n*.pyc\n/build/\n")
         shutil.copy2(ROOT / "scripts/check-firmware-artifacts.py", self.root / "scripts/check-firmware-artifacts.py")
-        shutil.copy2(ROOT / ".agents/subagents.json", self.root / ".agents/subagents.json")
         shutil.copy2(ROOT / "dependencies.lock.esp32s3", self.root / "dependencies.lock.esp32s3")
         (self.root / "scripts/ota-signing-public-key.sha256").write_text(PIN + "\n")
         (self.root / "logic.cpp").write_text("int sample = 1;\n")
@@ -105,31 +103,8 @@ class LocalOtaTests(unittest.TestCase):
         image.write_bytes(SIGNED)
         self.case.bind_image(image, ota.digest(SIGNED))
 
-    def review_fixture(self, *, finding=None, outcome="ready", thread=True, change_source=False):
-        report = {"outcome": outcome, "source_id": self.case.plan["source_id"],
-            "image_sha256": ota.digest(SIGNED), "areas": list(ota.REVIEW_AREAS),
-            "findings": [finding] if finding is not None else []}
-        seen = []
-        def passive_review(kind, commands, timeout):
-            self.assertEqual(kind, "review")
-            self.assertGreater(timeout, 0)
-            seen.extend(commands)
-            ota.write_private(self.directory / "review-result.json", ota.canonical(report))
-            events = [{"type": "thread.started", "thread_id": "independent-fixture-reviewer"}] if thread else []
-            log = b"\n".join(ota.canonical(row) for row in events) + b"\n"
-            ota.write_private(self.directory / "review-0.log", log)
-            if change_source:
-                (self.root / "new.cpp").write_text("int unreviewed;\n")
-            return [{"argv": commands[0], "exit": 0, "log": "review-0.log", "log_sha256": ota.digest(log)}]
-        with patch.object(ota.shutil, "which", return_value="/fixture/codex"), \
-             patch.object(self.case, "run_commands", side_effect=passive_review):
-            self.case.review()
-        self.assertEqual(len(seen), 1)
-        return seen[0]
-
     def ready_fixture(self):
         self.build_fixture()
-        self.review_fixture()
         return self.case.ready()
 
     def device_get(self, board, path, **kwargs):
@@ -317,38 +292,19 @@ class LocalOtaTests(unittest.TestCase):
             rows = self.case.run_commands("build", [command], 10)
         self.assertEqual((self.directory / rows[0]["log"]).read_text(), "1\nFalse\n")
 
-    def test_missing_or_manually_forged_review_is_refused(self):
+    def test_missing_or_manually_forged_image_is_refused(self):
         self.build_fixture()
+        (self.directory / "image.json").unlink()
         with self.assertRaises(OSError):
             self.case.ready()
-        (self.directory / "review.json").write_text(json.dumps({"kind": "review", "payload": {
-            "source_id": self.case.plan["source_id"], "sandbox": "read-only", "passed": True}}))
+        (self.directory / "image.json").write_text(json.dumps({"kind": "image", "payload": {
+            "source_id": self.case.plan["source_id"], "sha256": ota.digest(SIGNED)}}))
         with self.assertRaises(ota.Refused):
             self.case.ready()
 
-    def test_actual_review_command_requires_read_only_and_new_execution_identity(self):
-        self.build_fixture()
-        command = self.review_fixture()
-        self.assertIn("--ignore-user-config", command)
-        self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
-        self.assertIn('approval_policy="never"', command)
-        self.assertEqual(self.case.receipt("review")["reviewer_thread"], "independent-fixture-reviewer")
-
-    def test_failed_missing_and_material_doc_reviews_are_refused(self):
-        self.build_fixture()
-        for finding in ({"severity": "P1", "blocking": True, "detail": "security fixture"},
-                        {"severity": "P2", "blocking": False, "detail": "safety fixture"},
-                        {"severity": "P3", "blocking": True, "detail": "material documentation fixture"}):
-            with self.assertRaises(ota.Refused):
-                self.review_fixture(finding=finding)
-        with self.assertRaises(ota.Refused):
-            self.review_fixture(thread=False)
-        with self.assertRaises(ota.Refused):
-            self.review_fixture(outcome="blocked")
-
-    def test_edited_review_or_log_is_refused(self):
+    def test_edited_tests_log_is_refused(self):
         self.ready_fixture()
-        (self.directory / "review-0.log").write_text("manual replacement")
+        (self.directory / "tests-0.log").write_text("manual replacement")
         with self.assertRaises(ota.Refused):
             self.case.ready()
 
@@ -364,25 +320,16 @@ class LocalOtaTests(unittest.TestCase):
                 self.case.tests()
         new_log = next(path for path in self.directory.glob("tests-*-0.log"))
         self.assertEqual(new_log.read_bytes(), previous)
-        for name in ("tests", "build", "image", "review"):
+        for name in ("tests", "build", "image"):
             self.assertFalse((self.directory / f"{name}.json").exists())
         with self.assertRaises(OSError):
             self.case.ready()
 
-    def test_failed_review_after_prior_pass_cannot_reuse_earlier_ready(self):
-        self.ready_fixture()
-        with self.assertRaises(ota.Refused):
-            self.review_fixture(outcome="blocked")
-        self.assertFalse((self.directory / "review.json").exists())
-        with self.assertRaises(OSError):
-            self.case.ready()
-
-    def test_failed_bind_after_prior_pass_withdraws_image_and_review(self):
+    def test_failed_bind_after_prior_pass_withdraws_image(self):
         self.ready_fixture()
         with self.assertRaises(ota.Refused):
             self.case.bind_image(self.base / "signed-app.bin", "0" * 64)
         self.assertFalse((self.directory / "image.json").exists())
-        self.assertFalse((self.directory / "review.json").exists())
 
     def test_exact_signature_pin_chip_and_hash_are_required(self):
         self.build_fixture()

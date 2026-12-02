@@ -146,7 +146,7 @@ if [ "$REQUIRE_ALL" = 1 ]; then
         test/ota_http_parser/provenance.json \
         test/ota_http_parser/http_parser.c \
         test/ota_http_parser/http_parser.h \
-        test/test_codex_setup.py \
+        test/test_agent_hooks_setup.py \
         scripts/release-relevance.sh \
         scripts/test-build-contracts.sh \
         scripts/pages_publish_control.py \
@@ -339,12 +339,12 @@ if command -v python3 >/dev/null 2>&1; then
     run_gate "cached identity recovery and actual restart owner" 120 python3 test/test_identity_recovery_contract.py
     run_gate "locked cJSON intake and OOM" 120 bash test/run-cjson-oom-tests.sh
     run_gate "retained MQTT JSON and discovery registry" 120 bash test/run-mqtt-json-publish-tests.sh
-    run_gate "local OTA source, review, image and one-upload binding" 120 python3 test/test_dev_ota_upload.py
+    run_gate "local OTA source, image and one-upload binding" 120 python3 test/test_dev_ota_upload.py
     run_gate "maintenance actual backend source contract" 120 python3 scripts/check-config-repair-backend-contract.py
     run_gate "maintenance actual backend and console" 120 bash test/run-config-repair-backend.sh
     gate_group=policy
     run_gate "PR feedback selection" 120 python3 test/test_change_scope.py
-    run_gate "native Codex hook payload contract" 120 python3 test/test_codex_setup.py
+    run_gate "agent hook payload contract" 120 python3 test/test_agent_hooks_setup.py
     run_gate "local host result reuse and invalidation" 120 python3 test/test_local_checks.py
     run_gate "bounded hook read exceptions" 120 python3 test/test_hook_read_contract.py
     run_gate "release relevance and publication selectors" 120 scripts/release-relevance.sh --self-test

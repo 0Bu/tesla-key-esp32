@@ -43,8 +43,8 @@ frozen committed candidate. Keep independent review and publication authority se
 2. Discover shipped source/configuration from `main/CMakeLists.txt`, `main/`, `main/logic/`,
    `sdkconfig.defaults*`, `main/Kconfig.projbuild`, `partitions.csv`, manifest/locks, patches,
    `version.txt`, workflows, scripts, Pages runtime and tests. Follow call sites and consumers,
-   not only the diff. Account for every affected subsystem and any excluded area; full scope covers the whole tree. Include native
-   Codex and Antigravity adapters, effective hook trust and reviewer permissions.
+   not only the diff. Account for every affected subsystem and any excluded area; full scope covers the whole tree. Include `.agents/`
+   reviewer/hook configuration, effective hook trust and reviewer permissions.
 3. Compare docs→code and code→docs; verify endpoints, bounds, optional fields, persistent records,
    defaults, UI labels and build/dependency/layout facts. Re-derive runtime invariants below.
 4. Assess documentation quality and audit every affected canonical skill/reviewer (all in full scope)
@@ -113,7 +113,7 @@ For every changed contract, follow **all** its consumers:
 | Persistent record/config | NVS registry/oracle, storage adapter, journals/rollback, provisioning, retention table, UI and privacy exports |
 | Target/dependency/patch | All lockfiles/defaults, root CMake, patch application, vectors/harness, build/sign/manifest/reproducibility, ADR departures and skills |
 | Flash/sign/channel | Layout validators, consumer provenance/signature checks, projected/actual sizes, immutable publication/preview cleanup and delivery skills |
-| Agent/review policy | AGENTS/scoped rules, hooks, canonical skills/reviewers, exact content pins, relevance classifiers, PR template and negative canaries |
+| Agent/review policy | AGENTS/scoped rules, hooks, canonical skills/reviewers, contract/safety-invariant pins, relevance classifiers, PR template and negative canaries |
 
 Use `$vehicle-command-audit` for upstream/local/pinned-library evidence when its relevance predicate
 applies. [FEATURES](../../../docs/FEATURES.md) remains a pointer catalog, not another contract.
