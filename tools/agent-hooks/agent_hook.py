@@ -715,11 +715,19 @@ def is_exact_espsecure_sign(command: str) -> bool:
         return False
     key_index = key_flags[0] + 1
     key_path = tokens[key_index]
-    key_reference = key_path in {"$OTA_SIGNING_KEY_FILE", "${OTA_SIGNING_KEY_FILE}"}
-    if (
-        basename(key_path) != "ota_signing_key.pem"
-        and not key_reference
-    ):
+    key_base = basename(key_path)
+    key_pem = (
+        "$" not in key_path
+        and key_base.endswith(".pem")
+        and len(key_base) > 4
+    )
+    key_reference = key_path in {
+        "$OTA_SIGNING_KEY_FILE",
+        "${OTA_SIGNING_KEY_FILE}",
+        "$DEV_SIGNING_KEY_FILE",
+        "${DEV_SIGNING_KEY_FILE}",
+    }
+    if not key_pem and not key_reference:
         return False
 
     # The private key path is allowed in exactly one semantic position: the value of --keyfile.

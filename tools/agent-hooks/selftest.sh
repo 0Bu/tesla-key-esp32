@@ -103,9 +103,14 @@ PY
 then pass_case 'secret denials redact untrusted tool and path values'; else fail_case 'secret denial redaction'; fi
 expect_guard allow "$(payload Bash command 'espsecure.py sign_data --keyfile ota_signing_key.pem firmware.bin' "$root")" 'sole exact sign_data keyfile use allowed'
 expect_guard allow "$(payload exec_command cmd 'python3 -m espsecure sign-data --keyfile ota_signing_key.pem firmware.bin' "$root")" 'module sign-data spelling allowed'
-expect_guard deny "$(payload Bash command 'espsecure.py sign_data --keyfile tesla_ota_signing_key.pem firmware.bin' "$root")" 'additional key basename is not a general signing exception'
+expect_guard allow "$(payload Bash command 'espsecure.py sign_data --keyfile /Users/example/Projects/tesla_ota_signing_key.pem firmware.bin' "$root")" 'project-named .pem keyfile allowed in sole exact sign_data keyfile position'
 expect_guard allow "$(payload Bash command 'espsecure.py sign_data --keyfile "$OTA_SIGNING_KEY_FILE" firmware.bin' "$root")" 'configured key reference is allowed only in the signer keyfile position'
+expect_guard allow "$(payload Bash command 'espsecure.py sign_data --keyfile "$DEV_SIGNING_KEY_FILE" firmware.bin' "$root")" 'dev signing key reference is allowed only in the signer keyfile position'
 expect_guard deny "$(payload Bash command 'espsecure.py sign_data --keyfile "$OTA_SIGNING_KEY_FILE" firmware.bin && true' "$root")" 'configured key reference does not allow chained signing'
+expect_guard deny "$(payload Bash command 'espsecure.py sign_data --keyfile tesla_ota_signing_key.pem firmware.bin && true' "$root")" 'project-named keyfile does not allow chained signing'
+expect_guard deny "$(payload Bash command 'espsecure.py sign_data --keyfile id_rsa firmware.bin' "$root")" 'non-pem sensitive credential denied in signer keyfile position'
+expect_guard deny "$(payload Bash command 'espsecure.py sign_data --keyfile .pem firmware.bin' "$root")" 'bare .pem basename denied in signer keyfile position'
+expect_guard deny "$(payload Bash command 'cat tesla_ota_signing_key.pem' "$root")" 'project-named .pem read still denied outside sign_data'
 
 expect_guard deny "$(payload Bash command 'espsecure.py sign_data --keyfile ota_signing_key.pem firmware.bin && true' "$root")" 'chained sign_data denied'
 expect_guard deny "$(payload Bash command 'espsecure.py sign_data --keyfile ota_signing_key.pem firmware.bin | tee out' "$root")" 'piped sign_data denied'
