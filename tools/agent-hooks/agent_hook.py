@@ -266,7 +266,7 @@ SENSITIVE_ENV_REFERENCE = re.compile(
     r"AWS_SESSION_TOKEN|AWS_[A-Z0-9_]*KEY[A-Z0-9_]*|"
     r"NPM_TOKEN|PYPI_TOKEN|GITLAB_TOKEN|DOCKER_PASSWORD|"
     r"SLACK_TOKEN|STRIPE_SECRET_KEY|SENTRY_AUTH_TOKEN|CLOUDFLARE_API_TOKEN|"
-    r"OTA_SIGNING_KEY_FILE|OTA_SIGNING_KEY|TESLA_PRIVATE_KEY|VEHICLE_PRIVATE_KEY|BLE_SESSION_KEY"
+    r"OTA_SIGNING_KEY_FILE|DEV_SIGNING_KEY_FILE|OTA_SIGNING_KEY|TESLA_PRIVATE_KEY|VEHICLE_PRIVATE_KEY|BLE_SESSION_KEY"
     r")(?:\})?",
 )
 
@@ -717,7 +717,7 @@ def is_exact_espsecure_sign(command: str) -> bool:
     key_path = tokens[key_index]
     key_base = basename(key_path)
     key_pem = (
-        "$" not in key_path
+        not any(ch in key_path for ch in "$*?[{}\\~")
         and key_base.endswith(".pem")
         and len(key_base) > 4
     )
@@ -736,7 +736,7 @@ def is_exact_espsecure_sign(command: str) -> bool:
     for index, token in enumerate(tokens):
         if index == key_index:
             continue
-        if is_sensitive_path(token) or shell_mentions_sensitive_env(token):
+        if token_can_resolve_sensitive(token) or shell_mentions_sensitive_env(token):
             return False
     return True
 
