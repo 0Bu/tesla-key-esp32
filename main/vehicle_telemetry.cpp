@@ -1240,6 +1240,12 @@ void VehicleController::handle_vcsec_frame_(const UniversalMessage_RoutableMessa
                 status.vehicleSleepStatus == VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP);
             vcsec_sleep_state_.store(static_cast<int>(reported));
             note_vcsec_sleep_(reported);
+            if (reported == tk::SleepState::Asleep) {
+                command_runner_.notify_vehicle_asleep();
+                if (!command_runner_.info_session().is_authenticated()) {
+                    invalidate_session_runtime_locked_(UniversalMessage_Domain_DOMAIN_INFOTAINMENT);
+                }
+            }
             if (tk::vcsec_status_confirms_wake(reported, status.has_closureStatuses)) {
                 command_runner_.notify_vehicle_awake(true);
             }
@@ -1435,6 +1441,9 @@ void VehicleController::drive_command_runner_() {
     const bool asleep = (sleep_state == tk::SleepState::Asleep);
 
     tk::TxAction action = command_runner_.tick(now_ms, connected, awake, asleep);
+    if (action == tk::TxAction::SendWake) {
+        invalidate_session_runtime_locked_(UniversalMessage_Domain_DOMAIN_INFOTAINMENT);
+    }
     const auto kind = vcsec_reply_context_.kind();
     const auto expected_state = kind == tk::VcsecReplyKind::SessionInfo ? tk::CommandState::WaitingVcsecAuth
         : kind == tk::VcsecReplyKind::WakePrerequisite ? tk::CommandState::WaitingWake

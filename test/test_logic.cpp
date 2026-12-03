@@ -8947,6 +8947,32 @@ static void test_session_state() {
         const std::array<uint8_t, 16> empty_epoch{};
         CHECK(session.epoch() == empty_epoch);
     }
+
+    // 4. Invalidate marks an established session stale while preserving epoch/counter/clock
+    {
+        tk::SessionTracker session;
+        session.invalidate();
+        CHECK(session.state() == S::Unauthenticated);
+        CHECK(!session.is_authenticated());
+
+        const std::array<uint8_t, 16> epoch_a = {0x0A, 0x01};
+        session.set_established(epoch_a, 908, 12345);
+        CHECK(session.is_authenticated());
+
+        session.invalidate();
+        CHECK(session.state() == S::Invalid);
+        CHECK(!session.is_authenticated());
+        CHECK(session.epoch() == epoch_a);
+        CHECK(session.counter() == 908);
+        CHECK(session.clock_time() == 12345);
+
+        // Subsequent refresh restores Established and preserves monotonic counter max(local, reported)
+        session.set_established(epoch_a, 100, 12500);
+        CHECK(session.state() == S::Established);
+        CHECK(session.is_authenticated());
+        CHECK(session.counter() == 908);
+        CHECK(session.clock_time() == 12500);
+    }
 }
 
 // ── VCSEC VehicleSleepStatus_E is three-valued: UNKNOWN must not read as AWAKE (ADR-0005 R1) ──
@@ -10143,6 +10169,132 @@ static void test_command_runner_link_loss_and_faults() {
         CommandRequest* cmd = runner.current_command();
         CHECK(cmd->state == CommandState::Ready);
         CHECK(!cmd->is_completed);
+    }
+
+    // Production regression: cached info_session_ across vehicle sleep must be invalidated before
+    // sending a mutating WakeIfNeeded Infotainment command so Infotainment readiness is probed via
+    // SendInfoSessionInfoRequest instead of firing a non-retryable payload at VCSEC closureStatuses.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.info_session().set_established({2}, 908, 2000);
+        runner.notify_vehicle_asleep();
+        CHECK(runner.info_session().state() == SessionState::Invalid);
+        CHECK(!runner.info_session().is_authenticated());
+        CHECK(runner.info_session().counter() == 908);
+
+        const uint32_t id = runner.enqueue("Set Charging Amps", BleDomain::Infotainment,
+                                           WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.set_command_effect(id, CommandEffect::Mutating));
+        CHECK(runner.tick(0, true, false, true) == TxAction::SendWake);
+        runner.notify_tx_complete(TxAction::SendWake, 0);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(!runner.current_command()->payload_maybe_sent);
+
+        // Premature ASLEEP + closureStatuses arrives 200 ms later: must route into retryable
+        // SendInfoSessionInfoRequest rather than SendCommandPayload.
+        runner.notify_vehicle_awake(true);
+        CHECK(runner.current_command()->wake_confirmed);
+        CHECK(runner.tick(200, true, false, true) == TxAction::SendInfoSessionInfoRequest);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 200);
+        CHECK(runner.current_command()->state == CommandState::WaitingInfoAuth);
+        CHECK(!runner.current_command()->payload_maybe_sent);
+
+        // First SessionInfo step times out at +5000 ms while Infotainment is still booting: retryable.
+        CHECK(runner.tick(5200, true, true, false) == TxAction::None);
+        CHECK(!runner.current_command()->is_completed);
+        CHECK(runner.current_command()->retry_count == 1);
+        CHECK(!runner.current_command()->wake_confirmed);
+        CHECK(!runner.current_command()->payload_maybe_sent);
+
+        // After 1000 ms backoff while VCSEC is now awake: re-probing Infotainment succeeds at ~6.6 s.
+        CHECK(runner.tick(6199, true, true, false) == TxAction::None);
+        CHECK(runner.tick(6200, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 6200);
+        runner.info_session().set_established({2}, 910, 2100);
+        runner.current_command()->state = CommandState::Idle;
+        CHECK(runner.tick(6650, true, true, false) == TxAction::SendCommandPayload);
+        runner.notify_tx_started(TxAction::SendCommandPayload);
+        runner.notify_tx_complete(TxAction::SendCommandPayload, 6650);
+        runner.complete_current_command(true);
+        CHECK(runner.current_command()->is_completed);
+        CHECK(runner.current_command()->is_success);
+    }
+
+    // Direct SendWake invalidation without prior notify_vehicle_asleep() across both asleep and
+    // unknown sleep states guarantees a cached info_session_ never bypasses SendInfoSessionInfoRequest.
+    for (const bool asleep : {true, false}) {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.info_session().set_established({2}, 50, 2000);
+        const uint32_t id = runner.enqueue("Set Charging Amps", BleDomain::Infotainment,
+                                           WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.set_command_effect(id, CommandEffect::Mutating));
+        CHECK(runner.tick(0, true, false, asleep) == TxAction::SendWake);
+        CHECK(!runner.info_session().is_authenticated());
+        CHECK(runner.info_session().counter() == 50);
+        runner.notify_tx_complete(TxAction::SendWake, 0);
+        runner.notify_vehicle_awake(true);
+        CHECK(runner.tick(200, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        CHECK(!runner.current_command()->payload_maybe_sent);
+    }
+
+    // Sleeping-car safety: after notify_vehicle_asleep(), NoWakeSkip/NoWakeFail Infotainment queries
+    // terminate with VehicleAsleep without emitting SendWake or SendInfoSessionInfoRequest.
+    for (const auto policy : {WakePolicy::NoWakeSkip, WakePolicy::NoWakeFail}) {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.info_session().set_established({2}, 50, 2000);
+        runner.notify_vehicle_asleep();
+        CHECK(!runner.info_session().is_authenticated());
+        const uint32_t id = runner.enqueue("Charge State Poll", BleDomain::Infotainment, policy, 10000, 0);
+        CHECK(runner.set_command_effect(id, CommandEffect::ReadOnly));
+        CHECK(runner.tick(0, true, false, true) == TxAction::None);
+        CHECK(runner.current_command()->is_completed);
+        CHECK(runner.current_command()->terminal_reason == TerminalReason::VehicleAsleep);
+    }
+
+    // Trailing ASLEEP while a wake_confirmed command already obtained fresh info_session_ does not
+    // wipe out the freshly established Infotainment session.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.info_session().set_established({2}, 50, 2000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, true) == TxAction::SendWake);
+        runner.notify_tx_complete(TxAction::SendWake, 0);
+        runner.notify_vehicle_awake(true);
+        CHECK(runner.tick(200, true, false, true) == TxAction::SendInfoSessionInfoRequest);
+        runner.info_session().set_established({2}, 55, 2100);
+        runner.current_command()->state = CommandState::Idle;
+        runner.notify_vehicle_asleep();
+        CHECK(runner.info_session().is_authenticated());
+        CHECK(runner.tick(300, true, false, true) == TxAction::SendCommandPayload);
+    }
+
+    // Unresponsive Infotainment exhausting the 20 s deadline during WaitingInfoAuth fails cleanly as
+    // DefinitelyFailed rather than uncertain MayHaveSucceeded.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.info_session().set_established({2}, 50, 2000);
+        runner.notify_vehicle_asleep();
+        const uint32_t id = runner.enqueue("Set Charging Amps", BleDomain::Infotainment,
+                                           WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.set_command_effect(id, CommandEffect::Mutating));
+        CHECK(runner.tick(0, true, false, true) == TxAction::SendWake);
+        runner.notify_tx_complete(TxAction::SendWake, 0);
+        runner.notify_vehicle_awake(true);
+        CHECK(runner.tick(200, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 200);
+        CHECK(runner.tick(20000, true, true, false) == TxAction::None);
+        const auto* cmd = runner.current_command();
+        CHECK(cmd->is_completed);
+        CHECK(!cmd->is_success);
+        CHECK(!cmd->payload_maybe_sent);
+        CHECK(cmd->terminal_reason == TerminalReason::DeadlineExceeded);
+        CHECK(cmd->failure.outcome == CommandError::Outcome::DefinitelyFailed);
+        CHECK(!execution_uncertain(cmd->failure));
     }
 }
 

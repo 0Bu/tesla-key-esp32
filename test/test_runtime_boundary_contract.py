@@ -5078,6 +5078,9 @@ def require_command_path_seams(telemetry: str, commands: str, ctrl: str) -> None
         "status.vehicleSleepStatus == VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP);",
         "vcsec_sleep_state_.store(static_cast<int>(reported));",
         "note_vcsec_sleep_(reported);",
+        "if (reported == tk::SleepState::Asleep) { command_runner_.notify_vehicle_asleep(); "
+        "if (!command_runner_.info_session().is_authenticated()) { "
+        "invalidate_session_runtime_locked_(UniversalMessage_Domain_DOMAIN_INFOTAINMENT); } }",
         "if (tk::vcsec_status_confirms_wake(reported, status.has_closureStatuses)) {",
     ):
         if token not in " ".join(vcsec.split()):
@@ -5087,6 +5090,8 @@ def require_command_path_seams(telemetry: str, commands: str, ctrl: str) -> None
         "const bool awake = (sleep_state == tk::SleepState::Awake);",
         "const bool asleep = (sleep_state == tk::SleepState::Asleep);",
         "command_runner_.tick(now_ms, connected, awake, asleep);",
+        "if (action == tk::TxAction::SendWake) { "
+        "invalidate_session_runtime_locked_(UniversalMessage_Domain_DOMAIN_INFOTAINMENT); }",
     ):
         if token not in runner:
             raise AssertionError(f"command runner input lost {token!r}")
@@ -5262,6 +5267,17 @@ def self_test_ble_safety_contract() -> None:
                         "    (void)command_runner_.tick(now_ms, connected, awake, asleep);")
     require_mutation_rejected("PKG-18 command runner ticked twice",
         lambda: require_command_path_seams(extra_tick, commands_src, ctrl_src))
+    for label, old, new in (
+        ("ASLEEP transition skips Infotainment invalidation",
+         "command_runner_.notify_vehicle_asleep();", ""),
+        ("SendWake skips Infotainment runtime invalidation",
+         "if (action == tk::TxAction::SendWake) {\n"
+         "        invalidate_session_runtime_locked_(UniversalMessage_Domain_DOMAIN_INFOTAINMENT);\n"
+         "    }", ""),
+    ):
+        mutated = mutate(label, telemetry_src, old, new)
+        require_mutation_rejected(
+            f"PKG-18 {label}", lambda t=mutated: require_command_path_seams(t, commands_src, ctrl_src))
 
 
 

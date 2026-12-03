@@ -2081,6 +2081,141 @@ static void check_native_vcsec_routing() {
 
 }
 
+static void check_native_sleep_wake_info_refresh() {
+    using namespace vcsec_native;
+    namespace tc = TeslaBLE::TestConstants;
+    const auto info_domain = UniversalMessage_Domain_DOMAIN_INFOTAINMENT;
+    const auto base_bytes = kat::unhex(kat::kSessionInfo);
+    Signatures_SessionInfo base_proto = Signatures_SessionInfo_init_default;
+    {
+        auto in = pb_istream_from_buffer(base_bytes.data(), base_bytes.size());
+        expect(pb_decode(&in, Signatures_SessionInfo_fields, &base_proto),
+               "sleep-wake fixture decodes published SessionInfo baseline",
+               "sleep-wake fixture baseline decode failed");
+    }
+
+    for (unsigned variant = 0; variant < 2; ++variant) {
+        Fixture f;
+        const auto security = UniversalMessage_Domain_DOMAIN_VEHICLE_SECURITY;
+        f.controller.publish_session_runtime_locked_(security, tk::SessionSaveState::Confirmed, 0);
+        f.controller.publish_session_runtime_locked_(info_domain, tk::SessionSaveState::Confirmed, 0);
+        auto* peer = f.client.get_peer(info_domain);
+        expect(peer && peer->has_shared_secret() && f.controller.session_availability().infotainment.usable,
+               "sleep-wake native preconditions start with established Infotainment peer and availability",
+               "sleep-wake native preconditions failed");
+
+        if (variant == 0) {
+            auto passive_asleep = status(envelope({}));
+            passive_asleep.has_to_destination = false;
+            VCSEC_FromVCSECMessage vcsec = VCSEC_FromVCSECMessage_init_default;
+            vcsec.which_sub_message = VCSEC_FromVCSECMessage_vehicleStatus_tag;
+            vcsec.sub_message.vehicleStatus.vehicleSleepStatus = VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP;
+            vcsec.sub_message.vehicleStatus.has_closureStatuses = false;
+            passive_asleep = payload(passive_asleep, vcsec);
+            send(f.controller, passive_asleep);
+            expect(!f.controller.command_runner_.info_session().is_authenticated() &&
+                   !f.controller.session_availability().infotainment.usable &&
+                   f.controller.session_available() &&
+                   peer->has_shared_secret() && peer->is_initialized() &&
+                   f.controller.command_runner_.info_session().counter() == 7,
+                   "ASLEEP transition invalidates Info runner readiness/availability while retaining Peer key binding and counter",
+                   "ASLEEP transition cleared Peer material, broke VCSEC availability, or left Info usable");
+        } else {
+            f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Unknown));
+        }
+
+        const auto id = f.enqueue(Kind::Action, "Set Charging Amps", false, tk::BleDomain::Infotainment,
+                                  tk::CommandEffect::Mutating);
+        f.controller.command_builders_[id % tk::CommandRunner::kMaxQueueSize] =
+            [](Client* client, uint8_t* bytes, size_t* length) {
+                const int32_t amps32 = 16;
+                return client->build_car_server_vehicle_action_message(
+                    bytes, length, CarServer_VehicleAction_setChargingAmpsAction_tag, &amps32);
+            };
+        f.controller.drive_command_runner_();
+        const auto wake = f.request();
+        expect(wake.payload == tk::VcsecRequestPayload::Protobuf &&
+               f.command()->state == tk::CommandState::WaitingWake &&
+               !f.controller.command_runner_.info_session().is_authenticated() &&
+               !f.controller.session_availability().infotainment.usable &&
+                   !f.command()->payload_maybe_sent,
+               "SendWake invalidates any cached Info session and availability before waking",
+               "SendWake left stale Infotainment session active");
+
+        // Send ASLEEP + closureStatuses wake confirmation (matches observed incident telemetry).
+        auto wake_status = envelope(wake);
+        {
+            VCSEC_FromVCSECMessage vcsec = VCSEC_FromVCSECMessage_init_default;
+            vcsec.which_sub_message = VCSEC_FromVCSECMessage_vehicleStatus_tag;
+            vcsec.sub_message.vehicleStatus.vehicleSleepStatus = VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP;
+            vcsec.sub_message.vehicleStatus.has_closureStatuses = true;
+            wake_status = payload(wake_status, vcsec);
+        }
+        send(f.controller, wake_status);
+        expect(f.command()->wake_confirmed && f.command()->state == tk::CommandState::Idle,
+               "closureStatuses confirms wake after SendWake", "wake confirmation lost");
+
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        Message outgoing = UniversalMessage_RoutableMessage_init_default;
+        const auto& auth_frame = f.controller.ble.frames.back();
+        const bool decoded = f.client.parse_universal_message_ble(
+            const_cast<uint8_t*>(auth_frame.data()), auth_frame.size(), &outgoing) == 0;
+        expect(decoded &&
+                   outgoing.which_payload == UniversalMessage_RoutableMessage_session_info_request_tag &&
+                   outgoing.to_destination.sub_destination.domain == info_domain &&
+                   f.command()->state == tk::CommandState::WaitingInfoAuth &&
+                   !f.command()->payload_maybe_sent &&
+                   f.controller.ble.writes == 2,
+               "wake confirmation emits SendInfoSessionInfoRequest instead of premature mutating payload",
+               "wake confirmation skipped SessionInfo probe or set payload_maybe_sent");
+
+        Signatures_SessionInfo refreshed = base_proto;
+        if (variant == 0) {
+            refreshed.epoch[0] ^= 0x55;
+            refreshed.counter = 908;
+            refreshed.clock_time = 2000;
+        } else {
+            refreshed.epoch[0] ^= 0x33;
+            refreshed.counter = 3; // lower than local 7: monotonic counter alignment keeps >= 7
+            refreshed.clock_time = 2100;
+        }
+        uint8_t encoded_info[sizeof(Message::payload.session_info.bytes)]{};
+        auto out = pb_ostream_from_buffer(encoded_info, sizeof encoded_info);
+        expect(pb_encode(&out, Signatures_SessionInfo_fields, &refreshed),
+               "refreshed SessionInfo encodes cleanly", "refreshed SessionInfo encode failed");
+        const std::vector<uint8_t> info_bytes(encoded_info, encoded_info + out.bytes_written);
+        tk::VcsecRequestMetadata info_meta;
+        info_meta.reply_address = f.controller.ordinary_routing_address_;
+        std::memcpy(info_meta.uuid.data(), outgoing.uuid.bytes, 16);
+        auto info_reply = session_info_bytes(envelope(info_meta, true), info_meta.uuid, info_bytes);
+        info_reply.from_destination.sub_destination.domain = info_domain;
+        send(f.controller, info_reply);
+        expect(f.controller.command_runner_.info_session().is_authenticated() &&
+               f.controller.session_availability().infotainment.usable &&
+               f.controller.command_runner_.info_session().counter() == (variant == 0 ? 908U : 7U) &&
+               f.controller.session_persists == 1 &&
+               peer->has_shared_secret(),
+               "same-key HMAC refresh re-establishes Info session via retained shared secret and monotonic counter",
+               "same-key HMAC refresh failed or broke monotonic counter");
+
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::AwaitingResponse &&
+               f.command()->payload_maybe_sent && f.controller.ble.writes == 3,
+               "Infotainment payload transmits only after live SessionInfo refresh",
+               "Infotainment payload did not transmit after SessionInfo refresh");
+
+        Message current = UniversalMessage_RoutableMessage_init_default;
+        expect(car_side_decode(make_carserver_frame(f.command()->uuid.data()), f.client, current),
+               "post-refresh CarServer response encodes cleanly", "could not encode post-refresh CarServer reply");
+        send(f.controller, f.seal(current, 0, info_domain));
+        expect(f.completions == 1 && f.success && f.controller.telemetry_deliveries == 1,
+               "post-sleep WakeIfNeeded command succeeds after live SessionInfo probe",
+               "post-sleep WakeIfNeeded command failed after SessionInfo refresh");
+    }
+}
+
 // Pack an existing published serialized fixture into the same bounded payload type as callers.
 static UniversalMessage_RoutableMessage_session_info_t session_info_payload(const std::vector<uint8_t>& bytes) {
     UniversalMessage_RoutableMessage_session_info_t result{};
@@ -2416,6 +2551,7 @@ int main() {
     check_native_wake_confirmation();
     check_native_session_availability();
     check_session_info_continuity();
+    check_native_sleep_wake_info_refresh();
     {
         auto context = kat::loaded_client_context();
         uint8_t point[65];

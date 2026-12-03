@@ -34,6 +34,14 @@ public:
         clock_time_ = 0;
     }
 
+    // Mark an established session stale (e.g. across vehicle sleep/wake) while
+    // preserving epoch, counter, and clock for monotonic progression on refresh.
+    void invalidate() noexcept {
+        if (state_ == SessionState::Established) {
+            state_ = SessionState::Invalid;
+        }
+    }
+
     // Direct setter for session state, aligning counter monotonically per signer.go: max(local, reported)
     void set_established(const std::array<uint8_t, 16>& epoch, uint32_t counter, uint32_t clock_time) noexcept {
         epoch_ = epoch;
