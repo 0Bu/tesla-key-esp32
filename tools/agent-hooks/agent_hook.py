@@ -1122,6 +1122,57 @@ def run_pre_tool_guards(args: argparse.Namespace) -> int:
     return 0
 
 
+STATIC_PR_GATE_REASONS = frozenset({
+    "gh pr create needs one literal first --body/--body-file source.",
+    "PR create/push must be a standalone, statically bound command.",
+    "git push must publish only current HEAD to the current branch on origin.",
+    "merge-like shell action is not the exact canonical merge command.",
+    "merge must name one numeric PR.",
+    "merge must bind one full lowercase 40-hex head SHA.",
+    "merge execution cwd is outside this worktree.",
+    "merge target must be exactly github.com/0Bu/tesla-key-esp32.",
+    "multiple PR publish actions are not atomic.",
+    "MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path.",
+    "unsupported or suffix-manipulated tool name carries a protected PR action.",
+    "PR publish execution cwd is missing or outside this worktree.",
+    "protected PR actions require the exact github.com/0Bu/tesla-key-esp32 origin.",
+    "inherited GH_HOST targets a foreign GitHub host.",
+    "inherited GH_REPO targets a foreign repository.",
+    "existing-PR state is unreadable; PR gates fail closed.",
+    "PR body/head discovery failed closed.",
+    "paginated changed-file discovery failed or was truncated.",
+    "canonical merge expected-head, PR head, and local HEAD differ.",
+    "the PR head changed after this check was requested.",
+    "PR head or body changed during this check.",
+    "requested PR-gate project is not this tesla-key-esp32 worktree.",
+    "malformed hook JSON or payload schema.",
+    "shell hook payload has no command.",
+})
+
+SHA_PR_GATE_REASON_RES = (
+    re.compile(r"^gh pr create requires one current top-level \$(?:skill-audit|pr-hygiene) record for [0-9a-f]{40}\.$"),
+    re.compile(r"^git push to an open PR requires one current top-level \$(?:skill-audit|pr-hygiene) record for [0-9a-f]{40}\.$"),
+    re.compile(
+        r"^(?:merge/check|aggregate check|feature-relevant merge/check|vehicle-command-relevant merge/check) "
+        r"requires one current top-level "
+        r"\$(?:local-checks|project-review|pr-hygiene|skill-audit|feature-docs|vehicle-command-audit) "
+        r"record for [0-9a-fA-F]{40}\.$"
+    ),
+)
+
+
+def sanitize_pr_gate_reason(stderr: str) -> str:
+    """Return a generic PR-policy denial unless stderr starts with an allowlisted static reason."""
+    fallback = "Project PR policy refused the requested action."
+    for line in stderr.splitlines():
+        if line.startswith("BLOCKED: "):
+            reason = line[len("BLOCKED: ") :].strip()
+            if reason in STATIC_PR_GATE_REASONS or any(pat.fullmatch(reason) for pat in SHA_PR_GATE_REASON_RES):
+                return f"Project PR policy refused the requested action: {reason}"
+            return fallback
+    return fallback
+
+
 def invoke_pr_gate(payload: dict[str, Any], timeout: int = 180) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(HOOK_ROOT / "tools/agent-hooks/require-pr-gates.sh")],
@@ -1154,7 +1205,7 @@ def run_pre_tool(_: argparse.Namespace) -> int:
         if tool in SHELL_TOOLS or is_github_mcp:
             result = invoke_pr_gate(payload, timeout=180)
             if result.returncode:
-                emit_permission("deny", "Project PR policy refused the requested action.", payload=payload)
+                emit_permission("deny", sanitize_pr_gate_reason(result.stderr), payload=payload)
                 return 0
         print('{"decision":"allow"}')
         return 0
