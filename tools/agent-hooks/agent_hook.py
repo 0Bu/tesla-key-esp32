@@ -266,7 +266,7 @@ SENSITIVE_ENV_REFERENCE = re.compile(
     r"AWS_SESSION_TOKEN|AWS_[A-Z0-9_]*KEY[A-Z0-9_]*|"
     r"NPM_TOKEN|PYPI_TOKEN|GITLAB_TOKEN|DOCKER_PASSWORD|"
     r"SLACK_TOKEN|STRIPE_SECRET_KEY|SENTRY_AUTH_TOKEN|CLOUDFLARE_API_TOKEN|"
-    r"OTA_SIGNING_KEY_FILE|OTA_SIGNING_KEY|TESLA_PRIVATE_KEY|VEHICLE_PRIVATE_KEY|BLE_SESSION_KEY"
+    r"OTA_SIGNING_KEY_FILE|DEV_SIGNING_KEY_FILE|OTA_SIGNING_KEY|TESLA_PRIVATE_KEY|VEHICLE_PRIVATE_KEY|BLE_SESSION_KEY"
     r")(?:\})?",
 )
 
@@ -715,11 +715,19 @@ def is_exact_espsecure_sign(command: str) -> bool:
         return False
     key_index = key_flags[0] + 1
     key_path = tokens[key_index]
-    key_reference = key_path in {"$OTA_SIGNING_KEY_FILE", "${OTA_SIGNING_KEY_FILE}"}
-    if (
-        basename(key_path) != "ota_signing_key.pem"
-        and not key_reference
-    ):
+    key_base = basename(key_path)
+    key_pem = (
+        not any(ch in key_path for ch in "$*?[{}\\~")
+        and key_base.endswith(".pem")
+        and len(key_base) > 4
+    )
+    key_reference = key_path in {
+        "$OTA_SIGNING_KEY_FILE",
+        "${OTA_SIGNING_KEY_FILE}",
+        "$DEV_SIGNING_KEY_FILE",
+        "${DEV_SIGNING_KEY_FILE}",
+    }
+    if not key_pem and not key_reference:
         return False
 
     # The private key path is allowed in exactly one semantic position: the value of --keyfile.
@@ -728,7 +736,7 @@ def is_exact_espsecure_sign(command: str) -> bool:
     for index, token in enumerate(tokens):
         if index == key_index:
             continue
-        if is_sensitive_path(token) or shell_mentions_sensitive_env(token):
+        if token_can_resolve_sensitive(token) or shell_mentions_sensitive_env(token):
             return False
     return True
 
