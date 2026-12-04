@@ -32,6 +32,12 @@ Read task-specific contracts through the [documentation index](docs/README.md).
 - Preserve user changes. Before integration inspect status, `origin/main`, merge-base and
   intervening changes. Do not reset, stage, stash, overwrite or rewrite history without that
   exact authorization.
+- Recommended `main` hygiene (guidance, not a hard blocker): before starting new feature/bug
+  work and when wrapping up (especially after a PR merge), check whether refreshing `origin/main`
+  and fast-forwarding local `main` makes sense. Prefer starting new tasks on a fresh branch or
+  worktree from current `origin/main`, and fast-forwarding local `main` when clean (returning to
+  `main` after a merge when safe; never force-update, stash, or overwrite dirty/unrelated work,
+  and keep branch deletion subject to applicable authorization).
 - The lead owns requirements, architecture, integration and conflicts. Implementers have disjoint
   paths. Serialize shared builds, signing, hardware, vehicle and Git operations. Final certification
   comes from an independent read-only reviewer, not the implementer of that area.
