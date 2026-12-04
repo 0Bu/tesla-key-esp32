@@ -51,12 +51,78 @@ hdr()  { echo; echo "── $* ────────────────�
 # kex CMD... — stubbed or pod-executed shell snippet
 kex() { kubectl exec -n "$EVCC_NS" "$POD" -- sh -c "$1"; }
 
+# This function is also used inside the pod's POSIX shell (Alpine/BusyBox ash, dash, bash).
+# BusyBox date without CONFIG_FEATURE_DATE_NANO drops %3N and emits 10-digit epoch seconds,
+# while BSD date emits literal "3N". Probe sub-second date formats first, then Linux's
+# monotonic /proc/uptime (10 ms resolution, zero forks), and finally scale epoch seconds to ms.
+pod_now_ms() {
+  _nm_t=$(date +%s%3N 2>/dev/null || true)
+  case "$_nm_t" in
+    ''|0*|*[!0-9]*) ;;
+    *)
+      if [ "${#_nm_t}" -ge 12 ]; then
+        printf '%s\n' "$_nm_t"
+        return 0
+      fi
+      ;;
+  esac
+  _nm_t=$(date +%s%N 2>/dev/null || true)
+  case "$_nm_t" in
+    ''|0*|*[!0-9]*) ;;
+    *)
+      if [ "${#_nm_t}" -ge 18 ]; then
+        printf '%s\n' "${_nm_t%??????}"
+        return 0
+      fi
+      ;;
+  esac
+  _nm_u=${E2E_PROC_UPTIME:-/proc/uptime}
+  if [ -r "$_nm_u" ] && read -r _nm_t _ < "$_nm_u"; then
+    case "$_nm_t" in
+      *.*) _nm_s=${_nm_t%%.*}; _nm_f=${_nm_t#*.} ;;
+      *)   _nm_s=$_nm_t; _nm_f=0 ;;
+    esac
+    case "$_nm_s" in
+      ''|*[!0-9]*) ;;
+      *)
+        case "$_nm_f" in
+          ''|*[!0-9]*) ;;
+          *)
+            _nm_f="${_nm_f}000"
+            _nm_f=${_nm_f%"${_nm_f#???}"}
+            _nm_ms="${_nm_s}${_nm_f}"
+            while [ "${#_nm_ms}" -gt 1 ] && [ "${_nm_ms#0}" != "$_nm_ms" ]; do
+              _nm_ms=${_nm_ms#0}
+            done
+            printf '%s\n' "$_nm_ms"
+            return 0
+            ;;
+        esac
+        ;;
+    esac
+  fi
+  _nm_t=$(date +%s 2>/dev/null || true)
+  case "$_nm_t" in
+    ''|*[!0-9]*) printf '0\n' ;;
+    *)
+      while [ "${#_nm_t}" -gt 1 ] && [ "${_nm_t#0}" != "$_nm_t" ]; do
+        _nm_t=${_nm_t#0}
+      done
+      if [ "$_nm_t" = "0" ]; then
+        printf '0\n'
+      else
+        printf '%s000\n' "$_nm_t"
+      fi
+      ;;
+  esac
+}
+
 cmd() {
   local name="$1" suf="$2" body="${3:-}" mode="${4:-}"
   local out d rest code r
   # Use a single nc request so that 5xx/4xx errors are not double-sent (wget -qO- discards
   # non-200 responses and caused unintentional duplicate command execution on failures).
-  out="$(kex "s=\$(date +%s%3N); host=\$(echo '$ESC_BASE' | sed -e 's,^http://,,' -e 's,/.*$,,' -e 's,:.*$,,'); port=\$(echo '$ESC_BASE' | sed -n 's,^http://[^:]*:\([0-9]*\).*,\1,p'); [ -z \"\$port\" ] && port=80; raw=\$(printf 'POST /api/1/vehicles/$ESC_VIN/command/$suf HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \"\$host\" \"${#body}\" '$body' | nc -w $TIMEOUT \"\$host\" \"\$port\" 2>/dev/null); code=\$(echo \"\$raw\" | head -n1 | cut -d' ' -f2); b=\$(echo \"\$raw\" | sed -e '1,/^\r\{0,1\}\$/d'); e=\$(date +%s%3N); echo \"\$((e-s))|\$code|\$b\"")"
+  out="$(kex "$(declare -f pod_now_ms)"$'\n'"s=\$(pod_now_ms); host=\$(echo '$ESC_BASE' | sed -e 's,^http://,,' -e 's,/.*$,,' -e 's,:.*$,,'); port=\$(echo '$ESC_BASE' | sed -n 's,^http://[^:]*:\([0-9]*\).*,\1,p'); [ -z \"\$port\" ] && port=80; raw=\$(printf 'POST /api/1/vehicles/$ESC_VIN/command/$suf HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \"\$host\" \"${#body}\" '$body' | nc -w $TIMEOUT \"\$host\" \"\$port\" 2>/dev/null); code=\$(echo \"\$raw\" | head -n1 | cut -d' ' -f2); b=\$(echo \"\$raw\" | sed -e '1,/^\r\{0,1\}\$/d'); e=\$(pod_now_ms); d=\$((e-s)); [ \"\$d\" -lt 0 ] && d=0; echo \"\$d|\$code|\$b\"")"
   d="${out%%|*}"; rest="${out#*|}"; code="${rest%%|*}"; r="${rest#*|}"
   echo "  ${name}: ${d}ms (HTTP ${code:-none})  ->  $r"
   local decision status msg
@@ -562,6 +628,92 @@ PY
   expect_request "charge_stop" 'false' evcc_charge_stop
   expect_request "set_charging_amps" '{"charging_amps": 16}' evcc_max_current 16
 
+  # Sub-second pod timing self-tests under real /bin/sh (GNU, BusyBox %N, /proc/uptime, BSD fallback).
+  local tdir="$st_dir/timing"
+  mkdir -p "$tdir/bin"
+  assert_pod_now_ms() {
+    local label="$1" expected="$2" got
+    got="$(PATH="$tdir/bin:/bin:/usr/bin" E2E_PROC_UPTIME="$tdir/uptime" \
+      /bin/sh -c "$(declare -f pod_now_ms)"$'\n'"pod_now_ms")" || {
+      echo "self_test FAILED: pod_now_ms errored for $label" >&2
+      exit 1
+    }
+    if [ "$got" != "$expected" ]; then
+      echo "self_test FAILED: pod_now_ms ($label) returned '$got', expected '$expected'" >&2
+      exit 1
+    fi
+  }
+
+  printf '%s\n' '#!/bin/sh' 'case "$1" in +%s%3N) echo 1700000000123 ;; *) echo 1700000000 ;; esac' \
+    > "$tdir/bin/date"
+  chmod +x "$tdir/bin/date"
+  rm -f "$tdir/uptime"
+  assert_pod_now_ms "GNU date +%s%3N" "1700000000123"
+
+  printf '%s\n' '#!/bin/sh' 'case "$1" in +%s%N) echo 1700000000456789012 ;; *) echo 1700000000 ;; esac' \
+    > "$tdir/bin/date"
+  assert_pod_now_ms "BusyBox %N only" "1700000000456"
+
+  printf '%s\n' '#!/bin/sh' 'case "$1" in +%s%N) echo 1700000000N ;; *) echo 1700000000 ;; esac' \
+    > "$tdir/bin/date"
+  for spec in \
+    "123456.08 999.00|123456080" \
+    "0.09 0.00|90" \
+    "0.00 0.00|0" \
+    "42.5 1.0|42500" \
+    "42.1234 1.0|42123" \
+    "42 1.0|42000" \
+    "1.2.3 0.0|1700000000000"; do
+    printf '%s\n' "${spec%%|*}" > "$tdir/uptime"
+    assert_pod_now_ms "/proc/uptime=${spec%%|*}" "${spec#*|}"
+  done
+
+  printf '%s\n' '#!/bin/sh' 'case "$1" in +%s%3N) echo 17000000003N ;; +%s%N) echo 1700000000N ;; *) echo 1700000000 ;; esac' \
+    > "$tdir/bin/date"
+  rm -f "$tdir/uptime"
+  assert_pod_now_ms "BSD/macOS fallback without /proc/uptime" "1700000000000"
+
+  # End-to-end cmd() timing tests using real /bin/sh inside kex().
+  run_cmd_timing() {
+    local label="$1" expected_ms="$2" prev_pass=$pass prev_fail=$fail
+    kex() {
+      PATH="$tdir/bin:$PATH" E2E_PROC_UPTIME="$tdir/uptime" \
+        E2E_UPTIME_AFTER="$tdir/uptime.after" E2E_MARKER="$tdir/marker" /bin/sh -c "$1"
+    }
+    cmd "timing($label)" "wake_up" 'true' > "$tdir/cmd.out" 2>&1 || true
+    if [ "$pass" -ne $((prev_pass + 1)) ] || [ "$fail" -ne "$prev_fail" ] || \
+       ! grep -qF -- " ${expected_ms}ms (" "$tdir/cmd.out"; then
+      echo "self_test FAILED: cmd() timing ($label) expected pass + ${expected_ms}ms, got: $(cat "$tdir/cmd.out")" >&2
+      exit 1
+    fi
+  }
+
+  printf '%s\n' '#!/bin/sh' 'cat >/dev/null' \
+    'if [ -f "$E2E_UPTIME_AFTER" ]; then cp "$E2E_UPTIME_AFTER" "$E2E_PROC_UPTIME"; fi' \
+    ': > "$E2E_MARKER"' \
+    'printf "HTTP/1.1 200 OK\n\n{\"response\":{\"result\":true,\"reason\":\"\"}}"' \
+    > "$tdir/bin/nc"
+  chmod +x "$tdir/bin/nc"
+
+  printf '%s\n' '#!/bin/sh' 'case "$1" in +%s%N) echo 1700000000N ;; *) echo 1700000000 ;; esac' \
+    > "$tdir/bin/date"
+  printf '100.08 0.00\n' > "$tdir/uptime"
+  printf '100.81 0.00\n' > "$tdir/uptime.after"
+  rm -f "$tdir/marker"
+  run_cmd_timing "BusyBox + /proc/uptime" "730"
+
+  rm -f "$tdir/uptime" "$tdir/uptime.after" "$tdir/marker"
+  printf '%s\n' '#!/bin/sh' 'if [ -f "$E2E_MARKER" ]; then echo 1700000008; else echo 1700000000; fi' \
+    > "$tdir/bin/date"
+  run_cmd_timing "BusyBox seconds fallback" "8000"
+
+  rm -f "$tdir/uptime" "$tdir/uptime.after" "$tdir/marker"
+  printf '%s\n' '#!/bin/sh' 'case "$1" in +%s%3N) if [ -f "$E2E_MARKER" ]; then echo 1700000009900; else echo 1700000010100; fi ;; *) echo 1700000010 ;; esac' \
+    > "$tdir/bin/date"
+  run_cmd_timing "negative clock-step clamp" "0"
+
+  kex() { PATH="$st_dir/bin:$PATH" E2E_REC="$st_dir/request" sh -c "$1"; }
+
   evcc_data_error 503 charge_state ErrAsleep || exit 1
   evcc_data_error 503 charge_state ErrMustRetry || exit 1
   evcc_data_error 503 climate_state ErrAsleep || exit 1
@@ -663,17 +815,17 @@ fi
 
 # ── 2. vehicle_data burst — the critical no-timeout check ───────────────────
 hdr "2. GET vehicle_data?endpoints=charge_state  (${ITER}× — evcc's poll)"
-RES="$(kex "$(declare -f evcc_data_error)"'
+RES="$(kex "$(declare -f evcc_data_error pod_now_ms)"'
 VIN='"$ESC_VIN"'; BASE='"$ESC_BASE"'; N='"$ITER"'; TO='"$TIMEOUT"'
 host=$(echo "$BASE" | sed -e "s,^http://,," -e "s,/.*$,," -e "s,:.*$,,"); port=$(echo "$BASE" | sed -n "s,^http://[^:]*:\([0-9]*\).*,\1,p"); [ -z "$port" ] && port=80
 f=0; stale=0; pending=0; mx=0; sum=0; sample=""
 sep=$(printf "\r\n\r\n."); sep=${sep%.}
 for i in $(seq 1 $N); do
-  s=$(date +%s%3N)
+  s=$(pod_now_ms)
   raw=$(printf "GET /api/1/vehicles/%s/vehicle_data?endpoints=charge_state HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$VIN" "$host" | nc -w $TO "$host" "$port" 2>/dev/null; printf .)
   code=$(printf "%s" "$raw" | head -n1 | cut -d" " -f2)
   case "$raw" in *"$sep"*) b=${raw#*"$sep"}; b=${b%.} ;; *) b="" ;; esac
-  e=$(date +%s%3N); d=$((e-s)); sum=$((sum+d)); [ $d -gt $mx ] && mx=$d
+  e=$(pod_now_ms); d=$((e-s)); [ "$d" -lt 0 ] && d=0; sum=$((sum+d)); [ $d -gt $mx ] && mx=$d
   if evcc_data_error "$code" charge_state "$b"; then
     pending=$((pending+1))
   elif { [ "$code" != "200" ] && [ "$code" != "503" ]; } || ! echo "$b" | grep -q "\"charge_state\""; then
@@ -749,7 +901,7 @@ done
 
 # ── 3. body_controller_state — live BLE read ──────────────────────────
 hdr "3. GET body_controller_state  (live BLE, no-wake)"
-BC="$(kex "s=\$(date +%s%3N); b=\$(wget -qO- --timeout=$TIMEOUT '$ESC_BASE/api/1/vehicles/$ESC_VIN/body_controller_state' 2>/dev/null); e=\$(date +%s%3N); echo \"\$((e-s))ms \$b\"")"
+BC="$(kex "$(declare -f pod_now_ms)"$'\n'"s=\$(pod_now_ms); b=\$(wget -qO- --timeout=$TIMEOUT '$ESC_BASE/api/1/vehicles/$ESC_VIN/body_controller_state' 2>/dev/null); e=\$(pod_now_ms); d=\$((e-s)); [ \"\$d\" -lt 0 ] && d=0; echo \"\${d}ms \$b\"")"
 echo "  $BC"
 echo "$BC" | grep -q '"result":true' && ok "body_controller_state ok" || echo "  WARN  body_controller not ready (car may be asleep) — non-fatal for evcc"
 
