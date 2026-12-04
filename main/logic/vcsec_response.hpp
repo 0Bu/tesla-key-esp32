@@ -11,7 +11,7 @@
 // reply admission here; hardware effects remain in its native shell.
 namespace tk {
 
-enum class VcsecReplyKind : uint8_t { Action, Status, SessionInfo, WakePrerequisite };
+enum class VcsecReplyKind : uint8_t { Action, Status, SessionInfo, WakePrerequisite, SleepProbe };
 enum class VcsecRequestPayload : uint8_t { Protobuf, SessionInfoRequest };
 
 struct VcsecRequestMetadata {
@@ -179,7 +179,8 @@ public:
         if (!command_id || !attempt || is_zero_uuid(expected_address) ||
             metadata.reply_address != expected_address || is_zero_uuid(metadata.uuid) ||
             (kind != VcsecReplyKind::Action && kind != VcsecReplyKind::Status &&
-             kind != VcsecReplyKind::SessionInfo && kind != VcsecReplyKind::WakePrerequisite) ||
+             kind != VcsecReplyKind::SessionInfo && kind != VcsecReplyKind::WakePrerequisite &&
+             kind != VcsecReplyKind::SleepProbe) ||
             (kind == VcsecReplyKind::SessionInfo
                  ? metadata.payload != VcsecRequestPayload::SessionInfoRequest
                  : metadata.payload != VcsecRequestPayload::Protobuf)) return false;

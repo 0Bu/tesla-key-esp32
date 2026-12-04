@@ -8492,6 +8492,19 @@ static void test_vcsec_response() {
     wake_state.kind = K::WakePrerequisite;
     CHECK(wake_context.matches(wake_state, address.data(), address.size(), nullptr, 0));
 
+    tk::VcsecReplyContext sleep_probe_context;
+    CHECK(sleep_probe_context.prepare(metadata, address, 17, 9, 1, K::SleepProbe));
+    tk::VcsecAttemptState sleep_probe_state{17, 9, 1, K::SleepProbe, true, 11, 1, 100, 10, 7};
+    CHECK(!sleep_probe_context.matches(sleep_probe_state, address.data(), address.size(), nullptr, 0));
+    sleep_probe_context.transmitted();
+    CHECK(sleep_probe_context.matches(sleep_probe_state, address.data(), address.size(), uuid.data(), uuid.size()));
+    sleep_probe_state.kind = K::Action;
+    CHECK(!sleep_probe_context.matches(sleep_probe_state, address.data(), address.size(), nullptr, 0));
+    sleep_probe_state.kind = K::WakePrerequisite;
+    CHECK(!sleep_probe_context.matches(sleep_probe_state, address.data(), address.size(), nullptr, 0));
+    sleep_probe_state.kind = K::SleepProbe;
+    CHECK(sleep_probe_context.matches(sleep_probe_state, address.data(), address.size(), nullptr, 0));
+
     tk::VcsecReplyContext context;
     tk::VcsecAttemptState state{17, 9, 1, K::Action, true, 11, 1, 100, 10, 7};
     auto prepare = [&] {
@@ -9322,23 +9335,26 @@ static void test_command_runner() {
             CHECK(cmd->state == CommandState::WaitingInfoAuth);
         }
 
-        // 2g. WakeIfNeeded when sleep state is Unknown -> coordinates wake
+        // 2g. WakeIfNeeded when sleep state is Unknown -> probes sleep status first
         {
             CommandRunner runner;
             runner.vcsec_session().set_established({1}, 10, 1000);
 
             runner.enqueue("ChargeStart", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 1000);
             TxAction act = runner.tick(1000, true, false /* awake */, false /* asleep */);
-            CHECK(act == TxAction::SendWake);
+            CHECK(act == TxAction::SendVcsecStatusRequest);
 
             CommandRequest* cmd = runner.current_command();
             CHECK(cmd != nullptr);
-            CHECK(cmd->state == CommandState::WaitingWake);
+            CHECK(cmd->state == CommandState::CheckingSleep);
+            CHECK(cmd->phase == CommandPhase::CheckingSleep);
+            CHECK(!cmd->wake_confirmed);
 
-            // On next tick without explicit notify, if is_awake becomes true, advances immediately without timeout
+            // On next tick if is_awake becomes true, advances straight to infotainment auth without SendWake
             act = runner.tick(1050, true, true /* now awake */, false /* asleep */);
             CHECK(act == TxAction::SendInfoSessionInfoRequest);
             CHECK(cmd->state == CommandState::WaitingInfoAuth);
+            CHECK(!cmd->wake_confirmed);
         }
 
         // 2h. F1a: Stale AWAKE during WaitingVcsecAuth must NOT prematurely confirm wake
@@ -10010,8 +10026,11 @@ static void test_command_runner_link_loss_and_faults() {
         CommandRunner runner;
         runner.vcsec_session().set_established({1}, 10, 1000);
         runner.enqueue("Start Charging", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 30000, 0);
-        CHECK(runner.tick(0, true, false, false) == TxAction::SendWake);   // sleep state unknown
-        runner.notify_tx_complete(0);
+        CHECK(runner.tick(0, true, false, false) == TxAction::SendVcsecStatusRequest); // sleep state unknown
+        runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 0);
+        runner.notify_sleep_status_received(SleepState::Unknown, true);
+        CHECK(runner.tick(100, true, false, false) == TxAction::SendWake);
+        runner.notify_tx_complete(TxAction::SendWake, 100);
         CHECK(runner.tick(300, true, true, false) == TxAction::SendInfoSessionInfoRequest);
         CHECK(runner.current_command()->wake_confirmed);
     }
@@ -10230,10 +10249,15 @@ static void test_command_runner_link_loss_and_faults() {
         const uint32_t id = runner.enqueue("Set Charging Amps", BleDomain::Infotainment,
                                            WakePolicy::WakeIfNeeded, 20000, 0);
         CHECK(runner.set_command_effect(id, CommandEffect::Mutating));
-        CHECK(runner.tick(0, true, false, asleep) == TxAction::SendWake);
+        if (!asleep) {
+            CHECK(runner.tick(0, true, false, false) == TxAction::SendVcsecStatusRequest);
+            runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 0);
+            runner.notify_sleep_status_received(SleepState::Unknown, true);
+        }
+        CHECK(runner.tick(50, true, false, asleep) == TxAction::SendWake);
         CHECK(!runner.info_session().is_authenticated());
         CHECK(runner.info_session().counter() == 50);
-        runner.notify_tx_complete(TxAction::SendWake, 0);
+        runner.notify_tx_complete(TxAction::SendWake, 50);
         runner.notify_vehicle_awake(true);
         CHECK(runner.tick(200, true, true, false) == TxAction::SendInfoSessionInfoRequest);
         CHECK(!runner.current_command()->payload_maybe_sent);
@@ -10295,6 +10319,236 @@ static void test_command_runner_link_loss_and_faults() {
         CHECK(cmd->terminal_reason == TerminalReason::DeadlineExceeded);
         CHECK(cmd->failure.outcome == CommandError::Outcome::DefinitelyFailed);
         CHECK(!execution_uncertain(cmd->failure));
+    }
+
+    // Production regression: SleepState::Unknown on a fresh link probes VCSEC GET_STATUS first;
+    // an already-awake vehicle advances to Infotainment SessionInfo and payload without SendWake.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        const uint32_t id = runner.enqueue("Set Charging Amps", BleDomain::Infotainment,
+                                           WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.set_command_effect(id, CommandEffect::Mutating));
+        CHECK(runner.tick(0, true, false, false) == TxAction::SendVcsecStatusRequest);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        CHECK(runner.current_command()->phase == CommandPhase::CheckingSleep);
+        runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 0);
+        runner.notify_sleep_status_received(SleepState::Awake, true);
+        CHECK(runner.current_command()->state == CommandState::Idle);
+        CHECK(!runner.current_command()->wake_confirmed);
+        CHECK(runner.tick(200, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 200);
+        runner.info_session().set_established({2}, 20, 1000);
+        runner.current_command()->state = CommandState::Idle;
+        CHECK(runner.tick(400, true, true, false) == TxAction::SendCommandPayload);
+        CHECK(runner.current_command()->retry_count == 0);
+    }
+
+    // SleepState::Unknown + sleeping car reporting ASLEEP + closureStatuses during CheckingSleep
+    // must NOT set wake_confirmed; it transitions to SendWake (WaitingWake).
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, false) == TxAction::SendVcsecStatusRequest);
+        runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 0);
+        runner.notify_vehicle_awake(true); // e.g. closureStatuses while ASLEEP
+        CHECK(!runner.current_command()->wake_confirmed);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        runner.notify_sleep_status_received(SleepState::Asleep, true);
+        CHECK(runner.current_command()->state == CommandState::Idle);
+        CHECK(runner.tick(100, true, false, true) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(runner.current_command()->retry_count == 0);
+    }
+
+    // Unmatched UNKNOWN frames during CheckingSleep are ignored; only a matched SleepProbe UNKNOWN advances to SendWake.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, false) == TxAction::SendVcsecStatusRequest);
+        runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 0);
+        runner.notify_sleep_status_received(SleepState::Unknown, false);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        CHECK(runner.tick(100, true, false, false) == TxAction::None);
+        runner.notify_sleep_status_received(SleepState::Unknown, true);
+        CHECK(runner.current_command()->state == CommandState::Idle);
+        CHECK(runner.tick(200, true, false, false) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+    }
+
+    // CheckingSleep 5 s step timeout falls through to SendWake after 1 s retry delay (no SleepProbe loop).
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, false) == TxAction::SendVcsecStatusRequest);
+        runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 0);
+        CHECK(runner.tick(5000, true, false, false) == TxAction::None);
+        CHECK(runner.current_command()->retry_count == 1);
+        CHECK(runner.current_command()->state == CommandState::Idle);
+        CHECK(runner.tick(5999, true, false, false) == TxAction::None);
+        CHECK(runner.tick(6000, true, false, false) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+    }
+
+    // Asleep + SendWake #1 missed wake broadcast -> 5 s step timeout -> 1 s backoff -> SleepProbe
+    // -> AWAKE advances to SendInfoSessionInfoRequest while info_session_ remains invalidated.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.info_session().set_established({2}, 50, 2000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, true) == TxAction::SendWake);
+        CHECK(!runner.info_session().is_authenticated());
+        runner.notify_tx_complete(TxAction::SendWake, 0);
+        CHECK(runner.tick(5000, true, false, true) == TxAction::None);
+        CHECK(runner.current_command()->retry_count == 1);
+        CHECK(runner.current_command()->probe_sleep_on_retry);
+        CHECK(runner.tick(5999, true, false, true) == TxAction::None);
+        CHECK(runner.tick(6000, true, false, true) == TxAction::SendVcsecStatusRequest);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 6000);
+        runner.notify_sleep_status_received(SleepState::Awake, true);
+        CHECK(!runner.info_session().is_authenticated());
+        CHECK(runner.tick(6200, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        CHECK(runner.current_command()->retry_count == 1);
+    }
+
+    // Asleep + SendWake #1 timeout -> SleepProbe -> ASLEEP -> stays CheckingSleep across 50 ms
+    // intermediate ticks while is_asleep == true, then emits SendWake #2 without incrementing retry_count.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, true) == TxAction::SendWake);
+        runner.notify_tx_complete(TxAction::SendWake, 0);
+        CHECK(runner.tick(5000, true, false, true) == TxAction::None);
+        CHECK(runner.current_command()->retry_count == 1);
+        CHECK(runner.tick(6000, true, false, true) == TxAction::SendVcsecStatusRequest);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        runner.notify_tx_complete(TxAction::SendVcsecStatusRequest, 6000);
+        CHECK(runner.tick(6050, true, false, true) == TxAction::None);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        CHECK(runner.tick(6100, true, false, true) == TxAction::None);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        runner.notify_sleep_status_received(SleepState::Asleep, true);
+        CHECK(runner.tick(6200, true, false, true) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(runner.current_command()->retry_count == 1);
+    }
+
+    // P2: CheckingSleep TX failure and retryable fault preserve SleepProbe on Unknown and Asleep paths.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, false) == TxAction::SendVcsecStatusRequest);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        runner.notify_tx_failed("ble write failed", 100);
+        CHECK(runner.current_command()->retry_count == 1);
+        CHECK(runner.tick(1100, true, false, false) == TxAction::SendVcsecStatusRequest);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+    }
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, false, true) == TxAction::SendWake);
+        runner.notify_tx_complete(TxAction::SendWake, 0);
+        CHECK(runner.tick(5000, true, false, true) == TxAction::None);
+        CHECK(runner.tick(6000, true, false, true) == TxAction::SendVcsecStatusRequest);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+        runner.notify_message_fault(classify_message_fault(15), true, 6100);
+        CHECK(runner.current_command()->retry_count == 2);
+        CHECK(runner.tick(8100, true, false, true) == TxAction::SendVcsecStatusRequest);
+        CHECK(runner.current_command()->state == CommandState::CheckingSleep);
+    }
+
+    // Item 2: VCSEC AWAKE + Infotainment asleep -> WaitingInfoAuth timeout triggers single-shot
+    // fallback SendWake, holds kInitialRetryDelayMs settle window (ignoring passive AWAKE), then
+    // retries Info SessionInfoRequest without repeating SendWake on a subsequent InfoAuth timeout.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 30000, 0);
+        CHECK(runner.tick(0, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        CHECK(runner.current_command()->state == CommandState::WaitingInfoAuth);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 0);
+        CHECK(runner.tick(5000, true, true, false) == TxAction::None);
+        CHECK(runner.current_command()->retry_count == 1);
+        CHECK(runner.tick(6000, true, true, false) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(runner.current_command()->wake_sent_while_vcsec_awake);
+        runner.notify_tx_complete(TxAction::SendWake, 6010);
+        CHECK(runner.current_command()->wake_sent);
+        runner.notify_vehicle_awake(true);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(runner.tick(6050, true, true, false) == TxAction::None);
+        CHECK(runner.tick(6950, true, true, false) == TxAction::None);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(runner.tick(7000, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        CHECK(runner.current_command()->state == CommandState::WaitingInfoAuth);
+        CHECK(runner.current_command()->wake_confirmed);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 7000);
+        CHECK(runner.tick(12000, true, true, false) == TxAction::None);
+        CHECK(runner.current_command()->retry_count == 2);
+        CHECK(runner.tick(13000, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        CHECK(runner.current_command()->state == CommandState::WaitingInfoAuth);
+    }
+
+    // Item 2: NoWakeSkip and NoWakeFail must never emit fallback SendWake after WaitingInfoAuth timeout.
+    for (const auto policy : {WakePolicy::NoWakeSkip, WakePolicy::NoWakeFail}) {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Poll Vehicle Data", BleDomain::Infotainment, policy, 20000, 0);
+        CHECK(runner.tick(0, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 0);
+        CHECK(runner.tick(5000, true, true, false) == TxAction::None);
+        CHECK(runner.tick(6000, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+    }
+
+    // Item 2: TX failure before fallback SendWake completes preserves force_wake_on_retry across backoff.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 20000, 0);
+        CHECK(runner.tick(0, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 0);
+        CHECK(runner.tick(5000, true, true, false) == TxAction::None);
+        CHECK(runner.tick(6000, true, true, false) == TxAction::SendWake);
+        runner.notify_tx_failed("ble write failed", 6050);
+        CHECK(runner.current_command()->retry_count == 2);
+        CHECK(!runner.current_command()->wake_sent);
+        CHECK(runner.tick(8050, true, true, false) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+    }
+
+    // Item 2: Retryable VCSEC session fault during fallback SendWake settle window clears wake_sent,
+    // repairs VCSEC session, and re-sends fallback SendWake once VCSEC session recovers.
+    {
+        CommandRunner runner;
+        runner.vcsec_session().set_established({1}, 10, 1000);
+        runner.enqueue("Set Charging Amps", BleDomain::Infotainment, WakePolicy::WakeIfNeeded, 30000, 0);
+        CHECK(runner.tick(0, true, true, false) == TxAction::SendInfoSessionInfoRequest);
+        runner.notify_tx_complete(TxAction::SendInfoSessionInfoRequest, 0);
+        CHECK(runner.tick(5000, true, true, false) == TxAction::None);
+        CHECK(runner.tick(6000, true, true, false) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(runner.current_command()->wake_sent_while_vcsec_awake);
+        runner.notify_tx_complete(TxAction::SendWake, 6010);
+        CHECK(runner.current_command()->wake_sent);
+        runner.vcsec_session().invalidate();
+        runner.notify_message_fault(classify_message_fault(15), true, 6200);
+        CHECK(runner.current_command()->retry_count == 2);
+        CHECK(!runner.current_command()->wake_sent);
+        CHECK(runner.tick(8200, true, true, false) == TxAction::SendVcsecSessionInfoRequest);
+        runner.vcsec_session().set_established({2}, 11, 8300);
+        runner.current_command()->state = CommandState::Idle;
+        CHECK(runner.tick(8300, true, true, false) == TxAction::SendWake);
+        CHECK(runner.current_command()->state == CommandState::WaitingWake);
+        CHECK(runner.current_command()->wake_sent_while_vcsec_awake);
     }
 }
 

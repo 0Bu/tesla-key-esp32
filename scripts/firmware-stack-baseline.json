@@ -99,7 +99,6 @@
           "/COMPONENT_MAIN_DIR/syslog.cpp :: void syslog_task(void*)": 480
         },
         "CMakeFiles/__idf_main.dir/vehicle_commands.cpp.su": {
-          "/COMPONENT_MAIN_DIR/logic/command_runner.hpp :: uint32_t tk::CommandRunner::enqueue(std::string_view, tk::BleDomain, tk::WakePolicy, uint32_t, uint32_t, const tk::BleUuid&, std::function<void(bool, const std::__cxx11::basic_string<char>&, tk::CommandFailureInfo)>, bool, uint32_t, tk::VcsecReplyKind)": 256,
           "/COMPONENT_MAIN_DIR/vehicle_commands.cpp :: bool VehicleController::set_charging_amps(int, int)": 480
         },
         "CMakeFiles/__idf_main.dir/vehicle_ctrl.cpp.su": {},
@@ -108,7 +107,6 @@
           "/COMPONENT_MAIN_DIR/vehicle_pairing.cpp :: std::string VehicleController::compute_key_fingerprint_()": 816
         },
         "CMakeFiles/__idf_main.dir/vehicle_telemetry.cpp.su": {
-          "/COMPONENT_MAIN_DIR/logic/command_runner.hpp :: uint32_t tk::CommandRunner::enqueue(std::string_view, tk::BleDomain, tk::WakePolicy, uint32_t, uint32_t, const tk::BleUuid&, std::function<void(bool, const std::__cxx11::basic_string<char>&, tk::CommandFailureInfo)>, bool, uint32_t, tk::VcsecReplyKind)": 256,
           "/COMPONENT_MAIN_DIR/vehicle_telemetry.cpp :: bool VehicleController::get_vehicle_status(VehicleStatusResult&, tk::ConnectOrigin, int)": 272,
           "/COMPONENT_MAIN_DIR/vehicle_telemetry.cpp :: static void VehicleController::loop_task_fn_(void*)": 704,
           "/COMPONENT_MAIN_DIR/vehicle_telemetry.cpp :: void VehicleController::enqueue_telemetry_round_(tk::TelemetryPollState&)": 256,
@@ -215,7 +213,6 @@
           "/COMPONENT_MAIN_DIR/syslog.cpp :: void syslog_task(void*)": 480
         },
         "CMakeFiles/__idf_main.dir/vehicle_commands.cpp.su": {
-          "/COMPONENT_MAIN_DIR/logic/command_runner.hpp :: uint32_t tk::CommandRunner::enqueue(std::string_view, tk::BleDomain, tk::WakePolicy, uint32_t, uint32_t, const tk::BleUuid&, std::function<void(bool, const std::__cxx11::basic_string<char>&, tk::CommandFailureInfo)>, bool, uint32_t, tk::VcsecReplyKind)": 256,
           "/COMPONENT_MAIN_DIR/vehicle_commands.cpp :: bool VehicleController::set_charging_amps(int, int)": 480
         },
         "CMakeFiles/__idf_main.dir/vehicle_ctrl.cpp.su": {},
@@ -224,7 +221,6 @@
           "/COMPONENT_MAIN_DIR/vehicle_pairing.cpp :: std::string VehicleController::compute_key_fingerprint_()": 816
         },
         "CMakeFiles/__idf_main.dir/vehicle_telemetry.cpp.su": {
-          "/COMPONENT_MAIN_DIR/logic/command_runner.hpp :: uint32_t tk::CommandRunner::enqueue(std::string_view, tk::BleDomain, tk::WakePolicy, uint32_t, uint32_t, const tk::BleUuid&, std::function<void(bool, const std::__cxx11::basic_string<char>&, tk::CommandFailureInfo)>, bool, uint32_t, tk::VcsecReplyKind)": 256,
           "/COMPONENT_MAIN_DIR/vehicle_telemetry.cpp :: bool VehicleController::get_vehicle_status(VehicleStatusResult&, tk::ConnectOrigin, int)": 272,
           "/COMPONENT_MAIN_DIR/vehicle_telemetry.cpp :: static void VehicleController::loop_task_fn_(void*)": 704,
           "/COMPONENT_MAIN_DIR/vehicle_telemetry.cpp :: void VehicleController::enqueue_telemetry_round_(tk::TelemetryPollState&)": 256,

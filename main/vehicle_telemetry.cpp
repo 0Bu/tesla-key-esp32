@@ -1057,6 +1057,9 @@ int VehicleController::build_vcsec_attempt_(tk::VcsecReplyKind kind, uint8_t* bu
     if (kind == tk::VcsecReplyKind::SessionInfo) {
         result = client_->build_session_info_request_message(
             UniversalMessage_Domain_DOMAIN_VEHICLE_SECURITY, buffer, length);
+    } else if (kind == tk::VcsecReplyKind::SleepProbe) {
+        result = client_->build_vcsec_information_request_message(
+            VCSEC_InformationRequestType_INFORMATION_REQUEST_TYPE_GET_STATUS, buffer, length);
     } else if (kind == tk::VcsecReplyKind::WakePrerequisite) {
         result = client_->build_vcsec_action_message(
             VCSEC_RKEAction_E_RKE_ACTION_WAKE_VEHICLE, buffer, length);
@@ -1077,6 +1080,7 @@ int VehicleController::build_vcsec_attempt_(tk::VcsecReplyKind kind, uint8_t* bu
 bool VehicleController::vcsec_response_matches_(const UniversalMessage_RoutableMessage& msg,
                                                tk::VcsecReplyKind kind) {
     const bool authentication = kind == tk::VcsecReplyKind::SessionInfo;
+    const bool sleep_probe = kind == tk::VcsecReplyKind::SleepProbe;
     const bool wake = kind == tk::VcsecReplyKind::WakePrerequisite;
     auto& context = vcsec_reply_context_;
     if (context.kind() != kind) return false;
@@ -1090,12 +1094,13 @@ bool VehicleController::vcsec_response_matches_(const UniversalMessage_RoutableM
         kind,
         !command->is_completed && ble_connected() &&
             (authentication ? command->state == tk::CommandState::WaitingVcsecAuth
+                : sleep_probe ? command->domain == tk::BleDomain::Infotainment && command->state == tk::CommandState::CheckingSleep
                 : wake ? command->domain == tk::BleDomain::Infotainment && command->state == tk::CommandState::WaitingWake
                             : command->domain == tk::BleDomain::VehicleSecurity &&
                               command->state == tk::CommandState::AwaitingResponse),
         static_cast<uint32_t>(pdTICKS_TO_MS(xTaskGetTickCount())), command->enqueued_at_ms,
-        command->timeout_ms, authentication || wake ? command->phase_started_at_ms : command->last_tx_ms,
-        authentication || wake ? tk::CommandRunner::kDefaultStepTimeoutMs
+        command->timeout_ms, authentication || sleep_probe || wake ? command->phase_started_at_ms : command->last_tx_ms,
+        authentication || sleep_probe || wake ? tk::CommandRunner::kDefaultStepTimeoutMs
                        : tk::CommandRunner::kDefaultResponseTimeoutMs};
     return context.matches(state,
         msg.has_to_destination && msg.has_from_destination &&
@@ -1249,6 +1254,8 @@ void VehicleController::handle_vcsec_frame_(const UniversalMessage_RoutableMessa
             if (tk::vcsec_status_confirms_wake(reported, status.has_closureStatuses)) {
                 command_runner_.notify_vehicle_awake(true);
             }
+            command_runner_.notify_sleep_status_received(
+                reported, vcsec_response_matches_(msg, tk::VcsecReplyKind::SleepProbe));
             // Passive broadcasts still update sleep/wake state. Only the current transmitted
             // attempt can deliver a poll result or finish an action, including an empty UUID.
             if (vcsec_reply_context_.kind() == tk::VcsecReplyKind::Status) {
@@ -1446,6 +1453,7 @@ void VehicleController::drive_command_runner_() {
     }
     const auto kind = vcsec_reply_context_.kind();
     const auto expected_state = kind == tk::VcsecReplyKind::SessionInfo ? tk::CommandState::WaitingVcsecAuth
+        : kind == tk::VcsecReplyKind::SleepProbe ? tk::CommandState::CheckingSleep
         : kind == tk::VcsecReplyKind::WakePrerequisite ? tk::CommandState::WaitingWake
         : tk::CommandState::AwaitingResponse;
     if (!connected || cmd->is_completed || cmd->state != expected_state) retire_vcsec_contexts_();
@@ -1467,13 +1475,18 @@ void VehicleController::drive_command_runner_() {
         tx_buffer_, tk::RxFramer::kMaxFrameLength, [&](uint8_t* buf, size_t* len) -> int {
             // Raw WhitelistAdd has no routable reply address. Other ordinary builders retain
             // one stable address, while the VCSEC helper restores it after each scoped attempt.
-            if (action != tk::TxAction::SendVcsecSessionInfoRequest && action != tk::TxAction::SendWake &&
+            if (action != tk::TxAction::SendVcsecSessionInfoRequest &&
+                action != tk::TxAction::SendVcsecStatusRequest &&
+                action != tk::TxAction::SendWake &&
                 !(action == tk::TxAction::SendCommandPayload && cmd->domain == tk::BleDomain::VehicleSecurity) &&
                 !initialize_routing_address_()) return -1;
             switch (action) {
                 case tk::TxAction::SendVcsecSessionInfoRequest:
                     ESP_LOGD(TAG, "Sending VCSEC SessionInfoRequest");
                     return build_vcsec_attempt_(tk::VcsecReplyKind::SessionInfo, buf, len);
+                case tk::TxAction::SendVcsecStatusRequest:
+                    ESP_LOGD(TAG, "Sending VCSEC StatusRequest");
+                    return build_vcsec_attempt_(tk::VcsecReplyKind::SleepProbe, buf, len);
                 case tk::TxAction::SendWake:
                     ESP_LOGI(TAG, "Sending VCSEC Wake action");
                     return build_vcsec_attempt_(tk::VcsecReplyKind::WakePrerequisite, buf, len);
