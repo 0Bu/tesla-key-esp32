@@ -82,8 +82,10 @@ verification before integration.
 
 ## Observe main and complete bench acceptance
 
-Capture the resulting merge commit. Follow exactly its main `build` PUSH run with `gh run watch
-<run-id> --exit-status`, using the run selection in [$ship](../ship/SKILL.md).
+Capture the resulting merge commit. When convenient and clean, refresh `origin/main` and
+fast-forward local `main` (without overwriting dirty or unrelated work, and keeping branch
+deletion subject to its own authorization). Follow exactly its main `build` PUSH run with
+`gh run watch <run-id> --exit-status`, using the run selection in [$ship](../ship/SKILL.md).
 A red run stops completion and needs diagnosis. For a firmware deployment, pass the exact signed
 artifact from that main run to `$deploy-bench`, unless the user requested repository-only scope
 or the accepted pre-merge bench run already satisfies the requested test. If the bench is unresolved,
