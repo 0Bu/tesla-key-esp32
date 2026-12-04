@@ -5082,6 +5082,7 @@ def require_command_path_seams(telemetry: str, commands: str, ctrl: str) -> None
         "if (!command_runner_.info_session().is_authenticated()) { "
         "invalidate_session_runtime_locked_(UniversalMessage_Domain_DOMAIN_INFOTAINMENT); } }",
         "if (tk::vcsec_status_confirms_wake(reported, status.has_closureStatuses)) {",
+        "command_runner_.notify_sleep_status_received( reported, vcsec_response_matches_(msg, tk::VcsecReplyKind::SleepProbe));",
     ):
         if token not in " ".join(vcsec.split()):
             raise AssertionError(f"VCSEC sleep handling lost {token!r}")
@@ -5274,6 +5275,9 @@ def self_test_ble_safety_contract() -> None:
          "if (action == tk::TxAction::SendWake) {\n"
          "        invalidate_session_runtime_locked_(UniversalMessage_Domain_DOMAIN_INFOTAINMENT);\n"
          "    }", ""),
+        ("SleepProbe response skips sleep-status update",
+         "command_runner_.notify_sleep_status_received(\n"
+         "                reported, vcsec_response_matches_(msg, tk::VcsecReplyKind::SleepProbe));", ""),
     ):
         mutated = mutate(label, telemetry_src, old, new)
         require_mutation_rejected(

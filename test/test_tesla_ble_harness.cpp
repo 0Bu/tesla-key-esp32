@@ -1794,14 +1794,32 @@ static void check_native_vcsec_routing() {
         const auto delayed = f.seal(status(envelope(old)), 0);
         native_ticks += tk::CommandRunner::kDefaultStepTimeoutMs;
         f.controller.drive_command_runner_(); native_ticks += 1000;
+        f.controller.drive_command_runner_();
+        const auto probe = f.request();
+        expect(f.command()->state == tk::CommandState::CheckingSleep,
+               "WaitingWake timeout probes VCSEC sleep status before re-waking",
+               "WaitingWake timeout skipped SleepProbe");
+        native_ticks += 50;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::CheckingSleep,
+               "CheckingSleep waits across 50 ms ticks while cached sleep state is still Asleep",
+               "cached Asleep aborted CheckingSleep prematurely");
+        {
+            VCSEC_FromVCSECMessage asleep_vcsec = VCSEC_FromVCSECMessage_init_default;
+            asleep_vcsec.which_sub_message = VCSEC_FromVCSECMessage_vehicleStatus_tag;
+            asleep_vcsec.sub_message.vehicleStatus.vehicleSleepStatus = VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP;
+            send(f.controller, payload(envelope(probe), asleep_vcsec));
+        }
+        const auto sleep_before_delayed = f.controller.sleep_deliveries;
+        ++native_ticks;
         f.controller.drive_command_runner_(); const auto fresh = f.request();
         send(f.controller, delayed);
         expect(old.reply_address != fresh.reply_address && !f.command()->wake_confirmed &&
-               f.controller.sleep_deliveries == 0 && f.completions == 0,
+               f.controller.sleep_deliveries == sleep_before_delayed && f.completions == 0,
                "previous wake GCM attempt cannot advance retry or consume its window",
                "old encrypted wake matched a new attempt");
         send(f.controller, f.seal(status(envelope(fresh)), 0));
-        expect(f.command()->wake_confirmed && f.controller.sleep_deliveries == 1 &&
+        expect(f.command()->wake_confirmed && f.controller.sleep_deliveries == sleep_before_delayed + 1 &&
                f.completions == 0 && f.samples == 0,
                "fresh encrypted wake retry retains zero-counter acceptance",
                "old wake response poisoned the fresh authenticated retry");
@@ -1871,6 +1889,15 @@ static void check_native_vcsec_routing() {
                "obsolete wake context admitted repair");
         if (obsolete == 2) {
             f.controller.drive_command_runner_(); native_ticks += 1000;
+            f.controller.drive_command_runner_();
+            const auto probe = f.request();
+            {
+                VCSEC_FromVCSECMessage asleep_vcsec = VCSEC_FromVCSECMessage_init_default;
+                asleep_vcsec.which_sub_message = VCSEC_FromVCSECMessage_vehicleStatus_tag;
+                asleep_vcsec.sub_message.vehicleStatus.vehicleSleepStatus = VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP;
+                send(f.controller, payload(envelope(probe), asleep_vcsec));
+            }
+            ++native_ticks;
             f.controller.drive_command_runner_(); const auto fresh = f.request();
             send(f.controller, session_info(envelope(old), old.uuid));
             expect(fresh.reply_address != old.reply_address && f.controller.session_persists == 0,
@@ -2094,6 +2121,14 @@ static void check_native_sleep_wake_info_refresh() {
                "sleep-wake fixture baseline decode failed");
     }
 
+    const auto status_sleep = [](Message message, VCSEC_VehicleSleepStatus_E sleep, bool closure = false) {
+        VCSEC_FromVCSECMessage vcsec = VCSEC_FromVCSECMessage_init_default;
+        vcsec.which_sub_message = VCSEC_FromVCSECMessage_vehicleStatus_tag;
+        vcsec.sub_message.vehicleStatus.vehicleSleepStatus = sleep;
+        vcsec.sub_message.vehicleStatus.has_closureStatuses = closure;
+        return payload(message, vcsec);
+    };
+
     for (unsigned variant = 0; variant < 2; ++variant) {
         Fixture f;
         const auto security = UniversalMessage_Domain_DOMAIN_VEHICLE_SECURITY;
@@ -2105,13 +2140,8 @@ static void check_native_sleep_wake_info_refresh() {
                "sleep-wake native preconditions failed");
 
         if (variant == 0) {
-            auto passive_asleep = status(envelope({}));
+            auto passive_asleep = status_sleep(envelope({}), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP, false);
             passive_asleep.has_to_destination = false;
-            VCSEC_FromVCSECMessage vcsec = VCSEC_FromVCSECMessage_init_default;
-            vcsec.which_sub_message = VCSEC_FromVCSECMessage_vehicleStatus_tag;
-            vcsec.sub_message.vehicleStatus.vehicleSleepStatus = VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP;
-            vcsec.sub_message.vehicleStatus.has_closureStatuses = false;
-            passive_asleep = payload(passive_asleep, vcsec);
             send(f.controller, passive_asleep);
             expect(!f.controller.command_runner_.info_session().is_authenticated() &&
                    !f.controller.session_availability().infotainment.usable &&
@@ -2133,6 +2163,15 @@ static void check_native_sleep_wake_info_refresh() {
                     bytes, length, CarServer_VehicleAction_setChargingAmpsAction_tag, &amps32);
             };
         f.controller.drive_command_runner_();
+        if (variant == 1) {
+            const auto probe = f.request();
+            expect(f.command()->state == tk::CommandState::CheckingSleep && f.controller.ble.writes == 1,
+                   "Unknown sleep state emits GET_STATUS SleepProbe before SendWake",
+                   "Unknown sleep state did not enter CheckingSleep");
+            send(f.controller, status_sleep(envelope(probe), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_UNKNOWN));
+            ++native_ticks;
+            f.controller.drive_command_runner_();
+        }
         const auto wake = f.request();
         expect(wake.payload == tk::VcsecRequestPayload::Protobuf &&
                f.command()->state == tk::CommandState::WaitingWake &&
@@ -2143,15 +2182,7 @@ static void check_native_sleep_wake_info_refresh() {
                "SendWake left stale Infotainment session active");
 
         // Send ASLEEP + closureStatuses wake confirmation (matches observed incident telemetry).
-        auto wake_status = envelope(wake);
-        {
-            VCSEC_FromVCSECMessage vcsec = VCSEC_FromVCSECMessage_init_default;
-            vcsec.which_sub_message = VCSEC_FromVCSECMessage_vehicleStatus_tag;
-            vcsec.sub_message.vehicleStatus.vehicleSleepStatus = VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP;
-            vcsec.sub_message.vehicleStatus.has_closureStatuses = true;
-            wake_status = payload(wake_status, vcsec);
-        }
-        send(f.controller, wake_status);
+        send(f.controller, status_sleep(envelope(wake), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP, true));
         expect(f.command()->wake_confirmed && f.command()->state == tk::CommandState::Idle,
                "closureStatuses confirms wake after SendWake", "wake confirmation lost");
 
@@ -2166,7 +2197,7 @@ static void check_native_sleep_wake_info_refresh() {
                    outgoing.to_destination.sub_destination.domain == info_domain &&
                    f.command()->state == tk::CommandState::WaitingInfoAuth &&
                    !f.command()->payload_maybe_sent &&
-                   f.controller.ble.writes == 2,
+                   f.controller.ble.writes == (variant == 0 ? 2U : 3U),
                "wake confirmation emits SendInfoSessionInfoRequest instead of premature mutating payload",
                "wake confirmation skipped SessionInfo probe or set payload_maybe_sent");
 
@@ -2202,7 +2233,7 @@ static void check_native_sleep_wake_info_refresh() {
         ++native_ticks;
         f.controller.drive_command_runner_();
         expect(f.command()->state == tk::CommandState::AwaitingResponse &&
-               f.command()->payload_maybe_sent && f.controller.ble.writes == 3,
+               f.command()->payload_maybe_sent && f.controller.ble.writes == (variant == 0 ? 3U : 4U),
                "Infotainment payload transmits only after live SessionInfo refresh",
                "Infotainment payload did not transmit after SessionInfo refresh");
 
@@ -2213,6 +2244,299 @@ static void check_native_sleep_wake_info_refresh() {
         expect(f.completions == 1 && f.success && f.controller.telemetry_deliveries == 1,
                "post-sleep WakeIfNeeded command succeeds after live SessionInfo probe",
                "post-sleep WakeIfNeeded command failed after SessionInfo refresh");
+    }
+
+    // 1. Production incident end-to-end: SleepState::Unknown on fresh link + already-awake car
+    // emits real GET_STATUS (SleepProbe), observes AWAKE, restores ordinary_routing_address_,
+    // refreshes Infotainment SessionInfo, and completes Set Charging Amps without SendWake.
+    {
+        Fixture f;
+        f.controller.command_runner_.info_session().reset();
+        f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Unknown));
+        const auto id = f.enqueue(Kind::Action, "Set Charging Amps", false, tk::BleDomain::Infotainment,
+                                  tk::CommandEffect::Mutating);
+        f.controller.command_builders_[id % tk::CommandRunner::kMaxQueueSize] =
+            [](Client* client, uint8_t* bytes, size_t* length) {
+                const int32_t amps32 = 16;
+                return client->build_car_server_vehicle_action_message(
+                    bytes, length, CarServer_VehicleAction_setChargingAmpsAction_tag, &amps32);
+            };
+        f.controller.drive_command_runner_();
+        const auto probe = f.request();
+        expect(f.command()->state == tk::CommandState::CheckingSleep && f.controller.ble.writes == 1,
+               "fresh Unknown link emits GET_STATUS SleepProbe first",
+               "fresh Unknown link did not emit SleepProbe");
+        send(f.controller, status_sleep(envelope(probe), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_AWAKE, false));
+        expect(f.command()->state == tk::CommandState::Idle && !f.command()->wake_confirmed,
+               "AWAKE status during SleepProbe resolves CheckingSleep without fake wake_confirmed",
+               "AWAKE status did not resolve CheckingSleep cleanly");
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        Message outgoing = UniversalMessage_RoutableMessage_init_default;
+        const auto& auth_frame = f.controller.ble.frames.back();
+        const bool decoded = f.client.parse_universal_message_ble(
+            const_cast<uint8_t*>(auth_frame.data()), auth_frame.size(), &outgoing) == 0;
+        expect(decoded &&
+               outgoing.which_payload == UniversalMessage_RoutableMessage_session_info_request_tag &&
+               outgoing.to_destination.sub_destination.domain == info_domain &&
+               outgoing.from_destination.which_sub_destination == UniversalMessage_Destination_routing_address_tag &&
+               outgoing.from_destination.sub_destination.routing_address.size == f.controller.ordinary_routing_address_.size() &&
+               std::memcmp(outgoing.from_destination.sub_destination.routing_address.bytes,
+                           f.controller.ordinary_routing_address_.data(),
+                           f.controller.ordinary_routing_address_.size()) == 0 &&
+               f.command()->state == tk::CommandState::WaitingInfoAuth &&
+               f.controller.ble.writes == 2,
+               "AWAKE SleepProbe restores ordinary_routing_address_ and sends Info SessionInfoRequest without SendWake",
+               "AWAKE SleepProbe failed to restore routing address or skipped Info auth");
+        tk::VcsecRequestMetadata info_meta;
+        info_meta.reply_address = f.controller.ordinary_routing_address_;
+        std::memcpy(info_meta.uuid.data(), outgoing.uuid.bytes, 16);
+        auto info_reply = session_info_bytes(envelope(info_meta, true), info_meta.uuid, base_bytes);
+        info_reply.from_destination.sub_destination.domain = info_domain;
+        send(f.controller, info_reply);
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::AwaitingResponse && f.controller.ble.writes == 3,
+               "Info payload transmits after AWAKE SleepProbe and SessionInfo",
+               "Info payload did not transmit after AWAKE SleepProbe");
+        Message current = UniversalMessage_RoutableMessage_init_default;
+        expect(car_side_decode(make_carserver_frame(f.command()->uuid.data()), f.client, current),
+               "AWAKE SleepProbe CarServer reply encodes cleanly", "AWAKE SleepProbe CarServer reply failed");
+        send(f.controller, f.seal(current, 0, info_domain));
+        expect(f.completions == 1 && f.success && f.controller.telemetry_deliveries == 1,
+               "production Unknown+AWAKE incident scenario succeeds without SendWake",
+               "production Unknown+AWAKE incident scenario failed");
+    }
+
+    // 2. SleepState::Unknown + sleeping car reporting ASLEEP + closureStatuses during CheckingSleep
+    // must NOT set wake_confirmed; it invalidates info_session_ and emits SendWake (WaitingWake).
+    {
+        Fixture f;
+        f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Unknown));
+        f.enqueue(Kind::Action, "Set Charging Amps", false, tk::BleDomain::Infotainment,
+                  tk::CommandEffect::Mutating);
+        f.controller.drive_command_runner_();
+        const auto probe = f.request();
+        send(f.controller, status_sleep(envelope(probe), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_ASLEEP, true));
+        expect(!f.command()->wake_confirmed && !f.controller.command_runner_.info_session().is_authenticated() &&
+               f.command()->state == tk::CommandState::Idle,
+               "ASLEEP + closureStatuses during CheckingSleep never confirms wake",
+               "ASLEEP + closureStatuses during CheckingSleep falsely confirmed wake");
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::WaitingWake && f.controller.ble.writes == 2,
+               "ASLEEP SleepProbe transitions to SendWake",
+               "ASLEEP SleepProbe did not emit SendWake");
+    }
+
+    // 3. SleepState::Asleep + SendWake #1 with lost wake broadcast -> 5 s step timeout + 1 s backoff
+    // -> emits GET_STATUS SleepProbe -> AWAKE -> emits SendInfoSessionInfoRequest (not payload) -> succeeds.
+    {
+        Fixture f;
+        f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Asleep));
+        const auto id = f.enqueue(Kind::Action, "Set Charging Amps", false, tk::BleDomain::Infotainment,
+                                  tk::CommandEffect::Mutating);
+        f.controller.command_builders_[id % tk::CommandRunner::kMaxQueueSize] =
+            [](Client* client, uint8_t* bytes, size_t* length) {
+                const int32_t amps32 = 16;
+                return client->build_car_server_vehicle_action_message(
+                    bytes, length, CarServer_VehicleAction_setChargingAmpsAction_tag, &amps32);
+            };
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::WaitingWake && f.controller.ble.writes == 1,
+               "Asleep car emits SendWake #1", "Asleep car did not emit SendWake #1");
+        native_ticks += tk::CommandRunner::kDefaultStepTimeoutMs;
+        f.controller.drive_command_runner_();
+        native_ticks += 1000;
+        f.controller.drive_command_runner_();
+        const auto probe = f.request();
+        expect(f.command()->state == tk::CommandState::CheckingSleep && f.controller.ble.writes == 2,
+               "missed wake broadcast retry emits GET_STATUS SleepProbe",
+               "missed wake broadcast retry did not emit SleepProbe");
+        native_ticks += 50;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::CheckingSleep && f.controller.ble.writes == 2,
+               "missed wake SleepProbe holds CheckingSleep across 50 ms tick while cached state is Asleep",
+               "cached Asleep aborted missed wake SleepProbe prematurely");
+        send(f.controller, status_sleep(envelope(probe), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_AWAKE, false));
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        Message outgoing = UniversalMessage_RoutableMessage_init_default;
+        const auto& auth_frame = f.controller.ble.frames.back();
+        const bool decoded = f.client.parse_universal_message_ble(
+            const_cast<uint8_t*>(auth_frame.data()), auth_frame.size(), &outgoing) == 0;
+        expect(decoded &&
+               outgoing.which_payload == UniversalMessage_RoutableMessage_session_info_request_tag &&
+               f.command()->state == tk::CommandState::WaitingInfoAuth &&
+               !f.command()->payload_maybe_sent &&
+               f.controller.ble.writes == 3,
+               "SleepProbe AWAKE after missed wake broadcast emits Info SessionInfoRequest, not premature payload",
+               "SleepProbe AWAKE after missed wake skipped SessionInfo");
+        tk::VcsecRequestMetadata info_meta;
+        info_meta.reply_address = f.controller.ordinary_routing_address_;
+        std::memcpy(info_meta.uuid.data(), outgoing.uuid.bytes, 16);
+        auto info_reply = session_info_bytes(envelope(info_meta, true), info_meta.uuid, base_bytes);
+        info_reply.from_destination.sub_destination.domain = info_domain;
+        send(f.controller, info_reply);
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        Message current = UniversalMessage_RoutableMessage_init_default;
+        expect(car_side_decode(make_carserver_frame(f.command()->uuid.data()), f.client, current),
+               "post-retry CarServer reply encodes cleanly", "post-retry CarServer reply encode failed");
+        send(f.controller, f.seal(current, 0, info_domain));
+        expect(f.completions == 1 && f.success && f.controller.telemetry_deliveries == 1,
+               "missed wake broadcast recovers via SleepProbe and succeeds",
+               "missed wake broadcast recovery failed");
+    }
+
+    // 4a. SleepProbe fresh-link security: unmatched UNKNOWN, empty VCSEC reply, and CommandStatus(OK)
+    // cannot complete Infotainment or falsely advance CheckingSleep; matched UNKNOWN+closureStatuses
+    // advances CheckingSleep without confirming wake, so SendWake still runs.
+    {
+        Fixture f;
+        f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Unknown));
+        f.enqueue(Kind::Action, "Set Charging Amps", false, tk::BleDomain::Infotainment,
+                  tk::CommandEffect::Mutating);
+        f.controller.drive_command_runner_();
+        const auto probe = f.request();
+
+        auto unmatched_unknown = status_sleep(envelope({}), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_UNKNOWN);
+        unmatched_unknown.has_to_destination = false;
+        send(f.controller, unmatched_unknown);
+        send(f.controller, envelope(probe));
+        send(f.controller, command_status(envelope(probe), VCSEC_OperationStatus_E_OPERATIONSTATUS_OK));
+        expect(f.command()->state == tk::CommandState::CheckingSleep && !f.command()->wake_confirmed &&
+               f.completions == 0 && f.samples == 0,
+               "unmatched UNKNOWN, empty reply, and CommandStatus cannot advance or complete SleepProbe",
+               "non-status or unmatched reply advanced or completed SleepProbe");
+
+        const auto sleep_before_matched = f.controller.sleep_deliveries;
+        send(f.controller,
+             status_sleep(envelope(probe), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_UNKNOWN, true));
+        expect(f.command()->state == tk::CommandState::Idle && !f.command()->wake_confirmed &&
+               f.controller.sleep_deliveries == sleep_before_matched + 1 && f.completions == 0,
+               "matched SleepProbe UNKNOWN+closureStatuses advances CheckingSleep without confirming wake",
+               "matched SleepProbe reply failed or falsely confirmed wake");
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::WaitingWake && !f.command()->wake_confirmed &&
+               f.controller.ble.writes == 2,
+               "SleepProbe UNKNOWN without AWAKE still proceeds to SendWake",
+               "SleepProbe UNKNOWN+closureStatuses skipped SendWake");
+    }
+
+    // 4b. Post-SendWake SleepProbe security: foreign and bad-tag encrypted statuses against probe
+    // are rejected without advancing CheckingSleep; matched plaintext AWAKE transitions cleanly.
+    {
+        Fixture f;
+        f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Asleep));
+        f.enqueue(Kind::Action, "Set Charging Amps", false, tk::BleDomain::Infotainment,
+                  tk::CommandEffect::Mutating);
+        f.controller.drive_command_runner_();
+        native_ticks += tk::CommandRunner::kDefaultStepTimeoutMs;
+        f.controller.drive_command_runner_();
+        native_ticks += 1000;
+        f.controller.drive_command_runner_();
+        const auto probe = f.request();
+        expect(f.command()->state == tk::CommandState::CheckingSleep && f.controller.ble.writes == 2,
+               "post-SendWake retry enters CheckingSleep with valid VCSEC request hash",
+               "post-SendWake retry did not enter CheckingSleep");
+
+        auto encrypted = f.seal(status_sleep(envelope(probe), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_AWAKE), 0);
+        auto foreign = encrypted; foreign.to_destination.sub_destination.routing_address.bytes[0] ^= 1;
+        auto bad_tag = encrypted; bad_tag.sub_sigData.signature_data.sig_type.AES_GCM_Response_data.tag[0] ^= 1;
+        send(f.controller, foreign);
+        send(f.controller, bad_tag);
+        expect(f.command()->state == tk::CommandState::CheckingSleep && f.completions == 0 &&
+               f.controller.sleep_deliveries == 0 && f.samples == 0,
+               "foreign and bad-tag encrypted SleepProbe replies cannot advance CheckingSleep",
+               "forged or bad-tag encrypted reply advanced CheckingSleep");
+
+        send(f.controller, status_sleep(envelope(probe), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_AWAKE));
+        expect(f.command()->state == tk::CommandState::Idle && f.controller.sleep_deliveries == 1 && f.completions == 0,
+               "matched AWAKE SleepProbe advances CheckingSleep without completing Infotainment",
+               "valid AWAKE SleepProbe failed to advance CheckingSleep");
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::WaitingInfoAuth && f.controller.ble.writes == 3,
+               "post-SendWake SleepProbe AWAKE advances directly to Info SessionInfoRequest",
+               "post-SendWake SleepProbe AWAKE skipped SessionInfoRequest");
+    }
+
+    // 5. Item 2 end-to-end harness: VCSEC AWAKE while Infotainment is asleep times out WaitingInfoAuth,
+    // emits fallback SendWake, holds kInitialRetryDelayMs settle window (ignoring passive AWAKE),
+    // then completes Info SessionInfoRequest + signed CarServer payload.
+    {
+        Fixture f;
+        f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Awake));
+        f.controller.command_runner_.info_session().invalidate();
+        const auto id = f.enqueue(Kind::Action, "Set Charging Amps", false, tk::BleDomain::Infotainment,
+                                  tk::CommandEffect::Mutating);
+        f.controller.command_builders_[id % tk::CommandRunner::kMaxQueueSize] =
+            [](Client* client, uint8_t* bytes, size_t* length) {
+                const int32_t amps32 = 16;
+                return client->build_car_server_vehicle_action_message(
+                    bytes, length, CarServer_VehicleAction_setChargingAmpsAction_tag, &amps32);
+            };
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::WaitingInfoAuth && f.controller.ble.writes == 1,
+               "VCSEC AWAKE starts directly with Info SessionInfoRequest",
+               "VCSEC AWAKE did not start with SessionInfoRequest");
+
+        native_ticks += tk::CommandRunner::kDefaultStepTimeoutMs;
+        f.controller.drive_command_runner_();
+        native_ticks += 1000;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::WaitingWake &&
+               f.command()->wake_sent_while_vcsec_awake &&
+               f.command()->wake_sent &&
+               f.controller.ble.writes == 2,
+               "WaitingInfoAuth timeout triggers fallback SendWake even while VCSEC is AWAKE",
+               "WaitingInfoAuth timeout did not trigger fallback SendWake");
+
+        auto passive_awake = status_sleep(envelope({}), VCSEC_VehicleSleepStatus_E_VEHICLE_SLEEP_STATUS_AWAKE, false);
+        passive_awake.has_to_destination = false;
+        send(f.controller, passive_awake);
+        native_ticks += 500;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::WaitingWake && f.controller.ble.writes == 2,
+               "fallback SendWake holds WaitingWake across passive AWAKE during 1000 ms settle window",
+               "fallback SendWake exited settle window prematurely");
+
+        native_ticks += 500;
+        f.controller.drive_command_runner_();
+        Message outgoing = UniversalMessage_RoutableMessage_init_default;
+        const auto& auth_frame = f.controller.ble.frames.back();
+        const bool decoded = f.client.parse_universal_message_ble(
+            const_cast<uint8_t*>(auth_frame.data()), auth_frame.size(), &outgoing) == 0;
+        expect(decoded &&
+               outgoing.which_payload == UniversalMessage_RoutableMessage_session_info_request_tag &&
+               f.command()->state == tk::CommandState::WaitingInfoAuth &&
+               f.command()->wake_confirmed &&
+               f.controller.ble.writes == 3,
+               "settled fallback SendWake advances to Info SessionInfoRequest",
+               "settled fallback SendWake did not emit SessionInfoRequest");
+
+        const auto info_domain = UniversalMessage_Domain_DOMAIN_INFOTAINMENT;
+        tk::VcsecRequestMetadata info_meta;
+        info_meta.reply_address = f.controller.ordinary_routing_address_;
+        std::memcpy(info_meta.uuid.data(), outgoing.uuid.bytes, 16);
+        auto info_reply = session_info_bytes(envelope(info_meta, true), info_meta.uuid, base_bytes);
+        info_reply.from_destination.sub_destination.domain = info_domain;
+        send(f.controller, info_reply);
+        ++native_ticks;
+        f.controller.drive_command_runner_();
+        expect(f.command()->state == tk::CommandState::AwaitingResponse && f.controller.ble.writes == 4,
+               "fallback wake reaches Info command payload transmission",
+               "fallback wake failed to transmit Info payload");
+
+        Message current = UniversalMessage_RoutableMessage_init_default;
+        expect(car_side_decode(make_carserver_frame(f.command()->uuid.data()), f.client, current),
+               "fallback CarServer reply encodes cleanly", "fallback CarServer reply encode failed");
+        send(f.controller, f.seal(current, 0, info_domain));
+        expect(f.completions == 1 && f.success && f.controller.telemetry_deliveries == 1,
+               "fallback SendWake end-to-end recovers unwoken Infotainment command",
+               "fallback SendWake end-to-end did not complete");
     }
 }
 

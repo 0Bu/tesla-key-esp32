@@ -727,7 +727,7 @@ private:
     tk::BleUuid ordinary_routing_address_{};
     tk::BleUuid previous_vcsec_reply_address_{};
     bool ordinary_routing_address_ready_{false};
-    // One serialized request slot with distinct auth/payload/wake phase admission.
+    // One serialized request slot with distinct auth/payload/wake/sleep-probe phase admission.
     tk::VcsecReplyContext vcsec_reply_context_{};
     uint32_t vcsec_attempt_counter_{0};  // Vehicle-lock-owned; never reset by retirement/flush.
     // Fold one VCSEC sleep reading into the debounce clock. Takes the SleepState itself, never a

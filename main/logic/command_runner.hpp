@@ -28,7 +28,7 @@
 // - Integrates RxFramer, BleDispatcher, and SessionTracker into a deterministic command FIFO.
 // - Strict FreeRTOS/heap friendliness: bounded static queue capacity (kMaxQueueSize = 8), zero unbounded allocations.
 // - Multi-phase prerequisite coordination:
-//     VCSEC Auth -> Wake (if asleep and WakeIfNeeded) -> Infotainment Auth -> Command Transmission.
+//     VCSEC Auth -> SleepProbe (if Unknown / wake retry) -> Wake (if asleep or Infotainment unwoken fallback) -> Infotainment Auth -> Command Transmission.
 // - Wake-up policy enforcement:
 //     NoWakeSkip: Skips if vehicle is asleep without sending wake or command.
 //     NoWakeFail: Fails if vehicle is asleep without sending wake or command.
@@ -92,6 +92,7 @@ enum class CommandState : uint8_t {
     Idle = 0,
     EnsuringVcsec,
     WaitingVcsecAuth,
+    CheckingSleep,
     EnsuringAwake,
     WaitingWake,
     EnsuringInfotainment,
@@ -106,6 +107,7 @@ enum class CommandState : uint8_t {
 enum class CommandPhase : uint8_t {
     Queued = 0,
     EnsuringVcsecSession,
+    CheckingSleep,
     EnsuringAwake,
     EnsuringInfotainmentSession,
     SendingRequest,
@@ -131,6 +133,7 @@ enum class TerminalReason : uint8_t {
 enum class TxAction : uint8_t {
     None = 0,
     SendVcsecSessionInfoRequest,
+    SendVcsecStatusRequest,
     SendWake,
     SendInfoSessionInfoRequest,
     SendCommandPayload,
@@ -235,23 +238,42 @@ struct CommandRequest {
     uint32_t max_retries{3};
     uint32_t next_retry_delay_ms{0};
 
-    bool is_completed{false};
-    bool is_success{false};
-    bool is_already_set{false};
+    std::string error_message{};
+    TerminalReason terminal_reason{TerminalReason::None};
+    CommandEffect effect{CommandEffect::Mutating};
+
+    bool is_completed : 1;
+    bool is_success : 1;
+    bool is_already_set : 1;
     // Set once this command's wake was confirmed while actively waiting for a wake (VCSEC reported awake,
     // or a VehicleStatus with closureStatuses answered). Cleared on retry if the vehicle is asleep,
     // so an asleep vehicle is re-evaluated and properly woken with SendWake.
-    bool wake_confirmed{false};
-    std::string error_message{};
-    TerminalReason terminal_reason{TerminalReason::None};
+    bool wake_confirmed : 1;
+    bool sleep_status_probed : 1;
+    bool probe_sleep_on_retry : 1;
+    bool wake_sent : 1;
+    bool force_wake_on_retry : 1;
+    bool wake_sent_while_vcsec_awake : 1;
     // True for commands whose transmission over BLE constitutes completion (e.g. Wake).
     // Prerequisite transmissions (like SessionInfoRequest) do NOT complete the command.
-    bool completes_on_transmit{false};
-    CommandEffect effect{CommandEffect::Mutating};
-    bool payload_maybe_sent{false};
+    bool completes_on_transmit : 1;
+    bool payload_maybe_sent : 1;
 
     // User completion callback
     std::function<void(bool success, const std::string& err, CommandFailureInfo)> on_complete{nullptr};
+
+    CommandRequest() noexcept
+        : is_completed(false),
+          is_success(false),
+          is_already_set(false),
+          wake_confirmed(false),
+          sleep_status_probed(false),
+          probe_sleep_on_retry(false),
+          wake_sent(false),
+          force_wake_on_retry(false),
+          wake_sent_while_vcsec_awake(false),
+          completes_on_transmit(false),
+          payload_maybe_sent(false) {}
 };
 
 class CommandRunner {
@@ -492,16 +514,25 @@ public:
         }
 
         // 4. If currently waiting for wake and the vehicle is confirmed awake, advance immediately
+        // (unless a fallback wake while VCSEC already reported AWAKE is holding its brief settle window)
         if (is_awake) {
-            if (cmd->state == CommandState::WaitingWake || cmd->phase == CommandPhase::EnsuringAwake) {
-                cmd->wake_confirmed = true;
+            if (cmd->state == CommandState::CheckingSleep) {
                 cmd->state = CommandState::Idle;
                 cmd->phase_started_at_ms = now_ms;
+            } else if (cmd->state == CommandState::WaitingWake || cmd->phase == CommandPhase::EnsuringAwake) {
+                if (!cmd->wake_sent_while_vcsec_awake ||
+                    (now_ms - cmd->phase_started_at_ms) >= kInitialRetryDelayMs) {
+                    cmd->wake_sent_while_vcsec_awake = false;
+                    cmd->wake_confirmed = true;
+                    cmd->state = CommandState::Idle;
+                    cmd->phase_started_at_ms = now_ms;
+                }
             }
         }
 
-        // 5. Step timeouts for authentication / wake phases
+        // 5. Step timeouts for authentication / sleep probe / wake phases
         if (cmd->state == CommandState::WaitingVcsecAuth ||
+            cmd->state == CommandState::CheckingSleep ||
             cmd->state == CommandState::WaitingWake ||
             cmd->state == CommandState::WaitingInfoAuth) {
             const uint32_t elapsed = now_ms - cmd->phase_started_at_ms;
@@ -511,9 +542,16 @@ public:
                     return TxAction::None;
                 }
                 if (cmd->retry_count < cmd->max_retries) {
+                    const bool timed_out_wake = (cmd->state == CommandState::WaitingWake);
+                    const bool timed_out_info_auth_unwoken =
+                        (cmd->state == CommandState::WaitingInfoAuth &&
+                         cmd->wake_policy == WakePolicy::WakeIfNeeded && !cmd->wake_sent);
                     cmd->retry_count++;
                     cmd->next_retry_delay_ms = kInitialRetryDelayMs;
                     cmd->wake_confirmed = false;
+                    cmd->probe_sleep_on_retry = timed_out_wake;
+                    cmd->force_wake_on_retry = timed_out_info_auth_unwoken;
+                    cmd->wake_sent_while_vcsec_awake = false;
                     cmd->state = CommandState::Idle; // Reset to idle to retry prerequisites
                     cmd->phase = CommandPhase::Queued;
                     cmd->phase_started_at_ms = now_ms;
@@ -571,8 +609,37 @@ public:
                 return TxAction::SendVcsecSessionInfoRequest;
             }
 
+            // Prerequisite 2a: when sleep state is Unknown (fresh link) or after a WaitingWake step
+            // timeout (missed wake broadcast or already-awake car), probe VCSEC GET_STATUS once
+            // before sending (or re-sending) RKE_ACTION_WAKE_VEHICLE.
+            if (!cmd->wake_confirmed && cmd->wake_policy == WakePolicy::WakeIfNeeded &&
+                !cmd->force_wake_on_retry && !is_awake &&
+                (cmd->probe_sleep_on_retry || (!is_asleep && !cmd->sleep_status_probed))) {
+                cmd->probe_sleep_on_retry = false;
+                cmd->sleep_status_probed = true;
+                cmd->state = CommandState::CheckingSleep;
+                cmd->phase = CommandPhase::CheckingSleep;
+                cmd->phase_started_at_ms = now_ms;
+                return TxAction::SendVcsecStatusRequest;
+            }
+
+            // Prerequisite 2b: fallback wake after WaitingInfoAuth timeout on a WakeIfNeeded command
+            // that has not sent Wake yet (VCSEC reported AWAKE while Infotainment is still asleep).
+            // When VCSEC already reports AWAKE, hold WaitingWake for one kInitialRetryDelayMs settle
+            // window so VCSEC session repair remains addressable and Infotainment gets a wake head start.
+            if (!cmd->wake_confirmed && cmd->wake_policy == WakePolicy::WakeIfNeeded &&
+                cmd->force_wake_on_retry) {
+                cmd->force_wake_on_retry = false;
+                cmd->wake_sent_while_vcsec_awake = is_awake;
+                info_session_.invalidate();
+                cmd->state = CommandState::WaitingWake;
+                cmd->phase = CommandPhase::EnsuringAwake;
+                cmd->phase_started_at_ms = now_ms;
+                return TxAction::SendWake;
+            }
+
             // Prerequisite 2: local wake policy (an explicit adaptation recorded in ADR-0005).
-            // Once VCSEC session is established, send SendWake if vehicle is asleep / unknown.
+            // Once VCSEC session is established, emit Wake if the vehicle is confirmed asleep or remains Unknown.
             // A confirmed wake is remembered for this attempt, but re-evaluated if vehicle is asleep on retry.
             if (!cmd->wake_confirmed && is_asleep) {
                 switch (cmd->wake_policy) {
@@ -628,6 +695,9 @@ public:
 
         notify_tx_started(action);
         cmd->last_tx_ms = now_ms;
+        if (action == TxAction::SendWake) {
+            cmd->wake_sent = true;
+        }
         if (cmd->completes_on_transmit) {
             // Wake action has no commandStatus acknowledgement from Tesla; its payload transmission completes it.
             // A prerequisite transmission (e.g. SessionInfoRequest) must NOT complete the Wake command prematurely.
@@ -651,9 +721,16 @@ public:
 
     void notify_tx_complete(uint32_t now_ms) {
         CommandRequest* cmd = current_command();
-        TxAction action = (cmd && cmd->state == CommandState::Ready)
-                              ? TxAction::SendCommandPayload
-                              : TxAction::None;
+        TxAction action = TxAction::None;
+        if (cmd) {
+            if (cmd->state == CommandState::Ready) {
+                action = TxAction::SendCommandPayload;
+            } else if (cmd->state == CommandState::WaitingWake) {
+                action = TxAction::SendWake;
+            } else if (cmd->state == CommandState::CheckingSleep) {
+                action = TxAction::SendVcsecStatusRequest;
+            }
+        }
         notify_tx_complete(action, now_ms);
     }
 
@@ -679,10 +756,24 @@ public:
         if (!cmd) return;
         if (awake) {
             if (cmd->state == CommandState::WaitingWake || cmd->phase == CommandPhase::EnsuringAwake) {
+                if (cmd->wake_sent_while_vcsec_awake) {
+                    return;
+                }
                 cmd->wake_confirmed = true;
                 // Advance to infotainment session or ready; the wake is not re-sent afterwards
                 cmd->state = CommandState::Idle;
             }
+        }
+    }
+
+    // Resolve an active CheckingSleep prerequisite once VCSEC reports status.
+    // Definite AWAKE/ASLEEP advances from any VehicleStatus; UNKNOWN advances only when the
+    // reply matched the current SleepProbe attempt so unrelated UNKNOWN frames cannot cut it short.
+    void notify_sleep_status_received(SleepState reported, bool matched_probe) noexcept {
+        CommandRequest* cmd = current_command();
+        if (!cmd || cmd->is_completed || cmd->state != CommandState::CheckingSleep) return;
+        if (reported != SleepState::Unknown || matched_probe) {
+            cmd->state = CommandState::Idle;
         }
     }
 
@@ -778,10 +869,19 @@ public:
 
 private:
     void schedule_retry_(CommandRequest* cmd, uint32_t now_ms) noexcept {
+        const bool retry_sleep_probe = (cmd->state == CommandState::CheckingSleep);
+        const bool retry_forced_wake =
+            (cmd->state == CommandState::WaitingWake && cmd->wake_sent_while_vcsec_awake);
+        if (retry_forced_wake) {
+            cmd->wake_sent = false;
+        }
         ++cmd->retry_count;
         const auto shift = std::min<uint32_t>(cmd->retry_count - 1, 10);
         cmd->next_retry_delay_ms = std::min(kMaxRetryDelayMs, kInitialRetryDelayMs * (1U << shift));
         cmd->wake_confirmed = false;
+        cmd->probe_sleep_on_retry = retry_sleep_probe;
+        cmd->force_wake_on_retry = retry_forced_wake;
+        cmd->wake_sent_while_vcsec_awake = false;
         cmd->phase_started_at_ms = now_ms;
         cmd->state = CommandState::Idle;
         cmd->phase = CommandPhase::Queued;
