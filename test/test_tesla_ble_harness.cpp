@@ -1291,6 +1291,63 @@ static void check_native_command_faults() {
                "Info fault or unknown status qualification failed");
     }
     {
+        Fixture f;
+        const auto id = f.enqueue(Kind::Action, "Drive State Poll", false, tk::BleDomain::Infotainment,
+                                  tk::CommandEffect::ReadOnly);
+        f.controller.command_builders_[id % tk::CommandRunner::kMaxQueueSize] =
+            [](Client* c, uint8_t* b, size_t* n) { return c->build_car_server_get_vehicle_data_message(
+                b, n, CarServer_GetVehicleData_getDriveState_tag); };
+        f.controller.drive_command_runner_();
+        Message outgoing = UniversalMessage_RoutableMessage_init_default;
+        expect(car_side_decode(f.controller.ble.frames.back(), f.client, outgoing),
+               "Drive State Poll request decodes for MTU fault control", "Drive State Poll did not serialize");
+        tk::VcsecRequestMetadata request;
+        request.reply_address = f.controller.ordinary_routing_address_;
+        std::memcpy(request.uuid.data(), outgoing.uuid.bytes, 16);
+        auto* info_peer = f.client.get_peer(UniversalMessage_Domain_DOMAIN_INFOTAINMENT);
+
+        auto unattributed = fault(envelope(request, false), 25);
+        unattributed.from_destination.sub_destination.domain = UniversalMessage_Domain_DOMAIN_INFOTAINMENT;
+        auto warnings = native_warnings;
+        send(f.controller, unattributed);
+        expect(native_warnings == warnings + 1 && f.completions == 0 && f.command()->retry_count == 0 &&
+               f.controller.recovery_deliveries == 0 && info_peer && info_peer->is_initialized(),
+               "unattributed Infotainment RESPONSE_MTU_EXCEEDED logs one warning without mutating command or session",
+               "unattributed Infotainment MTU fault was silent or mutated state");
+
+        Message bare = fault(UniversalMessage_RoutableMessage_init_default, 25);
+        warnings = native_warnings;
+        send(f.controller, bare);
+        expect(native_warnings == warnings + 1 && f.completions == 0 && f.command()->retry_count == 0 &&
+               f.controller.recovery_deliveries == 0 && info_peer && info_peer->is_initialized(),
+               "bare RESPONSE_MTU_EXCEEDED without destinations or UUID logs one warning without mutating state",
+               "bare MTU fault was silent or mutated state");
+
+        auto wait = envelope(request, false);
+        wait.from_destination.sub_destination.domain = UniversalMessage_Domain_DOMAIN_INFOTAINMENT;
+        wait.has_signedMessageStatus = true;
+        wait.signedMessageStatus.operation_status = UniversalMessage_OperationStatus_E_OPERATIONSTATUS_WAIT;
+        wait.signedMessageStatus.signed_message_fault = UniversalMessage_MessageFault_E_MESSAGEFAULT_ERROR_NONE;
+        warnings = native_warnings;
+        send(f.controller, wait);
+        expect(native_warnings == warnings && f.completions == 0 && f.command()->retry_count == 0 &&
+               f.controller.recovery_deliveries == 0 && info_peer && info_peer->is_initialized(),
+               "unmatched benign NONE+WAIT stays silent without mutating state",
+               "unmatched benign WAIT logged or mutated state");
+
+        auto matched = fault(envelope(request, true), 25);
+        matched.from_destination.sub_destination.domain = UniversalMessage_Domain_DOMAIN_INFOTAINMENT;
+        send(f.controller, f.seal(matched, 0, UniversalMessage_Domain_DOMAIN_INFOTAINMENT));
+        expect(f.completions == 1 && !f.success && f.last_failure.severity == tk::CommandError::Severity::Permanent &&
+               tk::execution_uncertain(f.last_failure) && info_peer && info_peer->is_initialized(),
+               "matched Infotainment RESPONSE_MTU_EXCEEDED fails permanently with uncertain execution",
+               "matched Infotainment MTU fault failed classification");
+        for (unsigned i = 0; i < 600; ++i) { native_ticks += 1000; f.controller.drive_command_runner_(); }
+        expect(f.controller.ble.writes == 1 && f.completions == 1,
+               "matched Infotainment RESPONSE_MTU_EXCEEDED does not resend",
+               "matched Infotainment MTU fault resent command");
+    }
+    {
         Fixture f; f.enqueue(Kind::Action, "Info", false, tk::BleDomain::Infotainment);
         f.controller.vcsec_sleep_state_.store(static_cast<int>(tk::SleepState::Asleep));
         f.controller.drive_command_runner_(); const auto wake = f.request();
@@ -1694,8 +1751,10 @@ static void check_native_vcsec_routing() {
         auto old = fault; old.to_destination.sub_destination.routing_address.bytes[0] ^= 1;
         const auto warnings = native_warnings;
         send(f.controller, old);
-        expect(f.controller.recovery_deliveries == 0 && native_warnings == warnings,
-               "unmatched fault is silent and cannot reset session or trigger recovery", "foreign fault reached recovery");
+        expect(native_warnings == warnings + 1 && f.controller.recovery_deliveries == 0 &&
+               f.controller.session_persists == 1 && f.completions == 0 && f.command()->retry_count == 0 &&
+               f.client.get_peer(UniversalMessage_Domain_DOMAIN_VEHICLE_SECURITY)->is_initialized(),
+               "unmatched fault logs one warning and cannot reset session or trigger recovery", "foreign fault reached recovery");
         send(f.controller, fault);
         expect(f.controller.recovery_deliveries == 1 && f.controller.session_persists == 2,
                "matched fault still applies authenticated proactive SessionInfo", "matched proactive fault path broke");
@@ -1841,8 +1900,11 @@ static void check_native_vcsec_routing() {
         auto foreign = reply; foreign.to_destination.sub_destination.routing_address.bytes[0] ^= 1;
         const auto warnings = native_warnings;
         send(f.controller, foreign);
-        expect(f.controller.session_persists == 0 && f.controller.recovery_deliveries == 0 && native_warnings == warnings,
-               "foreign wake repair is silent and cannot change session", "foreign wake repair entered native handling");
+        expect(f.controller.session_persists == 0 && f.controller.recovery_deliveries == 0 &&
+               f.completions == 0 && f.command()->state == tk::CommandState::WaitingWake &&
+               f.client.get_peer(UniversalMessage_Domain_DOMAIN_VEHICLE_SECURITY)->is_initialized() &&
+               native_warnings == warnings + unsigned(with_fault),
+               "foreign wake repair cannot change session and warns only on fault", "foreign wake repair entered native handling");
         send(f.controller, reply);
         expect(f.controller.session_persists == 1 && f.controller.recovery_deliveries == unsigned(with_fault) &&
                f.command()->state == (with_fault ? tk::CommandState::Idle : tk::CommandState::WaitingWake) &&

@@ -1390,7 +1390,28 @@ void VehicleController::process_rx_frame_(const uint8_t* frame, size_t len) {
     const bool error_status = msg.has_signedMessageStatus &&
         (msg.signedMessageStatus.signed_message_fault != UniversalMessage_MessageFault_E_MESSAGEFAULT_ERROR_NONE ||
          msg.signedMessageStatus.operation_status != UniversalMessage_OperationStatus_E_OPERATIONSTATUS_OK);
-    if ((session_info || error_status) && !response_matches_current_(msg)) return;
+    if ((session_info || error_status) && !response_matches_current_(msg)) {
+        if (error_status &&
+            !(msg.signedMessageStatus.signed_message_fault == UniversalMessage_MessageFault_E_MESSAGEFAULT_ERROR_NONE &&
+              msg.signedMessageStatus.operation_status == UniversalMessage_OperationStatus_E_OPERATIONSTATUS_WAIT)) {
+            struct UnmatchedFaultLog {
+                [[gnu::noinline]] static void emit(const UniversalMessage_RoutableMessage& m) {
+                    const int from_domain = (m.has_from_destination &&
+                        m.from_destination.which_sub_destination == UniversalMessage_Destination_domain_tag)
+                        ? static_cast<int>(m.from_destination.sub_destination.domain) : -1;
+                    const unsigned to_len = (m.has_to_destination &&
+                        m.to_destination.which_sub_destination == UniversalMessage_Destination_routing_address_tag)
+                        ? static_cast<unsigned>(m.to_destination.sub_destination.routing_address.size) : 0u;
+                    ESP_LOGW(TAG, "Dropped unmatched vehicle fault %u op=%u from=%d to_len=%u uuid_len=%u",
+                             static_cast<unsigned>(m.signedMessageStatus.signed_message_fault),
+                             static_cast<unsigned>(m.signedMessageStatus.operation_status),
+                             from_domain, to_len, static_cast<unsigned>(m.request_uuid.size));
+                }
+            };
+            UnmatchedFaultLog::emit(msg);
+        }
+        return;
+    }
     if (error_status) {
         bool authenticated = false;
         if (msg.which_sub_sigData == UniversalMessage_RoutableMessage_signature_data_tag &&
