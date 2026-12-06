@@ -34,8 +34,6 @@ set -uo pipefail
 
 EVCC_NS="${EVCC_NS:-default}"
 ITER="${ITER:-15}"
-# clamp to >=1 so the pod-side vehicle_data loop never divides by zero (AVG=sum/N)
-[ "$ITER" -ge 1 ] 2>/dev/null || ITER=15
 TIMEOUT="${TIMEOUT:-15}"
 ESP32_URL="${ESP32_URL:-}"
 VIN="${VIN:-}"   # empty → auto-discovered from the device's own /status below
@@ -48,8 +46,12 @@ ok()   { echo "  PASS  $*"; pass=$((pass+1)); }
 bad()  { echo "  FAIL  $*"; fail=$((fail+1)); }
 hdr()  { echo; echo "── $* ──────────────────────────────────────────────" | cut -c1-78; }
 
-# kex CMD... — stubbed or pod-executed shell snippet
-kex() { kubectl exec -n "$EVCC_NS" "$POD" -- sh -c "$1"; }
+# kex CMD [ARG...] — stubbed or pod-executed shell snippet
+kex() {
+  local script="$1"
+  shift
+  kubectl exec -n "$EVCC_NS" "$POD" -- sh -c "$script" _ "$@"
+}
 
 # This function is also used inside the pod's POSIX shell (Alpine/BusyBox ash, dash, bash).
 # BusyBox date without CONFIG_FEATURE_DATE_NANO drops %3N and emits 10-digit epoch seconds,
@@ -122,7 +124,18 @@ cmd() {
   local out d rest code r
   # Use a single nc request so that 5xx/4xx errors are not double-sent (wget -qO- discards
   # non-200 responses and caused unintentional duplicate command execution on failures).
-  out="$(kex "$(declare -f pod_now_ms)"$'\n'"s=\$(pod_now_ms); host=\$(echo '$ESC_BASE' | sed -e 's,^http://,,' -e 's,/.*$,,' -e 's,:.*$,,'); port=\$(echo '$ESC_BASE' | sed -n 's,^http://[^:]*:\([0-9]*\).*,\1,p'); [ -z \"\$port\" ] && port=80; raw=\$(printf 'POST /api/1/vehicles/$ESC_VIN/command/$suf HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s' \"\$host\" \"${#body}\" '$body' | nc -w $TIMEOUT \"\$host\" \"\$port\" 2>/dev/null); code=\$(echo \"\$raw\" | head -n1 | cut -d' ' -f2); b=\$(echo \"\$raw\" | sed -e '1,/^\r\{0,1\}\$/d'); e=\$(pod_now_ms); d=\$((e-s)); [ \"\$d\" -lt 0 ] && d=0; echo \"\$d|\$code|\$b\"")"
+  out="$(kex "$(declare -f pod_now_ms)"$'\n''s=$(pod_now_ms)
+base="$1"; vin="$2"; suf="$3"; body="$4"; to="$5"; body_len="$6"
+host=$(printf "%s" "$base" | sed -e "s,^http://,," -e "s,/.*$,," -e "s,:.*$,,")
+port=$(printf "%s" "$base" | sed -n "s,^http://[^:]*:\([0-9]*\).*,\1,p")
+[ -z "$port" ] && port=80
+raw=$(printf "POST /api/1/vehicles/%s/command/%s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s" \
+  "$vin" "$suf" "$host" "$body_len" "$body" | nc -w "$to" "$host" "$port" 2>/dev/null)
+code=$(printf "%s\n" "$raw" | head -n1 | cut -d" " -f2)
+b=$(printf "%s" "$raw" | sed -e "1,/^\r\{0,1\}\$/d")
+e=$(pod_now_ms); d=$((e-s)); [ "$d" -lt 0 ] && d=0
+printf "%s|%s|%s\n" "$d" "$code" "$b"' \
+    "$ESC_BASE" "$ESC_VIN" "$suf" "$body" "$TIMEOUT" "${#body}")"
   d="${out%%|*}"; rest="${out#*|}"; code="${rest%%|*}"; r="${rest#*|}"
   echo "  ${name}: ${d}ms (HTTP ${code:-none})  ->  $r"
   local decision status msg
@@ -340,6 +353,8 @@ self_test() {
   trap 'rm -rf "$st_dir"' EXIT
 
   kex() {
+    local script="$1"
+    shift
     echo "10|$mock_code|$mock_body"
   }
 
@@ -591,7 +606,11 @@ self_test() {
     > "$st_dir/bin/nc"
   printf '#!/bin/sh\necho 1000\n' > "$st_dir/bin/date"
   chmod +x "$st_dir/bin/nc" "$st_dir/bin/date"
-  kex() { PATH="$st_dir/bin:$PATH" E2E_REC="$st_dir/request" sh -c "$1"; }
+  kex() {
+    local script="$1"
+    shift
+    PATH="$st_dir/bin:$PATH" E2E_REC="$st_dir/request" sh -c "$script" _ "$@"
+  }
 
   # expect_request SUFFIX BODY HELPER [ARG]: the live helper must send exactly evcc's request.
   expect_request() {
@@ -627,6 +646,7 @@ PY
   expect_request "charge_start" 'true' evcc_charge_start
   expect_request "charge_stop" 'false' evcc_charge_stop
   expect_request "set_charging_amps" '{"charging_amps": 16}' evcc_max_current 16
+  expect_request "single_quote" '{"note":"don'\''t"}' cmd "single_quote" "single_quote" '{"note":"don'\''t"}'
 
   # Sub-second pod timing self-tests under real /bin/sh (GNU, BusyBox %N, /proc/uptime, BSD fallback).
   local tdir="$st_dir/timing"
@@ -677,8 +697,10 @@ PY
   run_cmd_timing() {
     local label="$1" expected_ms="$2" prev_pass=$pass prev_fail=$fail
     kex() {
+      local script="$1"
+      shift
       PATH="$tdir/bin:$PATH" E2E_PROC_UPTIME="$tdir/uptime" \
-        E2E_UPTIME_AFTER="$tdir/uptime.after" E2E_MARKER="$tdir/marker" /bin/sh -c "$1"
+        E2E_UPTIME_AFTER="$tdir/uptime.after" E2E_MARKER="$tdir/marker" /bin/sh -c "$script" _ "$@"
     }
     cmd "timing($label)" "wake_up" 'true' > "$tdir/cmd.out" 2>&1 || true
     if [ "$pass" -ne $((prev_pass + 1)) ] || [ "$fail" -ne "$prev_fail" ] || \
@@ -712,7 +734,11 @@ PY
     > "$tdir/bin/date"
   run_cmd_timing "negative clock-step clamp" "0"
 
-  kex() { PATH="$st_dir/bin:$PATH" E2E_REC="$st_dir/request" sh -c "$1"; }
+  kex() {
+    local script="$1"
+    shift
+    PATH="$st_dir/bin:$PATH" E2E_REC="$st_dir/request" sh -c "$script" _ "$@"
+  }
 
   evcc_data_error 503 charge_state ErrAsleep || exit 1
   evcc_data_error 503 charge_state ErrMustRetry || exit 1
@@ -752,8 +778,72 @@ PY
     exit 1
   fi
 
+  # Negative validation checks for ESP32_URL, VIN, TIMEOUT, ITER, EVCC_NS before kubectl.
+  assert_live_rejected() {
+    local desc="$1"
+    shift
+    local rc=0 out=""
+    out="$(env -u ESP32_URL -u VIN -u EVCC_NS -u TIMEOUT -u ITER \
+      -u RUN_COMMANDS -u ALLOW_CHARGE_TOGGLE -u RUN_ALL_COMMANDS \
+      "$@" E2E_KUBECTL_CALLED="$st_dir/kubectl-called" PATH="$st_dir/bin:$PATH" \
+      bash "${BASH_SOURCE[0]}" 2>&1)" || rc=$?
+    if [ "$rc" -ne 2 ] || [ -e "$st_dir/kubectl-called" ]; then
+      echo "self_test FAILED: invalid live input ($desc) was not rejected with exit 2 before kubectl (rc=$rc, out=$out)" >&2
+      exit 1
+    fi
+  }
+  assert_live_rejected "quoted ESP32_URL" ESP32_URL="http://127.0.0.1';id;#"
+  assert_live_rejected "https ESP32_URL" ESP32_URL="https://127.0.0.1"
+  assert_live_rejected "bad port ESP32_URL" ESP32_URL="http://127.0.0.1:99999"
+  assert_live_rejected "bad VIN" ESP32_URL="http://127.0.0.1" VIN="BAD;VIN"
+  assert_live_rejected "zero TIMEOUT" ESP32_URL="http://127.0.0.1" TIMEOUT="0"
+  assert_live_rejected "bad TIMEOUT" ESP32_URL="http://127.0.0.1" TIMEOUT="5;id"
+  assert_live_rejected "zero ITER" ESP32_URL="http://127.0.0.1" ITER="0"
+  assert_live_rejected "non-numeric ITER" ESP32_URL="http://127.0.0.1" ITER="abc"
+  assert_live_rejected "bad EVCC_NS" ESP32_URL="http://127.0.0.1" EVCC_NS="bad;ns"
+  assert_live_rejected "leading-hyphen host ESP32_URL" ESP32_URL="http://-z"
+
   echo "e2e_evcc self-test: PASS"
   return 0
+}
+
+validate_vin() {
+  [[ "$1" =~ ^[A-Za-z0-9_-]{1,32}$ ]]
+}
+
+validate_live_inputs() {
+  if [ -z "$ESP32_URL" ]; then
+    echo "FATAL: set ESP32_URL to the approved board address; every board requests the same mDNS name" >&2
+    exit 2
+  fi
+  ESP32_URL="${ESP32_URL%/}"
+  if ! [[ "$ESP32_URL" =~ ^http://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*(:[0-9]{1,5})?$ ]]; then
+    echo "FATAL: ESP32_URL must match http://<host>[:<port>] without path, query, or shell metacharacters" >&2
+    exit 2
+  fi
+  if [[ "$ESP32_URL" =~ :([0-9]+)$ ]]; then
+    local port="${BASH_REMATCH[1]}"
+    if [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+      echo "FATAL: ESP32_URL port out of range (1..65535): $port" >&2
+      exit 2
+    fi
+  fi
+  if ! [[ "$EVCC_NS" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]; then
+    echo "FATAL: EVCC_NS must be a valid Kubernetes namespace label: $EVCC_NS" >&2
+    exit 2
+  fi
+  if ! [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || [ "$TIMEOUT" -gt 300 ]; then
+    echo "FATAL: TIMEOUT must be a positive integer <= 300 seconds: $TIMEOUT" >&2
+    exit 2
+  fi
+  if ! [[ "$ITER" =~ ^[1-9][0-9]*$ ]]; then
+    echo "FATAL: ITER must be a positive integer: $ITER" >&2
+    exit 2
+  fi
+  if [ -n "$VIN" ] && ! validate_vin "$VIN"; then
+    echo "FATAL: VIN contains unsupported characters: $VIN" >&2
+    exit 2
+  fi
 }
 
 if [ "${1:-}" = "--self-test" ]; then
@@ -761,10 +851,7 @@ if [ "${1:-}" = "--self-test" ]; then
   exit 0
 fi
 
-if [ -z "$ESP32_URL" ]; then
-  echo "FATAL: set ESP32_URL to the approved board address; every board requests the same mDNS name" >&2
-  exit 2
-fi
+validate_live_inputs
 
 POD="$(kubectl get pod -n "$EVCC_NS" -l app=evcc -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)"
 [ -z "$POD" ] && { echo "FATAL: no evcc pod found in ns/$EVCC_NS"; exit 2; }
@@ -774,9 +861,21 @@ POD="$(kubectl get pod -n "$EVCC_NS" -l app=evcc -o jsonpath='{.items[0].metadat
 # single source of truth (GET /status → "vin"), so no real vehicle identifier has to be
 # committed to this repo — the test learns it from whichever board ESP32_URL points at.
 if [ -z "$VIN" ]; then
-  VIN="$(kex "wget -qO- --timeout=$TIMEOUT '$ESP32_URL/status' 2>/dev/null" | sed -n 's/.*"vin":"\([^"]*\)".*/\1/p')"
-  [ -n "$VIN" ] && echo "VIN      : discovered $VIN from $ESP32_URL/status" \
-                || { echo "FATAL: could not read VIN from $ESP32_URL/status — set VIN=… or check the device is reachable from the pod"; exit 2; }
+  STATUS_RAW="$(kex 'wget -qO- --timeout="$1" "$2/status" 2>/dev/null' "$TIMEOUT" "$ESP32_URL")"
+  VIN="$(python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+if isinstance(data, dict) and isinstance(data.get("vin"), str):
+    print(data["vin"])
+' <<< "$STATUS_RAW" 2>/dev/null || true)"
+  if [ -z "$VIN" ] || ! validate_vin "$VIN"; then
+    echo "FATAL: could not read valid VIN from $ESP32_URL/status — set VIN=… or check the device is reachable from the pod" >&2
+    exit 2
+  fi
+  echo "VIN      : discovered $VIN from $ESP32_URL/status"
 fi
 
 echo "evcc pod : $EVCC_NS/$POD"
@@ -788,7 +887,7 @@ ESC_BASE="$ESP32_URL"; ESC_VIN="$VIN"
 
 # ── 1. /status + /api/proxy/1/version (device health + evcc proxy detect) ───
 hdr "1. GET /status + /api/proxy/1/version (device + proxy health)"
-STATUS="$(kex "wget -qO- --timeout=$TIMEOUT '$ESC_BASE/status' 2>/dev/null")"
+STATUS="$(kex 'wget -qO- --timeout="$1" "$2/status" 2>/dev/null' "$TIMEOUT" "$ESC_BASE")"
 if echo "$STATUS" | grep -q '"paired":true'; then ok "device paired"; else bad "device not paired: $STATUS"; fi
 echo "$STATUS" | grep -q '"connected":true' && ok "BLE connected" || echo "  WARN  BLE not connected (reads still served from cache)"
 FW="$(echo "$STATUS" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"; echo "  firmware: ${FW:-unknown}"
@@ -799,7 +898,7 @@ echo "$STATUS" | grep -q '"tele"' && ok "telemetry block present (tele)" \
 # /api/proxy/1/version — proxy API-surface endpoint. The firmware's own web UI + OTA read it;
 # evcc itself does NOT call it (the evcc tesla-ble template only POSTs commands + GETs
 # vehicle_data). Checked here for firmware completeness + version coherence with /status.
-VER="$(kex "wget -qO- --timeout=$TIMEOUT '$ESC_BASE/api/proxy/1/version' 2>/dev/null")"
+VER="$(kex 'wget -qO- --timeout="$1" "$2/api/proxy/1/version" 2>/dev/null' "$TIMEOUT" "$ESC_BASE")"
 echo "  proxy: $VER"
 if echo "$VER" | grep -q '"platform"' && echo "$VER" | grep -q '"version"'; then
   ok "proxy version endpoint ok (/api/proxy/1/version)"
@@ -809,20 +908,19 @@ fi
 # coherence: the proxy reports "<status.version>-esp32"; a mismatch means /status and the OTA
 # image disagree (stale build / half-applied OTA).
 if [ -n "$FW" ]; then
-  echo "$VER" | grep -q "\"${FW}-esp32\"" && ok "version coherent (${FW}-esp32)" \
+  echo "$VER" | grep -Fq "\"${FW}-esp32\"" && ok "version coherent (${FW}-esp32)" \
     || echo "  WARN  version mismatch: /status=$FW  vs  /api/proxy/1/version=$VER"
 fi
 
 # ── 2. vehicle_data burst — the critical no-timeout check ───────────────────
 hdr "2. GET vehicle_data?endpoints=charge_state  (${ITER}× — evcc's poll)"
-RES="$(kex "$(declare -f evcc_data_error pod_now_ms)"'
-VIN='"$ESC_VIN"'; BASE='"$ESC_BASE"'; N='"$ITER"'; TO='"$TIMEOUT"'
+RES="$(kex "$(declare -f evcc_data_error pod_now_ms)"$'\n''VIN="$1"; BASE="$2"; N="$3"; TO="$4"
 host=$(echo "$BASE" | sed -e "s,^http://,," -e "s,/.*$,," -e "s,:.*$,,"); port=$(echo "$BASE" | sed -n "s,^http://[^:]*:\([0-9]*\).*,\1,p"); [ -z "$port" ] && port=80
 f=0; stale=0; pending=0; mx=0; sum=0; sample=""
 sep=$(printf "\r\n\r\n."); sep=${sep%.}
-for i in $(seq 1 $N); do
+for i in $(seq 1 "$N"); do
   s=$(pod_now_ms)
-  raw=$(printf "GET /api/1/vehicles/%s/vehicle_data?endpoints=charge_state HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$VIN" "$host" | nc -w $TO "$host" "$port" 2>/dev/null; printf .)
+  raw=$(printf "GET /api/1/vehicles/%s/vehicle_data?endpoints=charge_state HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$VIN" "$host" | nc -w "$TO" "$host" "$port" 2>/dev/null; printf .)
   code=$(printf "%s" "$raw" | head -n1 | cut -d" " -f2)
   case "$raw" in *"$sep"*) b=${raw#*"$sep"}; b=${b%.} ;; *) b="" ;; esac
   e=$(pod_now_ms); d=$((e-s)); [ "$d" -lt 0 ] && d=0; sum=$((sum+d)); [ $d -gt $mx ] && mx=$d
@@ -837,8 +935,7 @@ for i in $(seq 1 $N); do
   fi
 done
 echo "FAILS=$f STALE=$stale PENDING=$pending MAX=$mx AVG=$((sum/N))"
-echo "SAMPLE=$sample"
-')"
+echo "SAMPLE=$sample"' "$ESC_VIN" "$ESC_BASE" "$ITER" "$TIMEOUT")"
 FAILS=$(echo "$RES" | sed -n 's/.*FAILS=\([0-9]*\).*/\1/p')
 STALE=$(echo "$RES" | sed -n 's/.*STALE=\([0-9]*\).*/\1/p')
 PENDING=$(echo "$RES" | sed -n 's/.*PENDING=\([0-9]*\).*/\1/p')
@@ -862,17 +959,15 @@ for dom in climate_state drive_state; do
     climate_state) pat='"is_preconditioning":\(true\|false\)'; fld="is_preconditioning" ;;
     *)             pat='"odometer":[0-9]'; fld="odometer" ;;
   esac
-  DRES="$(kex "$(declare -f evcc_data_error)"'
-VIN='"$ESC_VIN"'; BASE='"$ESC_BASE"'; TO='"$TIMEOUT"'; DOM='"$dom"'
+  DRES="$(kex "$(declare -f evcc_data_error)"$'\n''VIN="$1"; BASE="$2"; TO="$3"; DOM="$4"
 host=$(echo "$BASE" | sed -e "s,^http://,," -e "s,/.*$,," -e "s,:.*$,,"); port=$(echo "$BASE" | sed -n "s,^http://[^:]*:\([0-9]*\).*,\1,p"); [ -z "$port" ] && port=80
 sep=$(printf "\r\n\r\n."); sep=${sep%.}
-raw=$(printf "GET /api/1/vehicles/%s/vehicle_data?endpoints=%s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$VIN" "$DOM" "$host" | nc -w $TO "$host" "$port" 2>/dev/null; printf .)
+raw=$(printf "GET /api/1/vehicles/%s/vehicle_data?endpoints=%s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n" "$VIN" "$DOM" "$host" | nc -w "$TO" "$host" "$port" 2>/dev/null; printf .)
 code=$(printf "%s" "$raw" | head -n1 | cut -d" " -f2)
 case "$raw" in *"$sep"*) b=${raw#*"$sep"}; b=${b%.} ;; *) b="" ;; esac
 if evcc_data_error "$code" "$DOM" "$b"; then echo "ASLEEP=1"; fi
 echo "CODE=$code"
-echo "BODY=$b"
-')"
+echo "BODY=$b"' "$ESC_VIN" "$ESC_BASE" "$TIMEOUT" "$dom")"
   DCODE=$(echo "$DRES" | sed -n 's/^CODE=//p' | head -n1)
   DBODY=$(echo "$DRES" | sed -n 's/^BODY=//p' | head -n1)
   echo "  $dom: HTTP ${DCODE:-none}  ->  $DBODY"
@@ -901,7 +996,7 @@ done
 
 # ── 3. body_controller_state — live BLE read ──────────────────────────
 hdr "3. GET body_controller_state  (live BLE, no-wake)"
-BC="$(kex "$(declare -f pod_now_ms)"$'\n'"s=\$(pod_now_ms); b=\$(wget -qO- --timeout=$TIMEOUT '$ESC_BASE/api/1/vehicles/$ESC_VIN/body_controller_state' 2>/dev/null); e=\$(pod_now_ms); d=\$((e-s)); [ \"\$d\" -lt 0 ] && d=0; echo \"\${d}ms \$b\"")"
+BC="$(kex "$(declare -f pod_now_ms)"$'\n''s=$(pod_now_ms); b=$(wget -qO- --timeout="$1" "$2/api/1/vehicles/$3/body_controller_state" 2>/dev/null); e=$(pod_now_ms); d=$((e-s)); [ "$d" -lt 0 ] && d=0; echo "${d}ms $b"' "$TIMEOUT" "$ESC_BASE" "$ESC_VIN")"
 echo "  $BC"
 echo "$BC" | grep -q '"result":true' && ok "body_controller_state ok" || echo "  WARN  body_controller not ready (car may be asleep) — non-fatal for evcc"
 
@@ -932,7 +1027,7 @@ if [ "$RUN_COMMANDS" = 1 ]; then
   before_wake_fail=$fail
   evcc_wake_up
   if [ "$fail" -eq "$before_wake_fail" ] &&
-     BASELINE_JSON="$(kex "wget -qO- --timeout=$TIMEOUT '$ESC_BASE/status?redact=1' 2>/dev/null")" &&
+     BASELINE_JSON="$(kex 'wget -qO- --timeout="$1" "$2/status?redact=1" 2>/dev/null' "$TIMEOUT" "$ESC_BASE")" &&
      BASELINE="$(evcc_charge_baseline <<< "$BASELINE_JSON")"; then
     read -r CUR_AMPS CUR_LIM <<< "$BASELINE"
     echo "  baseline: charge_amps=$CUR_AMPS  charge_limit_soc=$CUR_LIM"
@@ -989,7 +1084,8 @@ fi
 hdr "5. evcc logs — recent Tesla errors/timeouts (last 30m)"
 # match on the VIN, the device host (from ESP32_URL, minus scheme/port/path), or "tesla"
 ESP32_HOST="${ESP32_URL#*://}"; ESP32_HOST="${ESP32_HOST%%[:/]*}"
-ERRS="$(kubectl logs -n "$EVCC_NS" "$POD" --since=30m 2>/dev/null | grep -iE "$ESC_VIN|$ESP32_HOST|tesla" | grep -iE "timeout|deadline|canceled|refused|i/o" | tail -10)"
+ESP32_HOST_RE="${ESP32_HOST//./\\.}"
+ERRS="$(kubectl logs -n "$EVCC_NS" "$POD" --since=30m 2>/dev/null | grep -iE -- "$ESC_VIN|$ESP32_HOST_RE|tesla" | grep -iE -- "timeout|deadline|canceled|refused|i/o" | tail -10)"
 if [ -z "$ERRS" ]; then ok "no Tesla timeout/error log lines in the last 30m"; else
   bad "evcc reported Tesla errors:"; echo "$ERRS" | sed 's/^/      /'
 fi

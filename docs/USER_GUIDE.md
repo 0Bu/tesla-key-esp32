@@ -115,7 +115,7 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device saves it in configuration NVS (mirrored to legacy `mqtt_uri`) and reboots. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device saves it in persistent configuration storage and reboots. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
 Use `mqtts://` for credentials and check `mqtt.tls` and `mqtt.error` in `/status`.
@@ -125,7 +125,7 @@ Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key C
 
 | Option | Default | Purpose |
 |--------|---------|---------|
-| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host:port`; empty = disabled). Overridden by configuration NVS (legacy mirror `mqtt_uri`). |
+| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host:port`; empty = disabled). Overridden by the broker saved through the web UI. |
 | `CONFIG_TESLA_MQTT_USERNAME` / `_PASSWORD` | `""` | Broker auth (optional). |
 | `CONFIG_TESLA_MQTT_DISCOVERY_PREFIX` | `homeassistant` | HA discovery prefix. |
 | `CONFIG_TESLA_MQTT_BASE_TOPIC` | `tesla-key` | State-topic prefix. |
@@ -134,8 +134,8 @@ Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key C
 ## Syslog
 
 The device forwards console logs over UDP (RFC 5424) in **cleartext and unredacted**. Set `host:port`
-in the **Syslog** row (default port 514; blank disables). It saves the value in configuration NVS
-(mirrored to legacy `syslog_uri`), overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
+in the **Syslog** row (default port 514; blank disables). It saves the value in persistent configuration storage,
+overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
 
 `syslog.reachable` in `/status` is an ARP/ICMP hint; verify delivery on the collector.
 [Diagnostic export](SECURITY.md#syslog-and-diagnostic-export)
@@ -172,11 +172,11 @@ overheat-protection or defrost state (possibly cached); the grey ring shows the 
 while parked, asleep or waking.
 
 **Pairing paused** indicates a local storage or identity-recovery block; storage checks and
-saved-key cleanup retry automatically. An ambiguous automatic first-key commit triggers one guarded
-restart to reload the saved identity. Other mismatches stay paused—inspect diagnostics instead of
-regenerating the key. Normal pairing has no extra key-send button or notice.
-**Device recovery required** names the first fatal component category and indicates stopped vehicle
-services. Use HTTP diagnostics when available, or serial logs on early boot failures, and retain
+saved-key cleanup retry automatically. If an automatic first-time key save cannot be immediately
+confirmed, the device restarts once to reload the saved identity cleanly. Other mismatches stay
+paused—inspect diagnostics instead of regenerating the key. Normal pairing has no extra key-send button or notice.
+**Device recovery required** names the subsystem that failed during startup and indicates that vehicle services are stopped.
+Use HTTP diagnostics when available, or serial logs on early boot failures, and retain
 evidence before recovery.
 
 ### Safe mode and fatal startup
@@ -192,7 +192,7 @@ repair shared NVS, and erase/restore/key replacement needs a separate plan
 ([NVS retention](SECURITY.md#nvs-retention)).
 
 A fatal startup failure can halt a valid image before HTTP or Syslog starts (while a pending OTA
-image rolls back). Retain the serial boot log and last `FATAL` component, then use the signed
+image rolls back). Save the serial boot log and note which startup subsystem reported `FATAL`, then use the signed
 [delivery/recovery procedure](DEVELOPMENT.md#delivery) if firmware repair is needed; do not erase
 configuration or change identity on a halt alone.
 
@@ -204,4 +204,4 @@ remains visible. Core dumps, NVS backups and unredacted Syslog are private artif
 
 For a specifically authorized wake investigation, `scripts/capture_wake.py <url> --wake` writes
 an exclusive 0600 log under a private 0700 directory, redacts VIN/frame bytes by default and resets
-verbose logging in `finally`. `--include-sensitive` produces private evidence; never publish it.
+verbose logging on exit. `--include-sensitive` produces private evidence; never publish it.

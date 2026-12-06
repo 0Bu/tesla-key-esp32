@@ -1605,7 +1605,6 @@ def self_test(root: Path) -> None:
                 "test/browser_cdp.py",
                 "test/run-mqtt-json-publish-tests.sh",
                 "test/test_mqtt_json_publish.cpp",
-                "test/run-cjson-oom-tests.sh",
                 "test/test_runtime_boundary_contract.py",
                 "test/generate_eth_startup_adapter.py",
                 "test/test_eth_startup_cleanup.cpp",

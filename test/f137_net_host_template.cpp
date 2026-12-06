@@ -111,9 +111,13 @@ static void esp_wifi_disconnect(){
     ++fixture::recoveries;fixture::recovery_steps.push_back(fixture::step);fixture::record("wifi-recover");
     if(fixture::throw_recover_once){fixture::throw_recover_once=false;throw std::runtime_error("passive partial recovery");}
 }
+#ifndef ESP_ERR_INVALID_STATE
+static constexpr esp_err_t ESP_ERR_INVALID_STATE = 0x103;
+#endif
+extern "C" const char* esp_err_to_name(esp_err_t err) { return err == ESP_OK ? "ESP_OK" : "ESP_FAIL"; }
 static void* s_eth_handle=reinterpret_cast<void*>(1);
-static void esp_eth_stop(void*){++fixture::recoveries;fixture::recovery_steps.push_back(fixture::step);fixture::record("eth-recover");}
-static void esp_eth_start(void*){fixture::record("eth-start");}
+static esp_err_t esp_eth_stop(void*){++fixture::recoveries;fixture::recovery_steps.push_back(fixture::step);fixture::record("eth-recover");return ESP_OK;}
+static esp_err_t esp_eth_start(void*){fixture::record("eth-start");return ESP_OK;}
 namespace tk {
 static std::atomic<NetLink> s_kind{NetLink::Wifi};
 static esp_netif_t* net_active_netif(){return s_kind.load()==NetLink::Eth?&fixture::eth:&fixture::wifi;}

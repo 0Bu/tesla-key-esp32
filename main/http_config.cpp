@@ -287,17 +287,17 @@ esp_err_t handle_set_vin(GuardedReq rq) {
         return send_config_unreadable_(req, "set_vin", vin.c_str());
     }
 
+    // Validate plausibility before comparing against stored VIN so an empty or whitespace
+    // submission on an unconfigured board is rejected (400) rather than reported unchanged.
+    if (!VehicleController::vin_is_plausible(vin)) {
+        return send_json(req, 400, make_response(false, "set_vin", vin.c_str(),
+                                                 "VIN must be 17 valid characters"));
+    }
+
     // Unchanged → nothing to apply: skip the NVS write and the reboot entirely.
     if (vin == current.vin) {
         return send_json(req, 200, make_response(true, "set_vin", vin.c_str(),
                                                  "VIN unchanged — no reboot"));
-    }
-
-    // Validate plausibility before applying a *changed* value. Shared with the BLE pairing
-    // gate (VehicleController::vin_is_plausible) so the web check and the pairing check agree.
-    if (!VehicleController::vin_is_plausible(vin)) {
-        return send_json(req, 400, make_response(false, "set_vin", vin.c_str(),
-                                                 "VIN must be 17 valid characters"));
     }
     OtaIdentityMutationGuard identity_guard(tk::IdentityMutationEntry::HttpSetVin);
     if (!identity_guard) {

@@ -132,8 +132,15 @@ def validate_full_metadata(
     expected_names = set(expected_local_assets(Path("."), version))
     if len(expected_names) != EXPECTED_FULL_ASSET_COUNT:
         raise ReleaseError("internal full Release asset allowlist count drifted")
-    names = [asset.get("name") for asset in assets if isinstance(asset, dict)]
-    if len(names) != len(assets) or len(names) != len(set(names)):
+    names: list[str] = []
+    for asset in assets:
+        if not isinstance(asset, dict):
+            raise ReleaseError("GitHub Release assets must be uniquely named objects")
+        name = asset.get("name")
+        if not isinstance(name, str) or not name:
+            raise ReleaseError("GitHub Release assets must be uniquely named objects")
+        names.append(name)
+    if len(names) != len(set(names)):
         raise ReleaseError("GitHub Release assets must be uniquely named objects")
     if set(names) != expected_names:
         raise ReleaseError(
@@ -173,6 +180,11 @@ def expected_local_assets(local_dir: Path, version: str) -> dict[str, Path]:
     return expected
 
 
+def require_real_dir(path: Path, label: str) -> None:
+    if path.is_symlink() or not path.is_dir():
+        raise ReleaseError(f"{label} is missing, non-directory or symlinked: {path}")
+
+
 def regular_bytes(path: Path, label: str) -> bytes:
     if path.is_symlink() or not path.is_file():
         raise ReleaseError(f"{label} is missing, non-regular or symlinked: {path}")
@@ -196,7 +208,10 @@ def validate_staged_merged_layout(
     local_dir: Path, target: str, merged: bytes, signed_app: bytes
 ) -> None:
     """Bind every merged byte to signer-owned staging before a draft can be published."""
+    require_real_dir(local_dir, "local Release directory")
+    require_real_dir(local_dir / "_fw", "staged _fw directory")
     stage = local_dir / "_fw" / target
+    require_real_dir(stage, f"{target} staged directory")
     boot = regular_bytes(stage / "bootloader.bin", f"{target} staged bootloader")
     partition = regular_bytes(stage / "partition-table.bin", f"{target} staged partition table")
     otadata = regular_bytes(stage / "ota_data_initial.bin", f"{target} staged otadata")
@@ -240,7 +255,10 @@ def validate_local_relationships(
     expected_public_key_digest: bytes | None = None,
 ) -> None:
     """Bind aliases, complete merged layouts and ELF checksums before publication."""
+    require_real_dir(local_dir, "local Release directory")
+    require_real_dir(local_dir / "dist", "local dist directory")
     for target, suffix in TARGETS:
+        require_real_dir(local_dir / "dist" / target, f"{target} dist directory")
         unversioned = local_dir / f"tesla-key-esp32{suffix}.bin"
         versioned = local_dir / f"tesla-key-esp32{suffix}-{version}.bin"
         merged = local_dir / f"tesla-key-esp32{suffix}-{version}-merged.bin"
@@ -644,6 +662,33 @@ def self_test() -> None:
             assert "production signature authority" in str(exc) and "pinned production" in str(exc)
         else:
             raise AssertionError("full Release skipped the supplied production pin")
+
+        # Unhashable asset names must raise ReleaseError instead of TypeError.
+        for bad_name in (["bad"], {"k": 1}, None, 123):
+            bad_names = json.loads(json.dumps(draft))
+            bad_names["assets"][0]["name"] = bad_name
+            try:
+                validate_full_metadata(bad_names, version, source_sha, "draft")
+            except ReleaseError:
+                pass
+            else:
+                raise AssertionError(f"non-string Release asset name was accepted: {bad_name!r}")
+
+        # Symlinked staging or dist directories must fail closed without following symlinks.
+        outside = root / "outside_dir"
+        outside.mkdir()
+        dist_dir = root / "dist"
+        real_dist_dir = root / "dist_real"
+        dist_dir.rename(real_dist_dir)
+        dist_dir.symlink_to(real_dist_dir)
+        try:
+            validate_full_release(draft, root, version, source_sha, "draft")
+        except ReleaseError:
+            pass
+        else:
+            raise AssertionError("symlinked dist directory was accepted")
+        dist_dir.unlink()
+        real_dist_dir.rename(dist_dir)
     print("remote Release/local exact-asset byte contract self-test: PASS")
 
 

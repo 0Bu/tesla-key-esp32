@@ -24,7 +24,10 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import http.client
 import json
+import math
+import os
 import pathlib
 import re
 import stat
@@ -87,16 +90,30 @@ def read_password(args: argparse.Namespace) -> str:
         return value.rstrip("\r\n")
     if args.password_file:
         path = pathlib.Path(args.password_file)
+        if not hasattr(os, "O_NOFOLLOW"):
+            raise ProvisionError("platform has no fail-closed O_NOFOLLOW support")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
         try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-        except OSError as error:
-            raise ProvisionError(f"cannot stat password file {path}: {error}") from error
-        if mode & 0o077:
-            raise ProvisionError(f"password file {path} must not be group/world accessible (use chmod 600)")
-        try:
-            return path.read_text(encoding="utf-8").rstrip("\r\n")
+            fd = os.open(path, flags)
         except OSError as error:
             raise ProvisionError(f"cannot read password file {path}: {error}") from error
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ProvisionError(f"password file {path} must be a regular non-symlink file")
+            mode = stat.S_IMODE(st.st_mode)
+            if mode & 0o077:
+                raise ProvisionError(f"password file {path} must not be group/world accessible (use chmod 600)")
+            if st.st_size > 4096:
+                raise ProvisionError(f"password file {path} exceeds 4096 bytes")
+            raw = os.read(fd, 4097)
+            if len(raw) > 4096:
+                raise ProvisionError(f"password file {path} exceeds 4096 bytes")
+            return raw.decode("utf-8").rstrip("\r\n")
+        except (OSError, UnicodeDecodeError) as error:
+            raise ProvisionError(f"cannot read password file {path}: {error}") from error
+        finally:
+            os.close(fd)
     if not sys.stdin.isatty():
         raise ProvisionError(
             "no interactive terminal for the password prompt; use --password-stdin, "
@@ -131,7 +148,7 @@ def request(
     except urllib.error.HTTPError as error:
         body = error.read().decode("utf-8", "replace")
         raise ProvisionError(f"{path} returned HTTP {error.code}: {body[:300]}") from error
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise ProvisionError(f"cannot reach {base_url}{path}: {error}") from error
 
 
@@ -253,8 +270,8 @@ def main(argv: list[str] | None = None) -> int:
             )
         if not args.url:
             raise ProvisionError("--url is required")
-        if args.timeout <= 0:
-            raise ProvisionError("--timeout must be positive")
+        if not math.isfinite(args.timeout) or args.timeout <= 0:
+            raise ProvisionError("--timeout must be a finite positive number")
         base_url = normalize_base_url(args.url)
         vin = validate_vin(args.vin)
 
@@ -290,7 +307,12 @@ def main(argv: list[str] | None = None) -> int:
 
         if vin:
             if status_body is None:
-                _, status_body = detect_mode(base_url, args.timeout)
+                detected_mode, status_body = detect_mode(base_url, args.timeout)
+                if detected_mode != "lan":
+                    raise ProvisionError(
+                        "--mode lan was requested with --vin, but the device responded as a setup portal; "
+                        "use --mode setup or --mode auto"
+                    )
             current_vin = str((status_body or {}).get("vin", ""))
             if current_vin not in (vin, ""):
                 raise ProvisionError(

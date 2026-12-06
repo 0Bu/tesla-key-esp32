@@ -77,7 +77,7 @@ struct CmdArg {
     CmdArgType  type;
     bool        api_required;  // REST: absent/malformed body is HTTP 400 when true
     bool        mcp_required;  // MCP: absent argument is JSON-RPC -32602 when true
-    int         api_default;   // REST fallback when absent (Int; must lie in [lo,hi])
+    int         api_default;   // REST fallback when absent (Int in [lo,hi], or Bool: 0=false, non-zero=true)
     int         lo, hi;        // Int only: THE shared inclusive validation/schema bounds
 };
 

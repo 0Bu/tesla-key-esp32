@@ -46,11 +46,12 @@ enum Call : size_t { None, Init, Compute, Setup, Update, Finish, Abort };
 inline Call fail_call{None};
 inline unsigned fail_occurrence{1};
 inline psa_status_t fail_status{PSA_ERROR_INSUFFICIENT_MEMORY};
+inline bool initialized{false};
 inline std::array<unsigned, 7> calls{};
 inline psa_status_t injected(Call call) {
     return ++calls[call] == fail_occurrence && fail_call == call ? fail_status : PSA_SUCCESS;
 }
-inline void reset() { calls.fill(0); fail_call = None; fail_occurrence = 1; fail_status = PSA_ERROR_INSUFFICIENT_MEMORY; }
+inline void reset() { calls.fill(0); fail_call = None; fail_occurrence = 1; fail_status = PSA_ERROR_INSUFFICIENT_MEMORY; initialized = false; }
 inline void dispose(psa_hash_operation_t* op) {
 #if !defined(__APPLE__)
     EVP_MD_CTX_free(op->context); op->context = nullptr;
@@ -93,7 +94,11 @@ inline psa_status_t finish(psa_hash_operation_t* op, uint8_t* out, size_t capaci
     return ok ? PSA_SUCCESS : PSA_ERROR_GENERIC_ERROR;
 }
 }
-inline psa_status_t psa_crypto_init() { return ota_hash_fixture::injected(ota_hash_fixture::Init); }
+inline psa_status_t psa_crypto_init() {
+    const auto status = ota_hash_fixture::injected(ota_hash_fixture::Init);
+    if (status == PSA_SUCCESS) ota_hash_fixture::initialized = true;
+    return status;
+}
 inline psa_status_t psa_hash_setup(psa_hash_operation_t* op, psa_algorithm_t algorithm) {
     const auto status = ota_hash_fixture::injected(ota_hash_fixture::Setup);
     return status != PSA_SUCCESS ? status : algorithm != PSA_ALG_SHA_256 ? PSA_ERROR_NOT_SUPPORTED : ota_hash_fixture::begin(op);
@@ -109,6 +114,7 @@ inline psa_status_t psa_hash_finish(psa_hash_operation_t* op, uint8_t* out, size
 inline psa_status_t psa_hash_abort(psa_hash_operation_t* op) {
     const auto status = ota_hash_fixture::injected(ota_hash_fixture::Abort);
     if (status != PSA_SUCCESS) return status;
+    if (!ota_hash_fixture::initialized) return PSA_ERROR_BAD_STATE;
     if (!op) return PSA_ERROR_INVALID_ARGUMENT;
     ota_hash_fixture::dispose(op); return PSA_SUCCESS;
 }

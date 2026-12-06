@@ -615,6 +615,9 @@ bool VehicleController::regenerate_key_native_() {
         case tk::KeyRegenerationResult::PersistFailed:
             ESP_LOGE(TAG, "Failed to persist new private key");
             break;
+        case tk::KeyRegenerationResult::RollbackFailed:
+            ESP_LOGE(TAG, "Failed to restore previous in-memory private key after regeneration failure");
+            break;
     }
     return false;
 }
@@ -701,7 +704,7 @@ bool VehicleController::clear_session_and_cache_() {
                      (int)v, (int)i, (int)p);
             cleanup_ok = false;
         }
-    } else if (!storage_) {
+    } else {
         ESP_LOGE(TAG, "session erase unavailable — no storage adapter");
         cleanup_ok = false;
     }

@@ -267,6 +267,14 @@ def parse_image(
         exponent = struct.unpack_from("<I", block, RSA_E_OFFSET)[0]
         if modulus.bit_length() != 3072 or modulus % 2 == 0 or exponent < 3 or exponent % 2 == 0:
             raise ArtifactError("signed app Secure Boot v2 block is not structurally RSA-3072")
+        rinv = int.from_bytes(block[RSA_RINV_OFFSET:RSA_MPRIME_OFFSET], "little")
+        expected_rinv = (1 << (RSA_BYTES * 8 * 2)) % modulus
+        if rinv != expected_rinv:
+            raise ArtifactError("signed app Secure Boot v2 Montgomery Rinv mismatch")
+        mprime = struct.unpack_from("<I", block, RSA_MPRIME_OFFSET)[0]
+        expected_mprime = (-pow(modulus, -1, 1 << 32)) & 0xFFFFFFFF
+        if mprime != expected_mprime:
+            raise ArtifactError("signed app Secure Boot v2 Montgomery Mprime mismatch")
         key_digest_bytes = hashlib.sha256(block[RSA_N_OFFSET:RSA_PUBLIC_FIELDS_END]).digest()
         public_key_digest = key_digest_bytes.hex()
         if (
@@ -599,6 +607,26 @@ def self_test() -> None:
             assert "out of range" in str(exc)
         else:
             raise AssertionError("out-of-range RSA signature representative (s >= n) was accepted")
+
+        # Corrupted Montgomery Rinv or Mprime with consistent CRC must be rejected.
+        for label, offset, expected_err in (
+            ("Montgomery Rinv", RSA_RINV_OFFSET, "Montgomery Rinv"),
+            ("Montgomery Mprime", RSA_MPRIME_OFFSET, "Montgomery Mprime"),
+        ):
+            bad_mont = bytearray(fake_sign(app.read_bytes()))
+            bad_mont[-SIGNATURE_SECTOR + offset] ^= 1
+            block_start = len(bad_mont) - SIGNATURE_SECTOR
+            crc = zlib.crc32(
+                bad_mont[block_start : block_start + SIGNATURE_DATA_SIZE]
+            ) & 0xFFFFFFFF
+            struct.pack_into("<I", bad_mont, block_start + SIGNATURE_DATA_SIZE, crc)
+            signed.write_bytes(bad_mont)
+            try:
+                validate_set("esp32c6", "1.2.3-test", boot, signed, signed_app=True)
+            except ArtifactError as exc:
+                assert expected_err in str(exc), (label, str(exc))
+            else:
+                raise AssertionError(f"CRC-consistent invalid {label} was accepted")
 
         try:
             validate_set("esp32c3", "1.2.3-test", boot, app, signed_app=False)

@@ -43,4 +43,18 @@ inline ChargingAmpsReadback verify_charging_amps(int requested_amps,
         : ChargingAmpsReadback::Mismatch;
 }
 
+struct ChargingAmpsVerificationState {
+    bool saw_mismatch{false};
+    int  mismatch_amps{0};
+};
+
+inline void note_charging_amps_readback(ChargingAmpsVerificationState& state,
+                                        ChargingAmpsReadback readback,
+                                        int observed_amps) noexcept {
+    if (readback == ChargingAmpsReadback::Mismatch) {
+        state.saw_mismatch = true;
+        state.mismatch_amps = observed_amps;
+    }
+}
+
 }  // namespace tk

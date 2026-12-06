@@ -1347,7 +1347,7 @@ CJSON_CALL_COUNTS = {
     },
     "mcp_server.cpp": {
         "cJSON_GetObjectItemCaseSensitive": 7, "cJSON_IsArray": 1, "cJSON_IsBool": 1,
-        "cJSON_IsNumber": 2, "cJSON_IsObject": 1, "cJSON_IsString": 4,
+        "cJSON_IsNumber": 2, "cJSON_IsObject": 3, "cJSON_IsString": 4,
         "cJSON_IsTrue": 1, "cJSON_Parse": 1,
     },
     "mqtt_json_publish.hpp": {"cJSON_PrintUnformatted": 1, "cJSON_free": 1},
@@ -3652,6 +3652,7 @@ def require_syslog_start_lifetime_contract(syslog_source: str, gate_header: str,
         "start->gate.action()", "tk::SyslogStartAction::Run",
         "tk::SyslogStartAction::Cancel", "QueueHandle_t const queue = start->queue;",
         "xQueueReceive(queue",
+        'set_status(true, reachable, "");',
     ):
         if token not in task:
             raise AssertionError(f"Syslog consumer start/lifetime missing {token!r}")
@@ -3693,10 +3694,13 @@ def require_syslog_start_lifetime_contract(syslog_source: str, gate_header: str,
     for token in (
         "const bool configured = s_configured.load(std::memory_order_acquire);",
         "if (s_config_error.load(std::memory_order_acquire))",
+        "if (s_config_invalid.load(std::memory_order_acquire))",
         "if (!configured) return copy;",
     ):
         if token not in status_fn:
             raise AssertionError(f"syslog_status missing configuration guard {token!r}")
+    require_before("syslog_status guards invalid config before configured check", status_fn,
+                   "if (s_config_invalid.load(std::memory_order_acquire))", "if (!configured) return copy;")
     require_before("syslog_status guards host behind configured", status_fn,
                    "if (!configured) return copy;", "s_cfg_host")
     require_before("syslog_status guards port behind configured", status_fn,
@@ -3933,6 +3937,8 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
     # The boot takes the retrying portal after a stored-credential WiFi failure; the terminal one
     # stays for missing credentials and for a rollback that could not be persisted.
     boot = " ".join(main_source.split())
+    if "if (setup_portal_required && (safe_mode || vin_txn_action != tk::VinTransitionJournalAction::Recover))" not in boot:
+        raise AssertionError("safe_mode with armed VIN recovery must enter setup portal instead of falling through")
     if boot.count("provisioning_run_with_retry(config_store);") != 2:
         raise AssertionError("the boot must recover both missing-WiFi Ethernet and stored-WiFi failures")
     wired_start = boot.find("if (!on_wire && ssid.empty()) {")
@@ -4323,14 +4329,14 @@ def require_ble_callback_lock_contract(ble_source: str) -> None:
         "has_gap_link_": "87be523038b9d7843373203c7d307a6946e2bad88340360a926cfaef0caf3508",
         "note_connectable_": "f22081647b1c6b17e884c21a5173fb45ba567dbefa0a3dbdc8cfdec519e6931a",
         "note_scan_": "0bc069b1372559facfd9e3e2adb29a307f1332d2de58d80c7f60042cf57e44b3",
-        "on_chr_disc": "7fa70d6336a92095a0f87b939d52abd8c9503255af4e63bf9c8ca7164dce7f1e",
-        "on_dsc_disc": "dd3ef49c2981c910aa390a91ce1b3ccd2c1743d27ccf7a3436aa3c9b0d20ba21",
-        "on_gap_event": "d5c681cb957087f40c062b3df6ff808f70358f0a316941fabbaa0c22c8f0bd56",
+        "on_chr_disc": "bddd4660fe5756014abaa7c6d57bcc7c568f4d9c5e59d146a3bd3b4303ff4dc0",
+        "on_dsc_disc": "b4514854d228e2cef2eddd18559c7fe7b566720fdcc8eb817a57bb3b0b1d7545",
+        "on_gap_event": "5c1528cb23992c9e22e353cab91b0540ebf91d4b213198cae72ad5440c065340",
         "on_mtu_exchange": "28a7ad2c78f9efd5f6f9a53b31c53ec7a51c79b0c6e2431837c79f752c4dc520",
         "on_reset": "3f02e13ba5fa83ab0b03536e060f2d87f35cb85e86ea2a9c6b8d1c1c4c5c8ca8",
         "on_scan_timeout": "7611bc6220fd5cc504a1f6b3b0503645a304f5ee97d32c47b91b22486f1fce95",
         "on_subscribe_write": "f84fe37b173118e86bdc581d914408b15d6bd19c567a786cf29358f622596e07",
-        "on_svc_disc": "77cd5b3c710eddaba67c822084dca5bee1a39de1028fd5d330b30823d0dae50f",
+        "on_svc_disc": "67043775eeefab3a0243b939b4eb34cb44ddea7b9f6513f56fa3ae30965cd606",
         "on_sync": "7c8b104bd654a1ac3a460c0764aa100d2ef356eead442851ae6729ad4b9266bc",
         "start_scan_locked_": "dc77ea2efcace7cab37dac8b6db12eef2035190ccad8c9bd09c8b4293d049ce9",
         "subscribe_notify_": "315c4be89167ac13b5f5edd5c845b9da41f255498fb81e9512d7377db0fa26d2",
@@ -4905,7 +4911,7 @@ def require_provisioning_body_contract(
     required_save_tokens = (
         "static constexpr size_t kSaveBodyMaxBytes = 1024;",
         "std::array<char, kSaveBodyMaxBytes + 1> body{};",
-        "tk::http_body_fits_buffer(static_cast<size_t>(len), body.size())",
+        "tk::http_body_fits_buffer(raw_len, body.size())",
         "tk::http_body_read(body.data(), body.size(), len,",
         "got < 0 || got != len",
         "tk::http_body_has_embedded_nul(body.data(), static_cast<size_t>(got))",

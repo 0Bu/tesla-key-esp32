@@ -69,8 +69,9 @@ Effect RawWriter::begin(void* p) noexcept {
     if (!s.partition_ || s.handle_ || s.uncertain_) return Effect::Failed;
     if (!s.policy_.direct_upload) {
         auto status = psa_crypto_init();
+        if (status != PSA_SUCCESS) return hash_error(status);
         s.hash_live_ = true; // Even a failed setup is explicitly aborted before lease release.
-        if (status == PSA_SUCCESS) status = psa_hash_setup(&s.hash_, PSA_ALG_SHA_256);
+        status = psa_hash_setup(&s.hash_, PSA_ALG_SHA_256);
         if (status != PSA_SUCCESS) return hash_error(status);
     }
     // At this pin a failing begin may already publish a registered handle. Retain it for abort.

@@ -145,7 +145,11 @@ if any(not isinstance(x,str) for x in workdirs) or len(dict.fromkeys(workdirs))>
 else:
     workdir=workdirs[0] if workdirs else ""
     if workdir:
-        cwd=os.path.abspath(os.path.join(cwd or os.getcwd(),workdir))
+        if cwd or os.path.isabs(workdir):
+            cwd=os.path.abspath(os.path.join(cwd,workdir))
+        else:
+            error=error or "relative workdir without base cwd"
+            cwd=""
 for field in (tool,command,cwd,error):
     if "\x00" in field:
         raise SystemExit(2)
@@ -164,6 +168,7 @@ if [ -n "$payload" ]; then
   fi
   fields=(); i=0
   while IFS= read -r -d '' field; do fields[$i]="$field"; i=$((i + 1)); done <"$tmp/merge.fields"
+  [ "$i" -eq 7 ] || { echo "BLOCKED: malformed merge hook payload." >&2; exit 2; }
   merge_action="${fields[0]:-}"
   merge_selector="${fields[1]:-}"
   merge_cwd="${fields[2]:-}"
@@ -197,10 +202,18 @@ if [ -n "$payload" ]; then
     fi
     basic=(); i=0
     while IFS= read -r -d '' field; do basic[$i]="$field"; i=$((i + 1)); done <"$tmp/basic.fields"
+    [ "$i" -eq 4 ] || { echo "BLOCKED: malformed hook payload." >&2; exit 2; }
     tool="${basic[0]:-}"; cmd="${basic[1]:-}"; payload_cwd="${basic[2]:-}"; basic_error="${basic[3]:-}"
     [ -z "$basic_error" ] || { echo "BLOCKED: $basic_error" >&2; exit 2; }
-    tool_lower="$(printf '%s' "$tool" | tr '[:upper:]' '[:lower:]')"
+    tool_lower="$(printf '%s' "$tool" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
     case "$tool_lower" in
+      mcp__*) tool_match="$tool_lower" ;;
+      *)
+        tool_match="${tool_lower##*.}"
+        tool_match="${tool_match##*::}"
+        ;;
+    esac
+    case "$tool_match" in
       bash|exec_command|shell|shell_command|run_command)
         [ -n "$cmd" ] || { echo "BLOCKED: shell hook payload has no command." >&2; exit 2; }
         records="$(gate_bash_actions "$cmd")"
@@ -222,7 +235,7 @@ if [ -n "$payload" ]; then
         fi
         ;;
       mcp__*)
-        if printf '%s' "$tool_lower" | grep -Eq '(create_pull_request|push_files|merge|enqueue|queue|auto_merge)'; then
+        if printf '%s' "$tool_match" | grep -Eq '(create_pull_request|push_files|merge|enqueue|queue|auto_merge)'; then
           echo "BLOCKED: MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path." >&2
           exit 2
         fi
@@ -416,11 +429,16 @@ PY
         exit 2
       fi
     fi
-    if printf '%s\n' "$(cat "$files_file")" | gate_vehicle_command_relevant; then
+    vehicle_relevant_rc=0
+    printf '%s\n' "$(cat "$files_file")" | gate_vehicle_command_relevant || vehicle_relevant_rc=$?
+    if [ "$vehicle_relevant_rc" -eq 0 ]; then
       record_ok "$body" vehicle-command-audit "$head_sha" || {
         echo "BLOCKED: vehicle-command-relevant merge/check requires one current top-level \$vehicle-command-audit record for $head_sha." >&2
         exit 2
       }
+    elif [ "$vehicle_relevant_rc" -ne 1 ]; then
+      echo "BLOCKED: vehicle-command relevance check failed (exit code $vehicle_relevant_rc)." >&2
+      exit 2
     fi
     ;;
   *) echo "BLOCKED: internal PR-gate action classification failed." >&2; exit 2 ;;

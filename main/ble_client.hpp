@@ -300,6 +300,7 @@ private:
     std::atomic<uint32_t> terminate_pending_generation_{tk::ble::kNoReadyGeneration};
     std::atomic<uint16_t> pending_terminate_handle_{BLE_HS_CONN_HANDLE_NONE};
     std::atomic<bool> scan_pending_{false};
+    std::atomic<bool> disc_complete_pending_{false};
     std::atomic<int64_t> connect_started_us_{0};
     std::atomic<bool> cancel_connect_pending_{false};
     std::atomic<uint32_t> terminate_enotconn_streak_{0};
@@ -326,7 +327,6 @@ private:
     uint16_t svc_start_handle_{0};
     uint16_t svc_end_handle_{0};
 
-    bool       has_target_{false};
     std::array<char, 18> peer_addr_{};
     // Precomputed before NimBLE starts. The host callback compares fixed buffers only; the
     // pinned tesla-ble VIN helper allocates a std::string even through its const-char overload.

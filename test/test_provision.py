@@ -213,6 +213,45 @@ class ProvisionTests(unittest.TestCase):
         self.assertNotIn("NVS was not overwritten", stdout.getvalue())
         self.assertNotIn("is rebooting", stdout.getvalue())
 
+    def test_http_exception_timeout_validation_symlink_and_setup_mode_guard(self):
+        import http.client
+
+        with mock.patch("urllib.request.urlopen", side_effect=http.client.RemoteDisconnected("closed")):
+            with self.assertRaises(provision.ProvisionError):
+                provision.request("http://device", "/status")
+
+        for bad_timeout in ("nan", "inf", "-inf", "0"):
+            with self.subTest(timeout=bad_timeout), mock.patch.object(provision, "request") as request:
+                rc = provision.main(
+                    ["--url", "http://device", "--mode", "lan", "--ssid", "wifi", "--open-network",
+                     f"--timeout={bad_timeout}"]
+                )
+                self.assertEqual(rc, 2)
+                request.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            secret = pathlib.Path(temp_dir, "pass")
+            secret.write_text("secret123\n", encoding="utf-8")
+            secret.chmod(0o600)
+            link = pathlib.Path(temp_dir, "link")
+            link.symlink_to(secret)
+            args = provision.build_parser().parse_args(
+                ["--url", "http://device", "--ssid", "wifi", "--password-file", str(link)]
+            )
+            with self.assertRaises(provision.ProvisionError):
+                provision.read_password(args)
+
+        stderr = io.StringIO()
+        with mock.patch.object(provision, "request", return_value=("<html>Setup</html>", "text/html")) as req, \
+                mock.patch("sys.stderr", stderr):
+            rc = provision.main(
+                ["--url", "http://device", "--mode", "lan", "--ssid", "wifi", "--open-network",
+                 "--vin", "5YJ3E1EA1JF000001"]
+            )
+        self.assertEqual(rc, 2)
+        self.assertEqual(req.call_count, 1)
+        self.assertIn("setup portal", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

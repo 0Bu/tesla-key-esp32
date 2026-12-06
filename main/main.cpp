@@ -581,7 +581,7 @@ extern "C" void app_main() {
     // purely by adding a transport. The VIN is then set over the LAN like any other setting.
     const bool setup_portal_required = ssid.empty() && !have_wire;
     if (setup_portal_required &&
-        vin_txn_action != tk::VinTransitionJournalAction::Recover) {
+        (safe_mode || vin_txn_action != tk::VinTransitionJournalAction::Recover)) {
         ESP_LOGW(TAG, "No WiFi configured — starting setup portal (join WiFi '%s')",
                  "tesla-key-esp32-setup");
         provisioning_run(config_store);  // never returns; reboots on save

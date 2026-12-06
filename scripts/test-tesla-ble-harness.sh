@@ -37,8 +37,11 @@ mkdir -p "$BUILD_DIR/obj" "$CACHE_DIR"
 
 # Fetch one exact commit (a moving branch would let the host crypto drift from the firmware's).
 fetch_commit_or_fail() {
-    local name="$1" commit="$2" url="$3" dest="$4"
-    if [ -d "$dest" ] && [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$commit" ]; then
+    local name="$1" commit="$2" url="$3" dest="$4" status_out
+    if [ -d "$dest" ] &&
+       [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$commit" ] &&
+       status_out="$(git -C "$dest" status --porcelain --untracked-files=all 2>/dev/null)" &&
+       [ -z "$status_out" ]; then
         return 0
     fi
     rm -rf "$dest"
@@ -121,7 +124,20 @@ fetch_commit_or_fail "espressif/mbedtls" "$MBEDTLS_REF" "https://github.com/espr
 # for those two ESP-IDF port headers on the host.
 command -v cmake >/dev/null 2>&1 || { echo "[harness] ERROR: cmake is required to build Mbed TLS 4" >&2; exit 1; }
 MBEDTLS_BUILD="$BUILD_DIR/mbedtls-$MBEDTLS_REF"
-if [ ! -f "$MBEDTLS_BUILD/tf-psa-crypto/core/libtfpsacrypto.a" ]; then
+MBEDTLS_BUILD_KEY="$(python3 -c '
+import hashlib, pathlib, sys
+cc, ref, stub_dir = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3])
+h = hashlib.sha256()
+h.update(f"cc={cc}\nref={ref}\n".encode())
+if stub_dir.is_dir():
+    for path in sorted(p for p in stub_dir.rglob("*") if p.is_file()):
+        rel = path.relative_to(stub_dir).as_posix()
+        h.update(rel.encode() + b"\0" + path.read_bytes() + b"\0")
+print(h.hexdigest())
+' "$CC" "$MBEDTLS_REF" "$ROOT_DIR/test/stubs/mbedtls-idf")"
+if [ ! -f "$MBEDTLS_BUILD/tf-psa-crypto/core/libtfpsacrypto.a" ] ||
+   [ ! -f "$MBEDTLS_BUILD/.build-key" ] ||
+   [ "$(cat "$MBEDTLS_BUILD/.build-key" 2>/dev/null)" != "$MBEDTLS_BUILD_KEY" ]; then
     echo "[harness] Building Mbed TLS 4 / TF-PSA-Crypto..."
     rm -rf "$MBEDTLS_BUILD"
     cmake -S "$MBEDTLS_DIR" -B "$MBEDTLS_BUILD" -DCMAKE_BUILD_TYPE=Release \
@@ -129,6 +145,7 @@ if [ ! -f "$MBEDTLS_BUILD/tf-psa-crypto/core/libtfpsacrypto.a" ]; then
         -DGEN_FILES=OFF -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF \
         -DMBEDTLS_FATAL_WARNINGS=OFF -DTF_PSA_CRYPTO_FATAL_WARNINGS=OFF >/dev/null
     cmake --build "$MBEDTLS_BUILD" --target tfpsacrypto -j "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)" >/dev/null
+    printf '%s\n' "$MBEDTLS_BUILD_KEY" > "$MBEDTLS_BUILD/.build-key"
 fi
 MBEDTLS_LIB="$MBEDTLS_BUILD/tf-psa-crypto/core/libtfpsacrypto.a"
 MBEDTLS_INC="-I $MBEDTLS_DIR/include -I $MBEDTLS_DIR/tf-psa-crypto/include -I $MBEDTLS_DIR/tf-psa-crypto/drivers/builtin/include"
@@ -167,6 +184,7 @@ for f in "$TB_DIR"/src/*.cpp; do
     fi
 done
 
+rm -f "$BUILD_DIR/libtb.a"
 ar rcs "$BUILD_DIR/libtb.a" "$TB_OBJ_DIR"/*.o "$NANOPB_OBJ_DIR"/*.o
 
 echo "[harness] Compiling test_tesla_ble_harness..."

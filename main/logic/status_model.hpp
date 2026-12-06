@@ -90,7 +90,7 @@ struct Inputs {
     // it out of the ?redact=1 list entirely.
     bool        eth_link{false};
     int         eth_speed_mbps{0};      // 10 or 100; 0 = not reported
-    bool        eth_full_duplex{false};
+    std::optional<bool> eth_full_duplex;
 
     // MQTT / HA bridge.
     bool        mqtt_configured{false}, mqtt_connected{false}, mqtt_tls{false};
@@ -266,7 +266,7 @@ inline void emit_status(const Inputs& in, E& e) {
         // Omitted rather than reported as 0: the PHY may not have negotiated yet, and "0 Mbit"
         // is a claim about the link rather than an admission that we did not read it.
         if (in.eth_speed_mbps > 0) e.num("speed", in.eth_speed_mbps);
-        e.boolean("full_duplex", in.eth_full_duplex);
+        if (in.eth_full_duplex.has_value()) e.boolean("full_duplex", *in.eth_full_duplex);
         e.obj_end();
     }
 

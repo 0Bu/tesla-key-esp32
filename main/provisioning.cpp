@@ -204,8 +204,8 @@ static void portal_save_continue(PortalSaveContext& context) noexcept {
 
 static esp_err_t save_post_impl(httpd_req_t* req, PortalSaveContext& context) {
     static constexpr size_t kSaveBodyMaxBytes = 1024;
-    const int len = req->content_len;
-    if (len <= 0) {
+    const size_t raw_len = req->content_len;
+    if (raw_len == 0) {
         (void)portal_save_send(req, context, "400 Bad Request", "text/plain", "empty form");
         return ESP_FAIL;
     }
@@ -213,10 +213,11 @@ static esp_err_t save_post_impl(httpd_req_t* req, PortalSaveContext& context) {
     // Fixed stack storage: the full 1024-byte wire limit plus one mandatory terminator byte.
     // A 1025-byte Content-Length is rejected before recv, so the terminator never leaves the array.
     std::array<char, kSaveBodyMaxBytes + 1> body{};
-    if (!tk::http_body_fits_buffer(static_cast<size_t>(len), body.size())) {
+    if (!tk::http_body_fits_buffer(raw_len, body.size())) {
         (void)portal_save_send(req, context, "400 Bad Request", "text/plain", "oversized form");
         return ESP_FAIL;
     }
+    const int len = static_cast<int>(raw_len);
     // Reassemble the whole body: httpd_req_recv may return only the first TCP segment, so a single
     // recv could persist a truncated ssid/pass/vin. Loop until content_len (absolute deadline) —
     // logic/http_body.hpp. The reader writes the terminator only after all `len` bytes arrive.

@@ -209,4 +209,8 @@ foreach(crash_arch IN ITEMS xtensa riscv)
     add_test(NAME ${crash_target} COMMAND ${crash_target})
 endforeach()
 
+if(NOT Python3_Interpreter_FOUND)
+    message(FATAL_ERROR "host tests require Python3")
+endif()
+
 include(${CMAKE_CURRENT_SOURCE_DIR}/config_repair_backend.cmake)

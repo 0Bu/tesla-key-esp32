@@ -15,6 +15,7 @@ NvsStorageAdapter::~NvsStorageAdapter() {
 }
 
 bool NvsStorageAdapter::initialize() {
+    if (initialized_) return true;
     if (ns_kind_ == tk::nvs_contract::Namespace::Unknown) {
         ESP_LOGE(TAG, "refusing unregistered NVS namespace");
         return false;

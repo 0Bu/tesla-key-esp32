@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -103,7 +104,10 @@ public:
         }
 
         // 2. Hard safety ceiling to protect against heap runaway (with integer overflow check)
-        const size_t kMaxBufferSize = kHeaderSize + max_payload_ + 512;
+        constexpr size_t kOverhead = kHeaderSize + 512;
+        const size_t kMaxBufferSize = max_payload_ > (std::numeric_limits<size_t>::max() - kOverhead)
+            ? std::numeric_limits<size_t>::max()
+            : (max_payload_ + kOverhead);
         if (len > kMaxBufferSize || buffer_.size() > kMaxBufferSize - len) {
             const size_t dropped = buffer_.size() + len;
             buffer_.clear();

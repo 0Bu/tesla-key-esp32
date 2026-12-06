@@ -36,7 +36,7 @@ Repository consumers admit the already selected nanopb commit before IDF compone
 and before incremental component compilation. The native harness uses complete exact-commit
 pristine caches and a separately verified Tesla patch work copy. The
 [Development source/cache contract](../DEVELOPMENT.md#exact-dependency-source-admission) owns the
-failure and offline rules. This is a build-provenance boundary: the Tesla pin, five patch bytes,
+failure and offline rules. This is a build-provenance boundary: the Tesla pin, five active patch digests,
 seven nanopb runtime digests, generated protocol bytes and wire/key/session behavior are unchanged.
 It does not correct the upstream standalone tag-fetch path or establish hardware acceptance.
 

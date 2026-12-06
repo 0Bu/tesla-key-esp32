@@ -963,15 +963,20 @@ bool net_start_eth() {
     return false;
 }
 
-bool net_eth_phy(int* speed_mbps, bool* full_duplex) {
+bool net_eth_phy(int* speed_mbps, std::optional<bool>* full_duplex) {
     if (!s_eth_lease.load() || !s_eth_handle) return false;
+    bool got_any = false;
     eth_speed_t   sp = ETH_SPEED_10M;
     eth_duplex_t  dx = ETH_DUPLEX_HALF;
-    if (esp_eth_ioctl(s_eth_handle, ETH_CMD_G_SPEED,  &sp) == ESP_OK && speed_mbps)
+    if (speed_mbps && esp_eth_ioctl(s_eth_handle, ETH_CMD_G_SPEED, &sp) == ESP_OK) {
         *speed_mbps = (sp == ETH_SPEED_100M) ? 100 : 10;
-    if (esp_eth_ioctl(s_eth_handle, ETH_CMD_G_DUPLEX_MODE, &dx) == ESP_OK && full_duplex)
+        got_any = true;
+    }
+    if (full_duplex && esp_eth_ioctl(s_eth_handle, ETH_CMD_G_DUPLEX_MODE, &dx) == ESP_OK) {
         *full_duplex = (dx == ETH_DUPLEX_FULL);
-    return true;
+        got_any = true;
+    }
+    return got_any;
 }
 
 #else   // !CONFIG_TESLA_ETH_ENABLED
@@ -979,7 +984,7 @@ bool net_eth_phy(int* speed_mbps, bool* full_duplex) {
 static esp_netif_t* s_eth_netif_ptr() { return nullptr; }
 bool net_eth_probe() { return false; }
 bool net_start_eth() { return false; }
-bool net_eth_phy(int* speed_mbps, bool* full_duplex) {
+bool net_eth_phy(int* speed_mbps, std::optional<bool>* full_duplex) {
     (void)speed_mbps; (void)full_duplex;
     return false;
 }
@@ -1072,6 +1077,15 @@ static GatewaySample gateway_reachable() {
     esp_netif_ip_info_t current_ip{};
     if (esp_netif_get_ip_info(netif, &current_ip) != ESP_OK ||
         current_ip.gw.addr != out.identity.address) return out;
+    static bool s_pending_end_logged = false;
+    if (result == PingProbeResult::PendingEnd) {
+        if (!s_pending_end_logged) {
+            ESP_LOGW(TAG, "watchdog: ping session still waiting for on_ping_end — probe quarantined");
+            s_pending_end_logged = true;
+        }
+    } else {
+        s_pending_end_logged = false;
+    }
     out.usable = true;
     // Only a fully transmitted probe with zero replies is evidence of failure. Setup errors,
     // incomplete transmissions and quarantined generations provide no negative evidence.
@@ -1111,9 +1125,15 @@ static void net_recover(tk::GatewayIdentity sampled) {
             // re-requests DHCP; the event handler re-claims the lease exactly as it does at boot.
             ESP_LOGW(TAG, "watchdog: wired link forwards nothing — restarting the Ethernet MAC");
             if (s_eth_handle) {
-                esp_eth_stop(s_eth_handle);
+                const esp_err_t stop_err = esp_eth_stop(s_eth_handle);
+                if (stop_err != ESP_OK && stop_err != ESP_ERR_INVALID_STATE) {
+                    ESP_LOGE(TAG, "watchdog: esp_eth_stop failed (%s)", esp_err_to_name(stop_err));
+                }
                 vTaskDelay(pdMS_TO_TICKS(200));
-                esp_eth_start(s_eth_handle);
+                const esp_err_t start_err = esp_eth_start(s_eth_handle);
+                if (start_err != ESP_OK) {
+                    ESP_LOGE(TAG, "watchdog: esp_eth_start failed (%s)", esp_err_to_name(start_err));
+                }
             }
             break;
 #endif

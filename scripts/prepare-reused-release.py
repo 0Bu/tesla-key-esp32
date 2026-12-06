@@ -96,29 +96,38 @@ def safe_directory(path: Path, label: str) -> Path:
 
 
 def safe_bytes(path: Path, label: str) -> bytes:
-    """Read a current-build input defensively.
-
-    Release downloads use the stricter directory-fd snapshot boundary below.  This helper remains
-    for signer-owned current-build inputs, which are independently compared with that snapshot.
-    """
+    """Read a current-build input defensively without following a final symlink."""
+    require(hasattr(os, "O_NOFOLLOW"), "platform has no fail-closed O_NOFOLLOW support")
+    flags = os.O_NOFOLLOW | os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        before = path.lstat()
+        fd = os.open(path, flags)
     except OSError as exc:
-        raise ReuseError(f"{label} is missing: {path}: {exc}") from exc
-    require(stat.S_ISREG(before.st_mode) and not stat.S_ISLNK(before.st_mode),
-            f"{label} must be a regular non-symlink: {path}")
-    require(before.st_nlink == 1, f"{label} must not be hard-linked: {path}")
-    require(0 < before.st_size <= MAX_ASSET_BYTES,
-            f"{label} has invalid size {before.st_size}: {path}")
-    data = path.read_bytes()
-    after = path.lstat()
-    require(
-        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
-        == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-        and len(data) == before.st_size,
-        f"{label} changed while being read: {path}",
-    )
-    return data
+        raise ReuseError(f"{label} cannot be opened safely: {path}: {exc}") from exc
+    try:
+        opened = os.fstat(fd)
+        require(stat.S_ISREG(opened.st_mode), f"{label} must be a regular non-symlink: {path}")
+        require(opened.st_nlink == 1, f"{label} must not be hard-linked: {path}")
+        require(
+            0 < opened.st_size <= MAX_ASSET_BYTES,
+            f"{label} has invalid size {opened.st_size}: {path}",
+        )
+        chunks: list[bytes] = []
+        remaining = opened.st_size + 1
+        while remaining:
+            chunk = os.read(fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        after = os.fstat(fd)
+        require(
+            _stat_identity(opened) == _stat_identity(after) and len(data) == opened.st_size,
+            f"{label} changed while being read: {path}",
+        )
+        return data
+    finally:
+        os.close(fd)
 
 
 def _stat_identity(info: os.stat_result) -> tuple[int, int, int, int, int, int]:
@@ -146,7 +155,7 @@ def read_snapshot_asset(directory_fd: int, name: str) -> bytes:
         0 < named.st_size <= MAX_ASSET_BYTES,
         f"{label} has invalid size {named.st_size}: {name}",
     )
-    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
         asset_fd = os.open(name, flags, dir_fd=directory_fd)
     except OSError as exc:
@@ -967,7 +976,7 @@ def main() -> int:
             "release_json, download_dir, artifact_root, output, --version and --source-sha are required"
         )
     try:
-        release = json.loads(args.release_json.read_text(encoding="utf-8"))
+        release = json.loads(safe_bytes(args.release_json, "release JSON").decode("utf-8"))
         count = validate_and_stage(
             release,
             args.download_dir,

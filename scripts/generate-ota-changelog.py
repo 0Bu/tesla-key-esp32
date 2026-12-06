@@ -553,6 +553,33 @@ def read_validated_document(path: Path, version: str) -> bytes:
     return raw
 
 
+def write_validated_output(output_path: Path, payload: str) -> None:
+    if output_path.is_symlink():
+        raise ChangelogError(f"refusing to write changelog to symlink: {output_path}")
+    tmp_name: str | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=output_path.parent,
+            prefix=f".{output_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_name = handle.name
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, output_path)
+    except OSError as exc:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise ChangelogError(f"failed to write {output_path}: {exc}") from exc
+
+
 def validate_document(path: Path, version: str) -> None:
     read_validated_document(path, version)
 
@@ -600,6 +627,17 @@ def self_test_document_reader() -> None:
                 raise AssertionError("changing local changelog was admitted")
         path.write_bytes(raw)
         assert read_validated_document(path, version) == raw
+        # Writing changelog output must refuse symlinks before overwriting.
+        out_link = root / "out_symlink.json"
+        out_link.symlink_to(path)
+        assert out_link.is_symlink()
+        try:
+            write_validated_output(out_link, raw.decode("utf-8"))
+        except ChangelogError:
+            pass
+        else:
+            raise AssertionError("symlinked changelog output target was accepted")
+        assert path.read_bytes() == raw
 
 
 def main() -> int:
@@ -640,7 +678,11 @@ def main() -> int:
     if len(payload.encode("utf-8")) > MAX_DOCUMENT_BYTES:
         print("generate-ota-changelog: document exceeds firmware fetch budget", file=sys.stderr)
         return 1
-    args.output.write_text(payload, encoding="utf-8")
+    try:
+        write_validated_output(args.output, payload)
+    except ChangelogError as exc:
+        print(f"generate-ota-changelog: {exc}", file=sys.stderr)
+        return 1
     print(
         f"generated {args.channel} changelog for {args.version}: "
         f"{len(document['changelog'].splitlines())} item(s), {len(payload.encode('utf-8'))} bytes"

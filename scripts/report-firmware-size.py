@@ -275,9 +275,7 @@ def measured_maxima(memory: MemoryUsage, image: ImageUsage) -> dict[str, int]:
     }
 
 
-def baseline_failures(
-    memory: MemoryUsage, image: ImageUsage, budget: dict[str, Any]
-) -> list[str]:
+def identity_failures(memory: MemoryUsage, budget: dict[str, Any]) -> list[str]:
     failures: list[str] = []
     if memory.model != budget["memoryModel"]:
         failures.append(f"memory model changed from {budget['memoryModel']} to {memory.model}")
@@ -287,6 +285,13 @@ def baseline_failures(
     ):
         if actual != budget[key]:
             failures.append(f"{label} changed: baseline={budget[key]} actual={actual}")
+    return failures
+
+
+def baseline_failures(
+    memory: MemoryUsage, image: ImageUsage, budget: dict[str, Any]
+) -> list[str]:
+    failures = identity_failures(memory, budget)
     measured = measured_maxima(memory, image)
     for key in BASELINE_MAXIMA:
         if measured[key] > budget[key]:
@@ -315,7 +320,8 @@ def updated_budget(
 ) -> dict[str, Any]:
     """Return a new baseline entry after a reviewed size change; never mutates `budget`.
 
-    raise:   every maximum becomes max(old, measured), so a baseline can only grow.
+    raise:   every maximum becomes max(old, measured), so a baseline can only grow;
+             memory model and capacity changes are refused.
     tighten: every maximum becomes the measured value, but only for a build that passes the
              current baseline, so a reduction is locked in and growth or a changed capacity or
              memory model is refused.
@@ -334,6 +340,11 @@ def updated_budget(
             )
         maxima = measured
     else:
+        failures = identity_failures(memory, budget)
+        if failures:
+            raise ValueError(
+                f"refusing to raise firmware size baseline for {target}: " + "; ".join(failures)
+            )
         maxima = {key: max(budget[key], measured[key]) for key in BASELINE_MAXIMA}
     updated = {key: maxima.get(key, budget[key]) for key in budget}
     require_budget_invariants(updated, target)
@@ -573,20 +584,21 @@ def check_baseline_update(
     for key in BASELINE_MAXIMA:
         assert MAXIMUM_LABELS[key] in message, f"tighten refusal omits {key}: {message}"
     # ... and so is a changed memory model or capacity, even for an otherwise smaller build.
-    for changed, expected_message in (
-        (dataclasses.replace(memory, model="unified"), "memory model changed"),
-        (
-            dataclasses.replace(memory, static_capacity=memory.static_capacity + 1),
-            "static RAM capacity changed",
-        ),
-        (
-            dataclasses.replace(memory, iram_capacity=memory.iram_capacity + 1),
-            "IRAM capacity changed",
-        ),
-    ):
-        message = refusal(lambda: update(roomy, changed, image, "tighten"))
-        assert expected_message in message, f"tighten accepted an identity change: {message}"
-        assert roomy == roomy_before, "refused tighten mutated its input budget (identity)"
+    for mode in UPDATE_MODES:
+        for changed, expected_message in (
+            (dataclasses.replace(memory, model="unified"), "memory model changed"),
+            (
+                dataclasses.replace(memory, static_capacity=memory.static_capacity + 1),
+                "static RAM capacity changed",
+            ),
+            (
+                dataclasses.replace(memory, iram_capacity=memory.iram_capacity + 1),
+                "IRAM capacity changed",
+            ),
+        ):
+            message = refusal(lambda changed=changed, mode=mode: update(roomy, changed, image, mode))
+            assert expected_message in message, f"{mode} accepted an identity change: {message}"
+            assert roomy == roomy_before, f"refused {mode} mutated its input budget (identity)"
 
     # Any other mode is an error, never a silent raise or tighten.
     for invalid_mode in ("shrink", "", "RAISE", None):
@@ -644,13 +656,26 @@ def baseline_update_self_test(
         return updated_budget(budget, mem, img, mode)
 
     def tighten_ignores_identity(budget, mem, img, mode):
-        masked = dataclasses.replace(
-            mem,
-            model=budget["memoryModel"],
-            static_capacity=budget["staticCapacity"],
-            iram_capacity=budget["iramCapacity"],
-        )
-        return updated_budget(budget, masked, img, mode)
+        if mode == "tighten":
+            masked = dataclasses.replace(
+                mem,
+                model=budget["memoryModel"],
+                static_capacity=budget["staticCapacity"],
+                iram_capacity=budget["iramCapacity"],
+            )
+            return updated_budget(budget, masked, img, mode)
+        return updated_budget(budget, mem, img, mode)
+
+    def raise_ignores_identity(budget, mem, img, mode):
+        if mode == "raise":
+            masked = dataclasses.replace(
+                mem,
+                model=budget["memoryModel"],
+                static_capacity=budget["staticCapacity"],
+                iram_capacity=budget["iramCapacity"],
+            )
+            return updated_budget(budget, masked, img, mode)
+        return updated_budget(budget, mem, img, mode)
 
     def tighten_names_first_only(budget, mem, img, mode):
         try:
@@ -675,6 +700,7 @@ def baseline_update_self_test(
         "raise lowers maxima": raise_that_lowers,
         "tighten skips the growth refusal": tighten_without_refusal,
         "tighten ignores a capacity or memory model change": tighten_ignores_identity,
+        "raise ignores a capacity or memory model change": raise_ignores_identity,
         "tighten refusal names only the first metric": tighten_names_first_only,
         "update mutates and returns its input budget": mutates_input,
         "unknown mode is treated as raise": unknown_mode_is_raise,
@@ -1057,6 +1083,39 @@ def self_test() -> None:
             assert "schemaVersion 2" in str(exc)
         else:
             raise AssertionError("legacy firmware-size baseline schema was accepted")
+
+        # mode="raise" must also refuse memory model and capacity identity changes.
+        mem_ok = memory_usage(fixture, "esp32")
+        img_ok = image_usage(fixture, "esp32", 180000)
+        for bad_budget in (
+            {**budget, "memoryModel": "unified"},
+            {**budget, "staticCapacity": budget["staticCapacity"] + 1},
+            {**budget, "iramCapacity": budget["iramCapacity"] + 1},
+        ):
+            try:
+                updated_budget(bad_budget, mem_ok, img_ok, "raise", target="esp32")
+            except ValueError as exc:
+                assert "refusing to raise firmware size baseline" in str(exc), exc
+            else:
+                raise AssertionError("raise mode accepted a baseline identity change")
+
+        bad_json = pathlib.Path(temp_dir) / "bad.json"
+        bad_json.write_text("{", encoding="utf-8")
+        app_bin = pathlib.Path(temp_dir) / "app.bin"
+        app_bin.write_bytes(b"\x00" * 16)
+        old_argv = sys.argv
+        try:
+            sys.argv = [
+                "report-firmware-size.py",
+                "--idf-size", str(bad_json),
+                "--unsigned-app", str(app_bin),
+                "--projected-signed-size", "200704",
+                "--policy-limit", "204800",
+                "--target", "esp32",
+            ]
+            assert main() == 1
+        finally:
+            sys.argv = old_argv
     print("firmware-size report self-test: PASS")
 
 
@@ -1082,37 +1141,41 @@ def main() -> int:
         args.target,
     ):
         parser.error("all size inputs are required unless --self-test is used")
-    data = json.loads(args.idf_size.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError("ESP-IDF size report root must be an object")
-    if args.target not in TARGETS:
-        raise ValueError(f"unsupported target: {args.target}")
     if args.enforce_budget and args.budget_baseline is None:
         parser.error("--enforce-budget requires --budget-baseline")
-    budget = load_budget(args.budget_baseline, args.target) if args.budget_baseline else None
-    unsigned_size = args.unsigned_app.stat().st_size
-    pad_bytes = secure_pad_bytes(args.unsigned_app.read_bytes())
-    print(
-        render(
-            data,
-            unsigned_size,
-            args.projected_signed_size,
-            args.policy_limit,
-            args.target,
-            budget,
-            pad_bytes,
-        ),
-        end="",
-    )
-    if args.projected_signed_size > args.policy_limit:
-        print("projected signed application exceeds policy limit", file=sys.stderr)
-        return 1
-    if args.enforce_budget and budget is not None:
-        failures = budget_failures(data, args.target, unsigned_size, budget)
-        if failures:
-            for failure in failures:
-                print(f"firmware size baseline failed: {failure}", file=sys.stderr)
+    try:
+        data = json.loads(args.idf_size.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("ESP-IDF size report root must be an object")
+        if args.target not in TARGETS:
+            raise ValueError(f"unsupported target: {args.target}")
+        budget = load_budget(args.budget_baseline, args.target) if args.budget_baseline else None
+        unsigned_size = args.unsigned_app.stat().st_size
+        pad_bytes = secure_pad_bytes(args.unsigned_app.read_bytes())
+        print(
+            render(
+                data,
+                unsigned_size,
+                args.projected_signed_size,
+                args.policy_limit,
+                args.target,
+                budget,
+                pad_bytes,
+            ),
+            end="",
+        )
+        if args.projected_signed_size > args.policy_limit:
+            print("projected signed application exceeds policy limit", file=sys.stderr)
             return 1
+        if args.enforce_budget and budget is not None:
+            failures = budget_failures(data, args.target, unsigned_size, budget)
+            if failures:
+                for failure in failures:
+                    print(f"firmware size baseline failed: {failure}", file=sys.stderr)
+                return 1
+    except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+        print(f"firmware size report failed: {exc}", file=sys.stderr)
+        return 1
     return 0
 
 

@@ -3,6 +3,8 @@
 #include "esp_netif.h"
 #include "logic/net_link.hpp"
 
+#include <optional>
+
 // The firmware's ONE network-transport seam. Everything above it — the HTTP server, MQTT,
 // Syslog, mDNS, SNTP and OTA — asks these questions and never touches
 // esp_wifi (or, from the Ethernet backend, esp_eth) directly.
@@ -96,10 +98,10 @@ unsigned net_reconnect_count();
 // must not re-derive that gate themselves.
 bool net_wifi_signal(int* rssi_dbm, char* ssid);
 
-// The Ethernet PHY's negotiated speed (10 / 100 Mbit) and duplex. Returns false — leaving
-// both outputs untouched — unless Ethernet currently carries the lease. Surfaced as
-// /status.eth; either pointer may be null.
-bool net_eth_phy(int* speed_mbps, bool* full_duplex);
+// The Ethernet PHY's negotiated speed (10 / 100 Mbit) and duplex. Returns true if at least
+// one requested PHY property was read (leaving unreadable or unrequested outputs untouched).
+// Surfaced as /status.eth; either pointer may be null.
+bool net_eth_phy(int* speed_mbps, std::optional<bool>* full_duplex);
 
 // The WiFi AP's advertised 802.11 generation ("Wi-Fi 6", "802.11g", …), or nullptr when no
 // WiFi lease is held or the station record cannot be read. Surfaced as /status.wifi.std.

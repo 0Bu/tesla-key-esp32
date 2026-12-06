@@ -423,7 +423,7 @@ static void sdk_and_owner_tests() {
     CHECK(s_operation_gate.state()==Owner::Ota); CHECK(s_operation_gate.finish(Owner::Ota));
 }
 
-struct httpd_req_t { const char* input; int content_len; size_t cursor{}; };
+struct httpd_req_t { const char* input; size_t content_len; size_t cursor{}; };
 static bool readable_cfg, write_ok, throw_write, receive_failure, throw_restart;
 static int writes, restarts, transport_calls, status_attempts, fail_transport;
 static std::string wire;
@@ -501,7 +501,7 @@ static void reset_portal(uint32_t state=ESP_OTA_IMG_VALID) {
     journal_reads=0; throw_journal=false;
 }
 static httpd_req_t portal_request(const char* body="ssid=offline&pass=&vin=") {
-    return {body, int(std::strlen(body)),0};
+    return {body, std::strlen(body), 0};
 }
 static void portal_tests() {
     static_assert(noexcept(portal_save_continue(std::declval<PortalSaveContext&>())),
@@ -548,6 +548,13 @@ static void portal_tests() {
     CHECK(s_operation_gate.state()==Owner::Idle);
     for (const char* input : {"", "ssid=bad%00network&pass=&vin=", "ssid=offline&pass=short&vin="}) {
         reset_portal(); req=portal_request(input); (void)save_post(&req);
+        CHECK(writes==0 && restarts==0 && marks==0); CHECK(s_operation_gate.state()==Owner::Idle);
+    }
+    for (size_t bad_len : {size_t{1025}, size_t{0x80000001u}}) {
+        reset_portal(); req=portal_request("x"); req.content_len=bad_len;
+        CHECK(save_post(&req)==ESP_FAIL);
+        CHECK(response_status==400 && wire.find("oversized form")!=std::string::npos);
+        CHECK(wire.find("empty form")==std::string::npos);
         CHECK(writes==0 && restarts==0 && marks==0); CHECK(s_operation_gate.state()==Owner::Idle);
     }
     reset_portal(); readable_cfg=false; req=portal_request(); CHECK(save_post(&req)==ESP_OK);

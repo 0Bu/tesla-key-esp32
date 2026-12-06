@@ -784,7 +784,7 @@ def validate_sdkconfig_header(path: Path, sdkconfig: Path, target: str) -> None:
     def same_scalar(actual: str | None, expected: str) -> bool:
         if actual is None:
             return False
-        integer = re.compile(r"-?(?:0[xX][0-9A-Fa-f]+|\d+)")
+        integer = re.compile(r"-?(?:0[xX][0-9A-Fa-f]+|0|[1-9]\d*)")
         if integer.fullmatch(actual) and integer.fullmatch(expected):
             return int(actual, 0) == int(expected, 0)
         return actual == expected
@@ -4104,6 +4104,35 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("wrong effective target was accepted")
+
+        # Leading-zero decimal-like tokens (e.g., 08) must compare literally without ValueError.
+        sdkconfig.write_text(
+            'CONFIG_IDF_TARGET="esp32c3"\nCONFIG_COMPILER_OPTIMIZATION_DEBUG=y\n'
+            "CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_SIZE=y\nCONFIG_TEST_LEADING_ZERO=08\n",
+            encoding="utf-8",
+        )
+        sdkconfig_hdr = root / "leading_zero_sdkconfig.h"
+        sdkconfig_hdr.write_text(
+            '#pragma once\n#define CONFIG_IDF_TARGET "esp32c3"\n'
+            "#define CONFIG_COMPILER_OPTIMIZATION_DEBUG 1\n"
+            "#define CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_SIZE 1\n"
+            "#define CONFIG_TEST_LEADING_ZERO 08\n",
+            encoding="utf-8",
+        )
+        validate_sdkconfig_header(sdkconfig_hdr, sdkconfig, "esp32c3")
+        sdkconfig_hdr.write_text(
+            '#pragma once\n#define CONFIG_IDF_TARGET "esp32c3"\n'
+            "#define CONFIG_COMPILER_OPTIMIZATION_DEBUG 1\n"
+            "#define CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_SIZE 1\n"
+            "#define CONFIG_TEST_LEADING_ZERO 8\n",
+            encoding="utf-8",
+        )
+        try:
+            validate_sdkconfig_header(sdkconfig_hdr, sdkconfig, "esp32c3")
+        except SemanticsError:
+            pass
+        else:
+            raise AssertionError("leading-zero token 08 matched unpadded 8")
     self_test_fast_paths()
     self_test_optimization_contract()
     print("effective build semantics self-test: PASS")

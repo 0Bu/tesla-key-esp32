@@ -93,6 +93,8 @@ struct BootCrashInfo : CrashFacts {
 static_assert(std::is_trivially_copyable<BootCrashInfo>::value, "complete boot publication cannot allocate");
 static_assert(sizeof(BootCrashInfo) <= 256, "bounded immutable boot metadata");
 static_assert(kCrashBacktraceMax == kCoredumpBacktraceMax, "one frame bound");
+static_assert(sizeof(BootCrashInfo::dump_elf_sha256) == sizeof(CoredumpMetadata::hash), "one dump ELF hash bound");
+static_assert(sizeof(BootCrashInfo::task) == sizeof(CoredumpSummary::task), "one dump task name bound");
 static BootCrashInfo s_boot;
 static CrashInfoView crash_borrow(const BootCrashInfo& owner) noexcept {
     CrashInfoView view;
