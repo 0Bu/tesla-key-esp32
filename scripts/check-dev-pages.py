@@ -59,9 +59,18 @@ def changelog_policy() -> Any:
     return module
 
 
-def read_expected_changelog(path: Path, version: str) -> bytes:
+def read_expected_changelog(
+    path: Path | str, version: str, *, dir_fd: int | None = None
+) -> bytes:
+    policy = changelog_policy()
     try:
-        return changelog_policy().read_validated_document(path, version)
+        if dir_fd is None:
+            return policy.read_validated_document(Path(path), version)
+        raw = read_local_bounded(
+            str(path), policy.MAX_DOCUMENT_BYTES, "staged changelog", dir_fd=dir_fd
+        )
+        policy.validate_document_bytes(raw, version)
+        return raw
     except (OSError, ValueError, RuntimeError) as exc:
         raise AcceptanceError(f"invalid expected changelog: {exc}") from exc
 
@@ -309,19 +318,27 @@ def verify_dev_channel_live(
     raise AcceptanceError(f"dev served-byte snapshot failed to settle after {attempts} attempts: {last_error}")
 
 
-def read_local_bounded(path: Path, max_bytes: int, label: str) -> bytes:
+def read_local_bounded(
+    path: Path | str, max_bytes: int, label: str, *, dir_fd: int | None = None
+) -> bytes:
     if not hasattr(os, "O_NOFOLLOW"):
         raise AcceptanceError("platform has no fail-closed O_NOFOLLOW support")
+    target: Path | str = path
+    if dir_fd is not None:
+        name = str(path)
+        if Path(name).name != name or name in {"", ".", ".."}:
+            raise AcceptanceError(f"unsafe relative {label} path: {path}")
+        target = name
     flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
     try:
-        fd = os.open(path, flags)
+        fd = os.open(target, flags, dir_fd=dir_fd)
     except OSError as exc:
         raise AcceptanceError(f"missing or unsafe {label}: {path}: {exc}") from exc
     try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
             raise AcceptanceError(f"{label} must be a regular non-symlink file: {path}")
-        if st.st_size > max_bytes:
+        if before.st_size > max_bytes:
             raise AcceptanceError(f"{label} exceeds {max_bytes} byte bound: {path}")
         chunks: list[bytes] = []
         remaining = max_bytes + 1
@@ -334,6 +351,10 @@ def read_local_bounded(path: Path, max_bytes: int, label: str) -> bytes:
         data = b"".join(chunks)
         if len(data) > max_bytes:
             raise AcceptanceError(f"{label} exceeds {max_bytes} byte bound: {path}")
+        after = os.fstat(fd)
+        identity = lambda item: (item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns)
+        if identity(before) != identity(after) or len(data) != before.st_size:
+            raise AcceptanceError(f"{label} changed while being read: {path}")
         return data
     finally:
         os.close(fd)
@@ -351,24 +372,34 @@ def verify_dev_pages(
 ) -> int:
     require_expected_identity(version, source_sha)
     require_polling_bounds(attempts, interval)
-    if staged_site.is_symlink() or not staged_site.is_dir():
-        raise AcceptanceError(f"staged site must be a valid directory: {staged_site}")
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise AcceptanceError("platform has no fail-closed directory O_NOFOLLOW support")
+    dir_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        dir_fd = os.open(staged_site, dir_flags)
+    except OSError as exc:
+        raise AcceptanceError(
+            f"staged site must be a valid non-symlink directory: {staged_site}: {exc}"
+        ) from exc
 
-    staged_manifest_path = staged_site / "manifest.json"
-    staged_manifest_bytes = read_local_bounded(
-        staged_manifest_path, MANIFEST_MAX, "staged manifest"
-    )
-    # Immutable local inputs must fail before any remote polling, rather than consuming retries.
-    parts = parse_dev_manifest_parts(staged_manifest_bytes, version, source_sha)
-    elf_map = parse_dev_manifest_elf_map(staged_manifest_bytes)
-    expected_changelog = read_expected_changelog(staged_site / "changelog.json", version)
-    metadata_policy = changelog_policy()
-    for part_name, size, digest in parts:
-        local_path = staged_site / part_name
-        local_bytes = read_local_bounded(local_path, PART_MAX, f"local staged part {part_name}")
-        if len(local_bytes) != size or hashlib.sha256(local_bytes).hexdigest() != digest:
-            raise AcceptanceError(f"staged part {part_name} does not match manifest size/SHA-256")
-        verify_part_elf_sha256(part_name, local_bytes, elf_map.get(part_name), require_elf_sha256=True)
+    try:
+        staged_manifest_bytes = read_local_bounded(
+            "manifest.json", MANIFEST_MAX, "staged manifest", dir_fd=dir_fd
+        )
+        # Immutable local inputs must fail before any remote polling, rather than consuming retries.
+        parts = parse_dev_manifest_parts(staged_manifest_bytes, version, source_sha)
+        elf_map = parse_dev_manifest_elf_map(staged_manifest_bytes)
+        expected_changelog = read_expected_changelog("changelog.json", version, dir_fd=dir_fd)
+        metadata_policy = changelog_policy()
+        for part_name, size, digest in parts:
+            local_bytes = read_local_bounded(
+                part_name, PART_MAX, f"local staged part {part_name}", dir_fd=dir_fd
+            )
+            if len(local_bytes) != size or hashlib.sha256(local_bytes).hexdigest() != digest:
+                raise AcceptanceError(f"staged part {part_name} does not match manifest size/SHA-256")
+            verify_part_elf_sha256(part_name, local_bytes, elf_map.get(part_name), require_elf_sha256=True)
+    finally:
+        os.close(dir_fd)
     dev_base = pages_base_url.rstrip("/") + "/dev"
     last_error: AcceptanceError | None = None
 
@@ -617,6 +648,63 @@ def self_test() -> None:
         # Tampered sourceSha
         remote_files[manifest_url_path] = json.dumps({**manifest_data, "sourceSha": "b" * 40}).encode("utf-8")
         must_fail_deploy("stale sourceSha dev manifest")
+        remote_files[manifest_url_path] = json.dumps(manifest_data).encode("utf-8")
+
+        # Symlinked staged_site or staged files must fail closed before any remote fetch.
+        fetch_calls: list[str] = []
+        def no_network_fetch(url: str, max_bytes: int) -> bytes:
+            fetch_calls.append(url)
+            return fake_fetch(url, max_bytes)
+        with tempfile.TemporaryDirectory(prefix="dev-symlink-test-") as parent_tmp:
+            symlink_site = Path(parent_tmp) / "symlink_site"
+            symlink_site.symlink_to(staged)
+            try:
+                verify_dev_pages(pages_base, symlink_site, version, source_sha, attempts=1, interval=0, fetcher=no_network_fetch)
+            except AcceptanceError as exc:
+                assert not fetch_calls, "symlinked staged_site triggered remote fetches"
+                assert "non-symlink" in str(exc)
+            else:
+                raise AssertionError("verify_dev_pages accepted a symlinked staged_site directory")
+
+        for staged_name in ("manifest.json", "changelog.json", first_part_name):
+            target_file = staged / staged_name
+            backup_file = staged / (staged_name + ".real")
+            target_file.rename(backup_file)
+            target_file.symlink_to(backup_file)
+            try:
+                verify_dev_pages(pages_base, staged, version, source_sha, attempts=1, interval=0, fetcher=no_network_fetch)
+            except AcceptanceError as exc:
+                assert not fetch_calls, f"symlinked {staged_name} triggered remote fetches"
+                assert "unsafe" in str(exc)
+            else:
+                raise AssertionError(f"verify_dev_pages accepted symlinked {staged_name}")
+            finally:
+                target_file.unlink()
+                backup_file.rename(target_file)
+
+        staged_manifest_file = staged / "manifest.json"
+        saved_manifest_bytes = staged_manifest_file.read_bytes()
+        staged_manifest_file.write_bytes(b" " * (MANIFEST_MAX + 1))
+        try:
+            verify_dev_pages(pages_base, staged, version, source_sha, attempts=1, interval=0, fetcher=no_network_fetch)
+        except AcceptanceError as exc:
+            assert not fetch_calls, "oversized staged manifest triggered remote fetches"
+            assert "byte bound" in str(exc)
+        else:
+            raise AssertionError("verify_dev_pages accepted an oversized staged manifest")
+        finally:
+            staged_manifest_file.write_bytes(saved_manifest_bytes)
+
+        test_dir_fd = os.open(staged, os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
+        try:
+            try:
+                read_local_bounded("../escape", MANIFEST_MAX, "escape", dir_fd=test_dir_fd)
+            except AcceptanceError as exc:
+                assert "unsafe" in str(exc)
+            else:
+                raise AssertionError("read_local_bounded accepted relative path escape with dir_fd")
+        finally:
+            os.close(test_dir_fd)
 
     # --verify-live: the served bytes must match the manifest's own size/SHA-256, all 16 parts.
     live_files = dict(files)

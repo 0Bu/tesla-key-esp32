@@ -7,7 +7,9 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -39,6 +41,9 @@ DIAGNOSTIC_NAMES = (
     "size-{target}.md",
 )
 EXPECTED_FULL_ASSET_COUNT = 40
+MAX_RELEASE_JSON_BYTES = 2 * 1024 * 1024
+MAX_BINARY_BYTES = 4 * 1024 * 1024
+MAX_DIAGNOSTIC_ASSET_BYTES = 128 * 1024 * 1024
 RELEASE_STATES = ("draft", "published-immutable")
 BOOT_OFFSETS = {"esp32": 0x1000, "esp32s3": 0, "esp32c3": 0, "esp32c6": 0}
 PARTITION_OFFSET = 0x8000
@@ -69,12 +74,84 @@ FIRMWARE_CONTRACT = load_sibling(
 )
 
 
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+def _safe_relative_name(path: Path | str, label: str) -> str:
+    name = str(path)
+    if Path(name).name != name or name in {"", ".", ".."}:
+        raise ReleaseError(f"{label} path is unsafe relative to directory anchor: {path}")
+    return name
+
+
+def open_real_dir_fd(path: Path | str, label: str, *, dir_fd: int | None = None) -> int:
+    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
+        raise ReleaseError("platform has no fail-closed directory O_NOFOLLOW support")
+    target: Path | str = _safe_relative_name(path, label) if dir_fd is not None else path
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+    try:
+        return os.open(target, flags, dir_fd=dir_fd)
+    except OSError as exc:
+        raise ReleaseError(f"{label} is missing, non-directory or symlinked: {path}: {exc}") from exc
+
+
+def open_regular_fd(
+    path: Path | str,
+    label: str,
+    max_bytes: int,
+    *,
+    allow_empty: bool = False,
+    dir_fd: int | None = None,
+) -> tuple[int, os.stat_result]:
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise ReleaseError("platform has no fail-closed O_NOFOLLOW support")
+    target: Path | str = _safe_relative_name(path, label) if dir_fd is not None else path
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(target, flags, dir_fd=dir_fd)
+    except OSError as exc:
+        raise ReleaseError(f"{label} is missing, non-regular or symlinked: {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ReleaseError(f"{label} is missing, non-regular or symlinked: {path}")
+        if not allow_empty and st.st_size <= 0:
+            raise ReleaseError(f"{label} is empty: {path}")
+        if st.st_size > max_bytes:
+            raise ReleaseError(f"{label} exceeds {max_bytes} byte bound: {path}")
+        return fd, st
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def hash_and_size_regular(
+    path: Path | str,
+    label: str,
+    max_bytes: int = MAX_DIAGNOSTIC_ASSET_BYTES,
+    *,
+    dir_fd: int | None = None,
+) -> tuple[str, int]:
+    fd, before = open_regular_fd(path, label, max_bytes, dir_fd=dir_fd)
+    try:
+        digest = hashlib.sha256()
+        total = 0
+        while True:
+            chunk = os.read(fd, min(1024 * 1024, max_bytes + 1 - total))
+            if not chunk:
+                break
             digest.update(chunk)
-    return digest.hexdigest()
+            total += len(chunk)
+            if total > max_bytes:
+                raise ReleaseError(f"{label} exceeds {max_bytes} byte bound: {path}")
+        after = os.fstat(fd)
+        identity = lambda item: (item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns)
+        if identity(before) != identity(after) or total != before.st_size:
+            raise ReleaseError(f"{label} changed while reading: {path}")
+        return digest.hexdigest(), total
+    finally:
+        os.close(fd)
+
+
+def sha256(path: Path) -> str:
+    return hash_and_size_regular(path, f"local artifact {path.name}")[0]
 
 
 def validate_identity(
@@ -180,18 +257,37 @@ def expected_local_assets(local_dir: Path, version: str) -> dict[str, Path]:
     return expected
 
 
-def require_real_dir(path: Path, label: str) -> None:
-    if path.is_symlink() or not path.is_dir():
-        raise ReleaseError(f"{label} is missing, non-directory or symlinked: {path}")
+def regular_bytes(
+    path: Path | str,
+    label: str,
+    max_bytes: int = MAX_BINARY_BYTES,
+    *,
+    dir_fd: int | None = None,
+) -> bytes:
+    fd, before = open_regular_fd(path, label, max_bytes, dir_fd=dir_fd)
+    try:
+        chunks: list[bytes] = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) > max_bytes:
+            raise ReleaseError(f"{label} exceeds {max_bytes} byte bound: {path}")
+        after = os.fstat(fd)
+        identity = lambda item: (item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns)
+        if identity(before) != identity(after) or len(data) != before.st_size:
+            raise ReleaseError(f"{label} changed while reading: {path}")
+        return data
+    finally:
+        os.close(fd)
 
 
-def regular_bytes(path: Path, label: str) -> bytes:
-    if path.is_symlink() or not path.is_file():
-        raise ReleaseError(f"{label} is missing, non-regular or symlinked: {path}")
-    data = path.read_bytes()
-    if not data:
-        raise ReleaseError(f"{label} is empty: {path}")
-    return data
+def read_release_json_text(path: Path) -> str:
+    return regular_bytes(path, "GitHub Release JSON", max_bytes=MAX_RELEASE_JSON_BYTES).decode("utf-8")
 
 
 def require_erased_gap(merged: bytes, start: int, end: int, target: str) -> None:
@@ -208,14 +304,22 @@ def validate_staged_merged_layout(
     local_dir: Path, target: str, merged: bytes, signed_app: bytes
 ) -> None:
     """Bind every merged byte to signer-owned staging before a draft can be published."""
-    require_real_dir(local_dir, "local Release directory")
-    require_real_dir(local_dir / "_fw", "staged _fw directory")
-    stage = local_dir / "_fw" / target
-    require_real_dir(stage, f"{target} staged directory")
-    boot = regular_bytes(stage / "bootloader.bin", f"{target} staged bootloader")
-    partition = regular_bytes(stage / "partition-table.bin", f"{target} staged partition table")
-    otadata = regular_bytes(stage / "ota_data_initial.bin", f"{target} staged otadata")
-    staged_app = regular_bytes(stage / "tesla-key-esp32.bin", f"{target} staged signed app")
+    root_fd = open_real_dir_fd(local_dir, "local Release directory")
+    try:
+        fw_fd = open_real_dir_fd("_fw", "staged _fw directory", dir_fd=root_fd)
+        try:
+            stage_fd = open_real_dir_fd(target, f"{target} staged directory", dir_fd=fw_fd)
+            try:
+                boot = regular_bytes("bootloader.bin", f"{target} staged bootloader", dir_fd=stage_fd)
+                partition = regular_bytes("partition-table.bin", f"{target} staged partition table", dir_fd=stage_fd)
+                otadata = regular_bytes("ota_data_initial.bin", f"{target} staged otadata", dir_fd=stage_fd)
+                staged_app = regular_bytes("tesla-key-esp32.bin", f"{target} staged signed app", dir_fd=stage_fd)
+            finally:
+                os.close(stage_fd)
+        finally:
+            os.close(fw_fd)
+    finally:
+        os.close(root_fd)
     if staged_app != signed_app:
         raise ReleaseError(f"{target} staged and published signed app aliases differ")
     try:
@@ -255,60 +359,61 @@ def validate_local_relationships(
     expected_public_key_digest: bytes | None = None,
 ) -> None:
     """Bind aliases, complete merged layouts and ELF checksums before publication."""
-    require_real_dir(local_dir, "local Release directory")
-    require_real_dir(local_dir / "dist", "local dist directory")
-    for target, suffix in TARGETS:
-        require_real_dir(local_dir / "dist" / target, f"{target} dist directory")
-        unversioned = local_dir / f"tesla-key-esp32{suffix}.bin"
-        versioned = local_dir / f"tesla-key-esp32{suffix}-{version}.bin"
-        merged = local_dir / f"tesla-key-esp32{suffix}-{version}-merged.bin"
-        for label, path in (
-            (f"{target} unversioned signed app", unversioned),
-            (f"{target} versioned signed app", versioned),
-            (f"{target} merged image", merged),
-        ):
-            if path.is_symlink() or not path.is_file():
-                raise ReleaseError(f"{label} is missing, non-regular or symlinked: {path}")
-        app_bytes = unversioned.read_bytes()
-        if not app_bytes:
-            raise ReleaseError(f"{target} signed app is empty")
-        if versioned.read_bytes() != app_bytes:
-            raise ReleaseError(
-                f"{target} unversioned and versioned signed app aliases differ"
-            )
-        merged_bytes = merged.read_bytes()
-        app_end = 0x20000 + len(app_bytes)
-        if len(merged_bytes) < app_end or merged_bytes[0x20000:app_end] != app_bytes:
-            raise ReleaseError(
-                f"{target} merged app slice at 0x20000 differs from the signed app"
-            )
-        validate_staged_merged_layout(local_dir, target, merged_bytes, app_bytes)
-        if expected_public_key_digest is not None:
-            try:
-                FIRMWARE_CONTRACT.validate_set(
-                    target,
-                    version,
-                    local_dir / "_fw" / target / "bootloader.bin",
-                    unversioned,
-                    signed_app=True,
-                    expected_public_key_digest=expected_public_key_digest,
-                )
-            except FIRMWARE_CONTRACT.ArtifactError as exc:
-                raise ReleaseError(
-                    f"{target} production signature authority failed: {exc}"
-                ) from exc
-
-        elf = local_dir / "dist" / target / f"tesla-key-esp32-{target}.elf"
-        checksum = elf.with_name(elf.name + ".sha256")
-        if elf.is_symlink() or not elf.is_file() or checksum.is_symlink() or not checksum.is_file():
-            raise ReleaseError(f"{target} ELF/checksum pair is missing or unsafe")
+    root_fd = open_real_dir_fd(local_dir, "local Release directory")
+    try:
+        dist_fd = open_real_dir_fd("dist", "local dist directory", dir_fd=root_fd)
         try:
-            checksum_text = checksum.read_text(encoding="ascii")
-        except UnicodeError as exc:
-            raise ReleaseError(f"{target} ELF checksum is not ASCII") from exc
-        expected_line = f"{sha256(elf)}  dist/{target}/{elf.name}\n"
-        if checksum_text != expected_line:
-            raise ReleaseError(f"{target} .elf.sha256 does not bind the published ELF bytes")
+            for target, suffix in TARGETS:
+                target_dist_fd = open_real_dir_fd(target, f"{target} dist directory", dir_fd=dist_fd)
+                try:
+                    unversioned_name = f"tesla-key-esp32{suffix}.bin"
+                    versioned_name = f"tesla-key-esp32{suffix}-{version}.bin"
+                    merged_name = f"tesla-key-esp32{suffix}-{version}-merged.bin"
+                    app_bytes = regular_bytes(unversioned_name, f"{target} unversioned signed app", dir_fd=root_fd)
+                    if regular_bytes(versioned_name, f"{target} versioned signed app", dir_fd=root_fd) != app_bytes:
+                        raise ReleaseError(
+                            f"{target} unversioned and versioned signed app aliases differ"
+                        )
+                    merged_bytes = regular_bytes(merged_name, f"{target} merged image", dir_fd=root_fd)
+                    app_end = 0x20000 + len(app_bytes)
+                    if len(merged_bytes) < app_end or merged_bytes[0x20000:app_end] != app_bytes:
+                        raise ReleaseError(
+                            f"{target} merged app slice at 0x20000 differs from the signed app"
+                        )
+                    validate_staged_merged_layout(local_dir, target, merged_bytes, app_bytes)
+                    if expected_public_key_digest is not None:
+                        try:
+                            FIRMWARE_CONTRACT.validate_set(
+                                target,
+                                version,
+                                local_dir / "_fw" / target / "bootloader.bin",
+                                local_dir / unversioned_name,
+                                signed_app=True,
+                                expected_public_key_digest=expected_public_key_digest,
+                            )
+                        except FIRMWARE_CONTRACT.ArtifactError as exc:
+                            raise ReleaseError(
+                                f"{target} production signature authority failed: {exc}"
+                            ) from exc
+
+                    elf_name = f"tesla-key-esp32-{target}.elf"
+                    checksum_name = elf_name + ".sha256"
+                    try:
+                        checksum_text = regular_bytes(
+                            checksum_name, f"{target} ELF checksum", max_bytes=4096, dir_fd=target_dist_fd
+                        ).decode("ascii")
+                    except UnicodeError as exc:
+                        raise ReleaseError(f"{target} ELF checksum is not ASCII") from exc
+                    elf_digest, _ = hash_and_size_regular(elf_name, f"{target} ELF", dir_fd=target_dist_fd)
+                    expected_line = f"{elf_digest}  dist/{target}/{elf_name}\n"
+                    if checksum_text != expected_line:
+                        raise ReleaseError(f"{target} .elf.sha256 does not bind the published ELF bytes")
+                finally:
+                    os.close(target_dist_fd)
+        finally:
+            os.close(dist_fd)
+    finally:
+        os.close(root_fd)
 
 
 def validate_full_release(
@@ -323,41 +428,71 @@ def validate_full_release(
     expected = expected_local_assets(local_dir, version)
     by_name = validate_full_metadata(release, version, source_sha, expect_state)
     validate_local_relationships(local_dir, version, expected_public_key_digest)
-    for name, local in expected.items():
-        if local.is_symlink() or not local.is_file():
-            raise ReleaseError(f"local Release artifact is missing, non-regular or symlinked: {local}")
-        asset = by_name[name]
-        asset_id = asset.get("id")
-        if not isinstance(asset_id, int) or isinstance(asset_id, bool) or asset_id <= 0:
-            raise ReleaseError(f"GitHub Release asset id is invalid: {name}")
-        size = local.stat().st_size
-        digest = sha256(local)
-        if asset.get("size") != size:
-            raise ReleaseError(
-                f"Release asset {name} size differs: remote={asset.get('size')!r} local={size}"
-            )
-        if asset.get("digest") != f"sha256:{digest}":
-            raise ReleaseError(f"Release asset {name} SHA-256 differs from local bytes")
-    return len(expected)
+    root_fd = open_real_dir_fd(local_dir, "local Release directory")
+    try:
+        dist_fd = open_real_dir_fd("dist", "local dist directory", dir_fd=root_fd)
+        try:
+            target_dist_fds: dict[str, int] = {}
+            try:
+                for target, _ in TARGETS:
+                    target_dist_fds[target] = open_real_dir_fd(
+                        target, f"{target} dist directory", dir_fd=dist_fd
+                    )
+                for name, local in expected.items():
+                    asset = by_name[name]
+                    asset_id = asset.get("id")
+                    if not isinstance(asset_id, int) or isinstance(asset_id, bool) or asset_id <= 0:
+                        raise ReleaseError(f"GitHub Release asset id is invalid: {name}")
+                    if local.parent == local_dir:
+                        asset_dir_fd = root_fd
+                        max_asset_bytes = MAX_BINARY_BYTES
+                    else:
+                        asset_dir_fd = target_dist_fds[local.parent.name]
+                        max_asset_bytes = MAX_DIAGNOSTIC_ASSET_BYTES
+                    digest, size = hash_and_size_regular(
+                        local.name,
+                        f"local Release artifact {name}",
+                        max_bytes=max_asset_bytes,
+                        dir_fd=asset_dir_fd,
+                    )
+                    if asset.get("size") != size:
+                        raise ReleaseError(
+                            f"Release asset {name} size differs: remote={asset.get('size')!r} local={size}"
+                        )
+                    if asset.get("digest") != f"sha256:{digest}":
+                        raise ReleaseError(f"Release asset {name} SHA-256 differs from local bytes")
+                return len(expected)
+            finally:
+                for fd in target_dist_fds.values():
+                    os.close(fd)
+        finally:
+            os.close(dist_fd)
+    finally:
+        os.close(root_fd)
 
 
 def validate(release: Any, local_dir: Path, version: str, source_sha: str) -> int:
     matched = validate_metadata(release, version, source_sha)
-    verified = 0
-    for name, asset in matched.items():
-        local = local_dir / name
-        if local.is_symlink() or not local.is_file():
-            raise ReleaseError(f"local merged artifact is missing, non-regular or symlinked: {local}")
-        size = local.stat().st_size
-        digest = sha256(local)
-        if asset.get("size") != size:
-            raise ReleaseError(
-                f"published asset {name} size differs: remote={asset.get('size')!r} local={size}"
+    root_fd = open_real_dir_fd(local_dir, "local Release directory")
+    try:
+        verified = 0
+        for name, asset in matched.items():
+            digest, size = hash_and_size_regular(
+                name,
+                f"local merged artifact {name}",
+                max_bytes=MAX_BINARY_BYTES,
+                dir_fd=root_fd,
             )
-        if asset.get("digest") != f"sha256:{digest}":
-            raise ReleaseError(f"published asset {name} SHA-256 differs from local merged bytes")
-        verified += 1
-    return verified
+            if asset.get("size") != size:
+                raise ReleaseError(
+                    f"published asset {name} size differs: remote={asset.get('size')!r} local={size}"
+                )
+            if asset.get("digest") != f"sha256:{digest}":
+                raise ReleaseError(f"published asset {name} SHA-256 differs from local merged bytes")
+            verified += 1
+        return verified
+    finally:
+        os.close(root_fd)
 
 
 def make_release(local_dir: Path, version: str, source_sha: str) -> dict[str, Any]:
@@ -655,6 +790,7 @@ def self_test() -> None:
         crypto_release = make_full_release(root, version, source_sha, "published-immutable")
         assert validate_full_release(crypto_release, root, version, source_sha,
                                      "published-immutable", pin) == 40
+        assert validate(crypto_release, root, version, source_sha) == 4
         try:
             validate_full_release(crypto_release, root, version, source_sha,
                                   "published-immutable", b"\x00" * 32)
@@ -674,21 +810,93 @@ def self_test() -> None:
             else:
                 raise AssertionError(f"non-string Release asset name was accepted: {bad_name!r}")
 
-        # Symlinked staging or dist directories must fail closed without following symlinks.
-        outside = root / "outside_dir"
-        outside.mkdir()
+        # Symlinked local_dir, staging or dist directories must fail closed without following symlinks.
+        symlink_root = root / "symlink_root"
+        symlink_root.symlink_to(root)
+        try:
+            validate(crypto_release, symlink_root, version, source_sha)
+        except ReleaseError as exc:
+            assert "symlinked" in str(exc)
+        else:
+            raise AssertionError("validate accepted a symlinked local_dir")
+        try:
+            validate_full_release(crypto_release, symlink_root, version, source_sha, "published-immutable")
+        except ReleaseError as exc:
+            assert "symlinked" in str(exc)
+        else:
+            raise AssertionError("validate_full_release accepted a symlinked local_dir")
+        symlink_root.unlink()
+
         dist_dir = root / "dist"
         real_dist_dir = root / "dist_real"
         dist_dir.rename(real_dist_dir)
         dist_dir.symlink_to(real_dist_dir)
         try:
-            validate_full_release(draft, root, version, source_sha, "draft")
-        except ReleaseError:
-            pass
+            validate_full_release(crypto_release, root, version, source_sha, "published-immutable")
+        except ReleaseError as exc:
+            assert "symlinked" in str(exc)
         else:
             raise AssertionError("symlinked dist directory was accepted")
         dist_dir.unlink()
         real_dist_dir.rename(dist_dir)
+
+        # Symlinked or oversized regular-file inputs must fail closed via O_NOFOLLOW + fstat.
+        symlinked_bin = root / "symlinked_input.bin"
+        real_bin = root / f"tesla-key-esp32-{version}.bin"
+        symlinked_bin.symlink_to(real_bin)
+        try:
+            regular_bytes(symlinked_bin, "symlinked test binary")
+        except ReleaseError as exc:
+            assert "symlinked" in str(exc)
+        else:
+            raise AssertionError("regular_bytes accepted a symlinked file")
+        symlinked_bin.unlink()
+
+        symlinked_json = root / "symlink_release.json"
+        real_json = root / "real_release.json"
+        real_json.write_text("{}", encoding="utf-8")
+        symlinked_json.symlink_to(real_json)
+        try:
+            read_release_json_text(symlinked_json)
+        except ReleaseError as exc:
+            assert "symlinked" in str(exc)
+        else:
+            raise AssertionError("read_release_json_text accepted a symlinked release JSON")
+        symlinked_json.unlink()
+
+        oversized_json = root / "oversized_release.json"
+        oversized_json.write_bytes(b"{" + b" " * MAX_RELEASE_JSON_BYTES)
+        try:
+            read_release_json_text(oversized_json)
+        except ReleaseError as exc:
+            assert "byte bound" in str(exc)
+        else:
+            raise AssertionError("read_release_json_text accepted an oversized release JSON")
+        oversized_json.unlink()
+
+        merged_name = f"tesla-key-esp32-{version}-merged.bin"
+        merged_file = root / merged_name
+        merged_backup = root / (merged_name + ".real")
+        merged_file.rename(merged_backup)
+        merged_file.symlink_to(merged_backup)
+        try:
+            try:
+                validate_full_release(crypto_release, root, version, source_sha, "published-immutable")
+            except ReleaseError as exc:
+                assert "symlinked" in str(exc)
+            else:
+                raise AssertionError("validate_full_release accepted a symlinked merged binary")
+            try:
+                validate(crypto_release, root, version, source_sha)
+            except ReleaseError as exc:
+                assert "symlinked" in str(exc)
+            else:
+                raise AssertionError("validate accepted a symlinked merged binary")
+        finally:
+            merged_file.unlink()
+            merged_backup.rename(merged_file)
+        assert validate_full_release(crypto_release, root, version, source_sha, "published-immutable", pin) == 40
+        assert validate(crypto_release, root, version, source_sha) == 4
     print("remote Release/local exact-asset byte contract self-test: PASS")
 
 
@@ -711,7 +919,7 @@ def main() -> int:
     if not args.metadata_only and args.local_dir is None:
         parser.error("local_dir is required unless --metadata-only is used")
     try:
-        release = json.loads(args.release_json.read_text(encoding="utf-8"))
+        release = json.loads(read_release_json_text(args.release_json))
         if args.metadata_only:
             count = len(validate_full_metadata(
                 release, args.version, args.source_sha, args.expect_state
