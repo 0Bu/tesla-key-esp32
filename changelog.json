@@ -1,1 +1,1 @@
-{"version":"1.6.13","changelog":"Maintenance and reliability improvements."}
+{"version":"1.6.14","changelog":"Set 0644 permissions on atomically written CI artifacts\nResolve project audit findings across firmware, scripts, hooks and docs\nLog dropped unmatched vehicle fault frames\nSupport BusyBox and /proc/uptime millisecond timing in e2e_evcc.sh\nProbe VCSEC sleep status before wake and add fallback wake\nInvalidate cached infotainment session on sleep and wake\nAllow scoped PR create titles and surface safe denial reasons"}
