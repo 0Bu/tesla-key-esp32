@@ -216,7 +216,7 @@ struct BlobWriter {
 // 0 means "nothing to store": the caller must NOT write a partial buffer, since a short entry
 // would fail its own CRC on the next boot and read as a wiped configuration.
 inline size_t config_blob_encode(const ConfigBlob& c, uint8_t* out, size_t cap) {
-    if (out == nullptr) return 0;
+    if (out == nullptr || (c.ota_channel != 0 && c.ota_channel != 1)) return 0;
     detail::BlobWriter w{out, cap};
     w.put_u8(kConfigBlobMagic0);
     w.put_u8(kConfigBlobMagic1);
@@ -235,7 +235,7 @@ inline size_t config_blob_encode(const ConfigBlob& c, uint8_t* out, size_t cap) 
     w.put_u8(static_cast<uint8_t>((c.wifi_rollback_active ? 1u : 0u) |
                                   (c.wifi_rolled_back     ? 2u : 0u) |
                                   (c.has_ota              ? 4u : 0u) |
-                                  ((c.ota_channel != 0)   ? 8u : 0u)));
+                                  ((c.ota_channel == 1)   ? 8u : 0u)));
     w.put_str(c.vin,        kConfigMaxVinLen);
     w.put_str(c.mqtt_uri,   kConfigMaxUriLen);
     w.put_str(c.syslog_uri, kConfigMaxUriLen);

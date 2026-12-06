@@ -250,7 +250,7 @@ gate_is_renovate_maintenance_pr() {
 #   configuration can have moved. Every root-level sdkconfig.defaults file counts: the BLE roles live in the
 #   root file and the controller features and pools in the per-target files.
 gate_vehicle_command_relevant() {
-  grep -Eq '^(sdkconfig\.defaults($|\.)|main/(command_exec\.cpp|vehicle_commands\.cpp|vehicle_ctrl\.(cpp|hpp)|vehicle_ctrl_internal\.hpp|vehicle_telemetry\.cpp|vehicle_pairing\.cpp|ble_client\.(cpp|hpp)|logic/(command_registry|command_runner|ble_dispatcher|rx_framing|session_state|command_result|command_fault|vcsec_response|key_rotation|ble_chunk|ble_deferred_event|ble_deferred_queue|wake_poll|active_window|telemetry_poll)\.hpp|idf_component\.yml)|patches/tesla-ble/|\.agents/skills/vehicle-command-audit/|test/test_tesla_ble_harness\.cpp|scripts/test-tesla-ble-harness\.sh|scripts/(apply-tesla-ble-patches\.(sh|py)|tesla-ble-patch-state\.json|check-dependency-contract\.py)$|docs/adr/0005-tesla-ble-seam\.md)'
+  grep -Eq '^(sdkconfig\.defaults($|\.)|main/(command_exec\.cpp|vehicle_commands\.cpp|vehicle_ctrl\.(cpp|hpp)|vehicle_ctrl_internal\.hpp|vehicle_telemetry\.cpp|vehicle_pairing\.cpp|ble_client\.(cpp|hpp)|logic/(command_registry|command_runner|command_deadline|ble_dispatcher|ble_readiness|rx_framing|session_state|session_availability|command_result|command_fault|vcsec_response|key_rotation|ble_chunk|ble_deferred_event|ble_deferred_queue|connect_outcome|charge_control|vehicle_data|link_state|auto_enrollment|wake_poll|active_window|telemetry_poll)\.hpp|idf_component\.yml)|patches/tesla-ble/|\.agents/skills/vehicle-command-audit/|test/test_tesla_ble_harness\.cpp|scripts/test-tesla-ble-harness\.sh|scripts/(apply-tesla-ble-patches\.(sh|py)|tesla-ble-patch-state\.json|check-dependency-contract\.py)$|docs/adr/0005-tesla-ble-seam\.md)'
 }
 
 # gate_firmware_size_relevant
@@ -1698,7 +1698,7 @@ gate_push_head_sha() {
 # gate_push_is_branch_delete <arguments-after-git-push>
 #   Return 0 only when this is a standalone deletion of a non-protected branch on origin.
 gate_push_is_branch_delete() {
-  local payload="$1" token remote target_branch idx=0 is_del=0
+  local payload="$1" token remote target_branch branch_name idx=0 is_del=0
   local origin_fetch origin_push
   local -a words=() positional=()
   case "$payload" in

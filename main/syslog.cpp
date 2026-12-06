@@ -51,6 +51,7 @@ static SyslogStatus      s_status;
 // atomic: written in syslog_start (app_main), read by syslog_task and syslog_status (HTTP task).
 static std::atomic<bool> s_configured{false};
 static std::atomic<bool> s_config_error{false};
+static std::atomic<bool> s_config_invalid{false};
 static std::string       s_cfg_host;
 static int               s_cfg_port   = 514;
 
@@ -90,13 +91,13 @@ struct SyslogStartResources {
 
 static std::atomic<uint32_t> s_dropped_lines{0};
 
-static void set_status(bool resolved, bool reachable, const std::string& error) {
-    // RAII give — the s_status.error = error assignment can throw bad_alloc.
+static void set_status(bool resolved, bool reachable, const char* error) {
+    // RAII give — the s_status.error assignment can throw bad_alloc.
     tk::SemGuard g(s_status_mtx);
     if (!g) return;
     s_status.resolved  = resolved;
     s_status.reachable = reachable;
-    s_status.error     = error;
+    s_status.error     = error ? error : "";
 }
 
 SyslogStatus syslog_status() {
@@ -109,6 +110,10 @@ SyslogStatus syslog_status() {
     copy.port        = 514;
     if (s_config_error.load(std::memory_order_acquire)) {
         copy.error = "stored configuration is unreadable";
+        return copy;
+    }
+    if (s_config_invalid.load(std::memory_order_acquire)) {
+        copy.error = "invalid server configuration";
         return copy;
     }
     if (!configured) return copy;
@@ -439,6 +444,7 @@ static void syslog_task(void* raw_start) {
                         if (send_failing) {   // first line through after an outage
                             ESP_LOGI(TAG, "forwarding recovered");
                             send_failing = false;
+                            set_status(true, reachable, "");
                         }
                         break;
                     case SendResult::Empty:   // nothing to send — neither success nor failure
@@ -489,17 +495,26 @@ static bool syslog_start_impl(NvsStorageAdapter& config_store) {
     size_t e = uri.find_last_not_of(" \t\r\n");
     uri = (b == std::string::npos) ? std::string{} : uri.substr(b, e - b + 1);
 
-    std::string host;
-    int port = 514;
-    const bool configured = tk::syslog_target_parse(uri, host, port);
-    s_cfg_host   = configured ? host : "";
-    s_cfg_port   = configured ? port : 514;
-
-    if (!configured) {
-        s_configured.store(false);
+    s_config_invalid.store(false, std::memory_order_release);
+    if (uri.empty()) {
+        s_cfg_host.clear();
+        s_cfg_port = 514;
+        s_configured.store(false, std::memory_order_release);
         ESP_LOGI(TAG, "disabled (no server configured)");
         return true;   // nothing to start is a healthy outcome, not a failure
     }
+    std::string host;
+    int port = 514;
+    if (!tk::syslog_target_parse(uri, host, port)) {
+        s_cfg_host.clear();
+        s_cfg_port = 514;
+        s_configured.store(false, std::memory_order_release);
+        s_config_invalid.store(true, std::memory_order_release);
+        ESP_LOGE(TAG, "invalid syslog server configuration — Syslog forwarding disabled (degraded)");
+        return false;
+    }
+    s_cfg_host = host;
+    s_cfg_port = port;
     ESP_LOGI(TAG, "target set to %s:%d", s_cfg_host.c_str(), s_cfg_port);
 
     // Check every resource; on any failure unwind what we did allocate and fall back to the

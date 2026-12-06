@@ -192,7 +192,7 @@ void BleClient::set_target_vin(const std::string& vin) {
 
 // Start a time-limited discovery scan (lists nearby Teslas, does not connect).
 void BleClient::start_discovery(int ms) {
-    if (!intent_mutex_) return;
+    if (ms <= 0 || !intent_mutex_ || !scan_timer_) return;
     tk::SemGuard intent(intent_mutex_);
     if (!intent) return;
     // A command-owned scan keeps want_connect asserted until CCCD-ready. A manual /scan must
@@ -202,9 +202,15 @@ void BleClient::start_discovery(int ms) {
     // Manual discovery does not own want_connect_ and therefore never writes it. connect() uses
     // the same mutex; if it arrives after this decision, its fresh intent survives the timer.
     if (!scanning_.load() && !start_scan_locked_()) return;
-    if (scan_timer_) {
-        esp_timer_stop(scan_timer_);
-        esp_timer_start_once(scan_timer_, (int64_t)ms * 1000);
+    const esp_err_t stop_err = esp_timer_stop(scan_timer_);
+    if (stop_err != ESP_OK && stop_err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGD(TAG, "discovery scan timer stop failed (%d)", (int)stop_err);
+    }
+    const esp_err_t start_err = esp_timer_start_once(scan_timer_, static_cast<int64_t>(ms) * 1000);
+    if (start_err != ESP_OK) {
+        ESP_LOGD(TAG, "discovery scan timer start failed (%d) — canceling scan", (int)start_err);
+        (void)cancel_scan_locked_();
+        return;
     }
     ESP_LOGD(TAG, "discovery scan started for %d ms", ms);
 }
@@ -529,6 +535,18 @@ void BleClient::service_pending() {
                     cancel_connect_pending_.store(false);
                 }
                 if (want_connect_.load()) ensure_scanning_locked_();
+            }
+        }
+    }
+    if (disc_complete_pending_.load()) {
+        tk::SemGuard intent(intent_mutex_, 0);
+        if (intent && disc_complete_pending_.exchange(false)) {
+            if (!ble_gap_disc_active()) scanning_.store(false);
+            if (tk::ble::disc_complete_should_restart(
+                    want_connect_.load(), disconnecting_.load(), has_gap_link_(),
+                    connecting_.load())) {
+                scan_pending_.store(false);
+                ensure_scanning_locked_();
             }
         }
     }
@@ -1304,6 +1322,12 @@ int BleClient::on_gap_event(ble_gap_event* event) {
                 disconnecting_.store(true);
                 terminate_published_link_(generation);
             }
+        } else {
+            ESP_LOGW(TAG, "RX notify copy failed (%d) — dropping link", rc);
+            ready_generation_.store(tk::ble::kNoReadyGeneration);
+            want_connect_.store(false);
+            disconnecting_.store(true);
+            terminate_published_link_(generation);
         }
         break;
     }
@@ -1319,15 +1343,15 @@ int BleClient::on_gap_event(ble_gap_event* event) {
     case BLE_GAP_EVENT_DISC_COMPLETE: {
         ESP_LOGD(TAG, "scan complete, reason=%d", event->disc_complete.reason);
         tk::SemGuard intent(intent_mutex_, 0);
-        scanning_.store(false);
-        if (tk::ble::disc_complete_should_restart(
-                want_connect_.load(), disconnecting_.load(), has_gap_link_(),
-                connecting_.load())) {
-            if (intent) {
-                ensure_scanning_locked_();
-            } else {
-                scan_pending_.store(true);
-            }
+        const bool should_restart = tk::ble::disc_complete_should_restart(
+            want_connect_.load(), disconnecting_.load(), has_gap_link_(),
+            connecting_.load());
+        if (intent) {
+            scanning_.store(false);
+            if (should_restart) ensure_scanning_locked_();
+        } else {
+            disc_complete_pending_.store(true);
+            if (should_restart) scan_pending_.store(true);
         }
         break;
     }
@@ -1370,6 +1394,11 @@ int BleClient::on_svc_disc(uint16_t conn_handle, uint32_t generation,
                             const ble_gatt_svc* svc) {
     try {
     if (!connection_snapshot_matches_(conn_handle, generation)) return 0;
+    if (!error) {
+        ESP_LOGD(TAG, "svc disc callback missing error status");
+        disconnect_from_callback_();
+        return 0;
+    }
     if (error->status == BLE_HS_EDONE) {
         if (svc_start_handle_ == 0) {
             ESP_LOGD(TAG, "Tesla service not found");
@@ -1420,6 +1449,11 @@ int BleClient::on_chr_disc(uint16_t conn_handle, uint32_t generation,
                             const ble_gatt_chr* chr) {
     try {
     if (!connection_snapshot_matches_(conn_handle, generation)) return 0;
+    if (!error) {
+        ESP_LOGD(TAG, "chr disc callback missing error status");
+        disconnect_from_callback_();
+        return 0;
+    }
     if (error->status == BLE_HS_EDONE) {
         const uint16_t write_handle = write_handle_.load();
         const uint16_t notify_handle = notify_val_handle_.load();
@@ -1486,6 +1520,11 @@ int BleClient::on_dsc_disc(uint16_t conn_handle, const ble_gatt_error* error,
     try {
     if (!connection_snapshot_matches_(conn_handle, generation) ||
         chr_val_handle != notify_val_handle_.load()) return 0;
+    if (!error) {
+        ESP_LOGD(TAG, "dsc disc callback missing error status");
+        disconnect_from_callback_();
+        return 0;
+    }
     if (error->status == BLE_HS_EDONE) {
         const uint16_t cccd = cccd_handle_.load();
         if (cccd == 0) {

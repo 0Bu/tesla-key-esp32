@@ -11,6 +11,7 @@
 #include "json_input_validation.hpp"
 #include "logic/key_rotation.hpp"
 #include "logic/vin_transition.hpp"
+#include "logic/vin.hpp"
 #include "logic/wifi_credentials.hpp"
 #include "logic/wifi_rollback.hpp"
 #include "logic/mqtt_uri.hpp"
@@ -275,10 +276,11 @@ static bool cfg_save(NvsStorageAdapter&,const ConfigBlob& cfg) {
     captured_cfg=cfg; ++saves; effect_done(); return save_ok;
 }
 }
+static bool strict_vin_plausibility = false;
 struct VehicleController {
     struct KeyGenerationResult { tk::KeyRotationResult rotation; bool key_probe_failed{},existing_key_refused{},transition_blocked{}; };
     struct NewVehicleResetResult { tk::VinTransitionApply state; };
-    static bool vin_is_plausible(const std::string&) { return true; }
+    static bool vin_is_plausible(const std::string& v) { return !strict_vin_plausibility || tk::vin_is_plausible(v); }
     const std::string& vin() const {
         static const std::string configured="TESTVIN0000000001"; return configured;
     }
@@ -362,6 +364,7 @@ static void reset(Handler handler) {
     rotation=tk::KeyRotationResult::Complete; vin_result=tk::VinTransitionApply::Complete;
     config_loads=0; config_readable=true; submitted_status=tk::ConfigSubmissionStatus::Ready;
     captured_cfg={}; mqtt_probes=0; stored={}; stored.vin="OLDVIN00000000001"; previous_key_id.clear();
+    strict_vin_plausibility=false;
 }
 static tk::JsonOwner reply_json() { fail_json=false; allocation_fault_armed=false; return tk::json_owner(cJSON_Parse(wire)); }
 static const cJSON* payload(const tk::JsonOwner& j) {
@@ -821,6 +824,54 @@ int main() {
     CHECK(handle_all(&req)==0); CHECK(response_status==500);
     CHECK(saves==0 && removes==0 && effects==0); // no empty journal, config write or key mutation
     CHECK(confirms==0); // existing StageFailed recovery policy remains unmodified
+
+    for (const char* bad_vin : {"{\"vin\":\"\"}", "{\"vin\":\"   \"}"}) {
+        reset(handle_set_vin); strict_vin_plausibility=true; stored.vin="";
+        req.input=bad_vin;
+        CHECK(handle_all(&req)==ESP_OK && response_status==400);
+        CHECK(effects==0 && saves==0 && restarts==0 && vin_transaction_entries==0);
+    }
+    reset(handle_set_vin); strict_vin_plausibility=true; stored.vin="5YJ3E1EA1JF000001";
+    req.input="{\"vin\":\"5YJ3E1EA1JF000001\"}";
+    CHECK(handle_all(&req)==ESP_OK && response_status==0);
+    CHECK(effects==0 && saves==0 && restarts==0);
+
+    {
+        tk::CmdArg opt_true{"enable", "enable", tk::CmdArgType::Bool, 0, 1, 1, false, false};
+        tk::CmdArg opt_false{"enable", "enable", tk::CmdArgType::Bool, 0, 1, 0, false, false};
+        bool out = false; const char* problem = nullptr;
+        auto empty_obj = tk::json_owner(cJSON_Parse("{}"));
+        CHECK(json_bool_arg(empty_obj.get(), opt_true, out, problem) && out && !problem);
+        CHECK(json_bool_arg(empty_obj.get(), opt_false, out, problem) && !out && !problem);
+    }
+
+    for (const char* bad_mcp : {
+        "{\"params\":[],\"id\":1}",
+        "{\"params\":\"x\",\"id\":1}",
+        "{\"params\":{\"name\":\"charge_start\",\"arguments\":\"bogus\"},\"id\":1}",
+        "{\"params\":{\"name\":\"charge_start\",\"arguments\":null},\"id\":1}",
+        "{\"params\":{\"name\":\"charge_start\",\"arguments\":[16]},\"id\":1}",
+        "{\"params\":{\"name\":\"set_charging_amps\",\"arguments\":\"bogus\"},\"id\":1}",
+        "{\"params\":{\"name\":\"set_charging_amps\",\"arguments\":[16]},\"id\":1}"
+    }) {
+        Handler bad_mcp_handler = +[](GuardedReq) -> esp_err_t { return ESP_OK; };
+        reset(bad_mcp_handler);
+        // Invoke handle_tools_call_ directly through a static lambda adapter.
+        static const char* current_bad_mcp = nullptr;
+        current_bad_mcp = bad_mcp;
+        selected = +[](GuardedReq rq) -> esp_err_t {
+            auto r = tk::json_owner(cJSON_Parse(current_bad_mcp));
+            tk::mcp_json::RpcId id; id.kind = tk::mcp_json::RpcIdKind::Number; id.number = 1;
+            return handle_tools_call_(rq, id, std::move(r));
+        };
+        CHECK(handle_all(&req) == ESP_OK);
+        CHECK(response_status == 0 && effects == 0);
+        const auto reply = reply_json(); CHECK(reply);
+        const auto* err = cJSON_GetObjectItemCaseSensitive(reply.get(), "error");
+        CHECK(cJSON_IsObject(err));
+        const auto* code = cJSON_GetObjectItemCaseSensitive(err, "code");
+        CHECK(cJSON_IsNumber(code) && static_cast<int>(code->valuedouble) == tk::kJsonRpcInvalidParams);
+    }
 
     reset(handle_set_wifi); req.input="{\"ssid\":\"offline\",\"pass\":\"\"}";
     CHECK(handle_all(&req)==0); CHECK(response_status==200 && saves==1 && restarts==1);

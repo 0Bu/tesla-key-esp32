@@ -245,6 +245,15 @@ void hash_binding_checks(){
   if(call==ota_hash_fixture::Call::Compute||call==ota_hash_fixture::Call::Setup)CHECK(writes==0);
   ota_hash_fixture::reset();
  }
+ for(auto status:{PSA_ERROR_BAD_STATE,PSA_ERROR_INSUFFICIENT_MEMORY}){
+  reset_for_image();ota_hash_fixture::reset();
+  ota_hash_fixture::fail_call=ota_hash_fixture::Call::Init;ota_hash_fixture::fail_status=status;
+  const auto json=request_offer(handle_ota_update,"offer="+confirmed_offer);CHECK(response_status==200&&json);
+  run_selected();join_worker();
+  CHECK(ota_hash_fixture::calls[ota_hash_fixture::Call::Abort]==0&&ota_hash_fixture::calls[ota_hash_fixture::Call::Setup]==0);
+  CHECK(begins==0&&writes==0&&ends==0&&selectors==0&&!raw_handle_live&&!ota_is_busy()&&!ota_get_status().update_available);
+  ota_hash_fixture::reset();
+ }
  reset();
 }
 void image_binding_checks(){

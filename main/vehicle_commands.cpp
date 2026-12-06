@@ -433,11 +433,11 @@ VehicleController::CommandOutcome VehicleController::send_vcsec_locked_(
             name, tk::BleDomain::VehicleSecurity, wp, timeout_ms, now_ms, {}, std::move(on_done),
             completes_on_transmit, max_retries, kind);
         completion->command_id = cmd_id;
-        command_runner_.set_command_effect(cmd_id, effect);
         if (cmd_id == 0) {
             out.error = "command queue full";
             return out;
         }
+        command_runner_.set_command_effect(cmd_id, effect);
         command_builders_[cmd_id % tk::CommandRunner::kMaxQueueSize] = std::move(builder);
     } catch (const std::exception& e) {
         ESP_LOGE(TAG, "'%s' enqueue threw (%s) — invalidating command FIFO", name.c_str(), e.what());
@@ -534,11 +534,11 @@ VehicleController::CommandOutcome VehicleController::send_infotainment_locked_(
         cmd_id = command_runner_.enqueue(
             name, tk::BleDomain::Infotainment, wp, timeout_ms, now_ms, {}, std::move(on_done));
         completion->command_id = cmd_id;
-        command_runner_.set_command_effect(cmd_id, effect, policy);
         if (cmd_id == 0) {
             out.error = "command queue full";
             return out;
         }
+        command_runner_.set_command_effect(cmd_id, effect, policy);
         command_builders_[cmd_id % tk::CommandRunner::kMaxQueueSize] = std::move(builder);
     } catch (const std::exception& e) {
         ESP_LOGE(TAG, "'%s' enqueue threw (%s) — invalidating command FIFO", name.c_str(), e.what());
@@ -659,15 +659,15 @@ bool VehicleController::set_charging_amps(int amps, int timeout_ms) {
         publish_command_outcome_(outcome);
         return false;
     }
+    if (amps < 0 || amps > 48) {
+        ESP_LOGE(TAG, "Set Charging Amps rejected: %d is outside 0-48", amps);
+        outcome.error = "charging amps out of range (0-48)";
+        publish_command_outcome_(outcome);
+        return false;
+    }
     // One deadline covers waiting for command_mutex_, connecting, the action ACK, both
     // readbacks and the retry gap. No sub-step receives a fresh timeout budget.
     const uint32_t deadline = deadline_in_(static_cast<uint32_t>(timeout_ms));
-    // Guard against garbage input. Lower bound 0; upper bound 48 A — the maximum any Tesla
-    // onboard charger accepts (docs/API.md documents the same 0–48 range), so a legitimate
-    // high-current request (e.g. a 48 A-capable Model 3/Y) is never capped.
-    // The car still enforces its own per-model maximum.
-    if (amps < 0)  amps = 0;
-    if (amps > 48) amps = 48;
     const int32_t amps32 = static_cast<int32_t>(amps);
     ESP_LOGI(TAG, "set charging amps requested: %d A", amps);
 
@@ -695,8 +695,7 @@ bool VehicleController::set_charging_amps(int amps, int timeout_ms) {
         return false;
     }
 
-    tk::ChargingAmpsReadback readback = tk::ChargingAmpsReadback::Missing;
-    int observed_amps = 0;
+    tk::ChargingAmpsVerificationState verification{};
     CommandOutcome poll_outcome;
     for (int attempt = 1; attempt <= 2; ++attempt) {
         int left_ms = remaining_ms_(deadline);
@@ -714,9 +713,9 @@ bool VehicleController::set_charging_amps(int amps, int timeout_ms) {
 
         const ChargingAmpsFeedback feedback_after = charging_amps_feedback_snapshot_();
         if (poll_ok && feedback_after.generation != feedback_before.generation) {
-            observed_amps = feedback_after.charging_amps;
-            readback = tk::verify_charging_amps(
+            const tk::ChargingAmpsReadback readback = tk::verify_charging_amps(
                 amps, true, feedback_after.has_charging_amps, feedback_after.charging_amps);
+            tk::note_charging_amps_readback(verification, readback, feedback_after.charging_amps);
             if (readback == tk::ChargingAmpsReadback::Verified) {
                 ESP_LOGI(TAG,
                          "set charging amps verified: requested=%d A applied=%d A request=%d A actual=%d A",
@@ -750,19 +749,24 @@ bool VehicleController::set_charging_amps(int amps, int timeout_ms) {
     }
 
     char reason[112];
-    if (readback == tk::ChargingAmpsReadback::Mismatch) {
+    if (verification.saw_mismatch) {
         snprintf(reason, sizeof(reason),
                  "charging amps not applied: requested %d A, vehicle reports %d A",
-                 amps, observed_amps);
-    } else if (poll_outcome.error.empty()) {
-        snprintf(reason, sizeof(reason),
-                 "charging amps not verified: no fresh vehicle readback for %d A", amps);
+                 amps, verification.mismatch_amps);
+        outcome.completed = true;
+        outcome.failure = {tk::CommandError::Severity::Temporary,
+                           tk::CommandError::Outcome::DefinitelyFailed};
     } else {
-        snprintf(reason, sizeof(reason),
-                 "charging amps not verified: %s", poll_outcome.error.c_str());
+        if (poll_outcome.error.empty()) {
+            snprintf(reason, sizeof(reason),
+                     "charging amps not verified: no fresh vehicle readback for %d A", amps);
+        } else {
+            snprintf(reason, sizeof(reason),
+                     "charging amps not verified: %s", poll_outcome.error.c_str());
+        }
+        outcome.completed = poll_outcome.completed;
+        outcome.failure = tk::uncertain_command_failure();
     }
-    outcome.completed = poll_outcome.completed;
-    outcome.failure = tk::uncertain_command_failure();
     outcome.success = false;
     outcome.error = reason;
     publish_command_outcome_(outcome);
@@ -854,8 +858,13 @@ bool VehicleController::climate_stop(int timeout_ms) {
 }
 
 bool VehicleController::set_scheduled_charging(bool enable, int start_minutes, int timeout_ms) {
-    if (start_minutes < 0)    start_minutes = 0;
-    if (start_minutes > 1439) start_minutes = 1439;
+    if (start_minutes < 0 || start_minutes > 1439) {
+        ESP_LOGE(TAG, "Scheduled Charging rejected: %d is outside 0-1439", start_minutes);
+        CommandOutcome out;
+        out.error = "scheduled charging start_minutes out of range (0-1439)";
+        publish_command_outcome_(out);
+        return false;
+    }
     return send_infotainment_(enable ? "Scheduled Charging On" : "Scheduled Charging Off",
         [enable, start_minutes](TeslaBLE::Client* c, uint8_t* b, size_t* l) {
             CarServer_ScheduledChargingAction act = CarServer_ScheduledChargingAction_init_zero;

@@ -15,7 +15,9 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
+import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -183,9 +185,11 @@ def validate(report: dict[str, Any]) -> None:
     require(report.get("evidenceBasis") == "operator-declared-bench-observations",
             "evidenceBasis must identify operator-declared bench observations")
     profile = report.get("profile")
-    require(profile in PROFILE_POLICY, "profile must be smoke, soak, ota or recovery")
+    require(isinstance(profile, str) and profile in PROFILE_POLICY,
+            "profile must be smoke, soak, ota or recovery")
     target = report.get("target")
-    require(target in TARGETS, "target is not one of the four supported chips")
+    require(isinstance(target, str) and target in TARGETS,
+            "target is not one of the four supported chips")
     require(isinstance(report.get("sourceSha"), str) and HEX40.fullmatch(report["sourceSha"]),
             "sourceSha must be a lowercase full commit SHA")
     require(isinstance(report.get("signedArtifactSha256"), str)
@@ -454,7 +458,78 @@ def self_test() -> None:
         except InvalidReport:
             continue
         raise AssertionError(f"self-test accepted recovery mutation: {name}")
+
+    # Unhashable profile/target values must raise InvalidReport rather than TypeError.
+    for field, bad_value in (("profile", ["smoke"]), ("target", {"t": 1})):
+        bad_report = valid_fixture()
+        bad_report[field] = bad_value
+        try:
+            validate(bad_report)
+        except InvalidReport:
+            pass
+        else:
+            raise AssertionError(f"self-test accepted non-string {field}: {bad_value!r}")
+
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="bench-accept-test-") as temp_dir:
+        base = Path(temp_dir)
+        real_file = base / "report.json"
+        real_file.write_text("{}", encoding="utf-8")
+        sym = base / "link.json"
+        sym.symlink_to(real_file)
+        for bad_path, label in (
+            (sym, "symlink"),
+        ):
+            try:
+                read_report_text(bad_path)
+            except (OSError, InvalidReport):
+                pass
+            else:
+                raise AssertionError(f"self-test read {label} report")
+
+        oversized = base / "big.json"
+        oversized.write_bytes(b"{" * (MAX_REPORT_BYTES + 1))
+        try:
+            read_report_text(oversized)
+        except InvalidReport:
+            pass
+        else:
+            raise AssertionError("self-test read oversized report")
+
+        bad_utf8 = base / "bad_utf8.json"
+        bad_utf8.write_bytes(b"\xff\xfe{}")
+        try:
+            read_report_text(bad_utf8)
+        except UnicodeError:
+            pass
+        else:
+            raise AssertionError("self-test accepted invalid UTF-8 bytes")
     print("bench acceptance report self-test: PASS")
+
+
+def read_report_text(path: Path) -> str:
+    require(hasattr(os, "O_NOFOLLOW"), "platform has no fail-closed O_NOFOLLOW support")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        require(stat.S_ISREG(st.st_mode), "report must be a regular non-symlink file")
+        require(st.st_size <= MAX_REPORT_BYTES,
+                "report exceeds the closed-schema 16 KiB input limit")
+        chunks: list[bytes] = []
+        remaining = MAX_REPORT_BYTES + 1
+        while remaining > 0:
+            chunk = os.read(fd, remaining)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        raw = b"".join(chunks)
+        require(len(raw) <= MAX_REPORT_BYTES,
+                "report exceeds the closed-schema 16 KiB input limit")
+    finally:
+        os.close(fd)
+    return raw.decode("utf-8")
 
 
 def main() -> int:
@@ -472,9 +547,7 @@ def main() -> int:
     if args.report is None:
         parser.error("report is required unless --self-test is used")
     try:
-        require(args.report.stat().st_size <= MAX_REPORT_BYTES,
-                "report exceeds the closed-schema 16 KiB input limit")
-        raw = args.report.read_text(encoding="utf-8")
+        raw = read_report_text(args.report)
         report = json.loads(raw)
         validate(report)
         require(args.expect_source_sha is None or report["sourceSha"] == args.expect_source_sha,
@@ -486,7 +559,7 @@ def main() -> int:
                 "profile does not match the requested gate")
         require(args.expect_target is None or report["target"] == args.expect_target,
                 "target does not match the requested gate")
-    except (OSError, json.JSONDecodeError, InvalidReport) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError, InvalidReport) as exc:
         print(f"bench acceptance report rejected: {exc}", file=sys.stderr)
         return 1
     print(f"bench acceptance report schema/plausibility accepted: {report['profile']} "

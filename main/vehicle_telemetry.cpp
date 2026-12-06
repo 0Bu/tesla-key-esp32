@@ -1320,7 +1320,13 @@ void VehicleController::handle_carserver_frame_(const UniversalMessage_RoutableM
     }
     auto* peer = client_->get_peer(UniversalMessage_Domain_DOMAIN_INFOTAINMENT);
     if (has_response_counter && (!peer || !peer->validate_response_counter(response_counter))) {
-        ESP_LOGW(TAG, "Duplicate response counter detected: %lu", (unsigned long)response_counter);
+        if (!peer) {
+            ESP_LOGW(TAG, "Infotainment peer missing for response counter %lu",
+                     (unsigned long)response_counter);
+        } else {
+            ESP_LOGW(TAG, "Duplicate response counter detected: %lu",
+                     (unsigned long)response_counter);
+        }
         return;
     }
 
@@ -2086,11 +2092,11 @@ bool VehicleController::get_vehicle_status(VehicleStatusResult& out, tk::Connect
         completion->cmd_id = command_runner_.enqueue(
             "VCSEC Status Poll", tk::BleDomain::VehicleSecurity, tk::WakePolicy::NoWakeSkip,
             timeout_ms, now_ms, {}, std::move(on_complete), false, 3, tk::VcsecReplyKind::Status);
-        command_runner_.set_command_effect(completion->cmd_id, tk::CommandEffect::ReadOnly);
         if (completion->cmd_id == 0) {
             vehicle_status_callback_ = nullptr;
             return false;
         }
+        command_runner_.set_command_effect(completion->cmd_id, tk::CommandEffect::ReadOnly);
         command_builders_[completion->cmd_id % tk::CommandRunner::kMaxQueueSize] =
             +[](TeslaBLE::Client* client, uint8_t* buff, size_t* len) {
                 return client->build_vcsec_information_request_message(

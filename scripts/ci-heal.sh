@@ -229,9 +229,9 @@ print_failed_job_logs() {
   head_sha="$(get_pr_head_sha "$pr")"
 
   local failed_runs
-  failed_runs="$(gh run list --repo "$REPO_TARGET" --commit "$head_sha" --status failure --json databaseId,name,workflowName -q '.[] | "\(.databaseId) \(.name)"' 2>/dev/null || true)"
+  failed_runs="$(gh run list --repo "$REPO_TARGET" --commit "$head_sha" --json databaseId,conclusion,name,workflowName -q '.[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.databaseId) \(.name)"' 2>/dev/null || true)"
   if [ -z "$failed_runs" ]; then
-    failed_runs="$(gh run list --repo "$REPO_TARGET" --limit 5 --json databaseId,conclusion,name -q '.[] | select(.conclusion == "failure") | "\(.databaseId) \(.name)"' 2>/dev/null || true)"
+    failed_runs="$(gh run list --repo "$REPO_TARGET" --limit 5 --json databaseId,conclusion,name -q '.[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.databaseId) \(.name)"' 2>/dev/null || true)"
   fi
 
   if [ -n "$failed_runs" ]; then
@@ -440,8 +440,12 @@ required_gates_for_files() {
   elif [ "$rc" -ne 1 ]; then
     return 1
   fi
-  if gate_vehicle_command_relevant < "$files_file"; then
+  rc=0
+  gate_vehicle_command_relevant < "$files_file" || rc=$?
+  if [ "$rc" -eq 0 ]; then
     echo "vehicle-command-audit"
+  elif [ "$rc" -ne 1 ]; then
+    return 1
   fi
 }
 
@@ -888,6 +892,11 @@ run_heal() {
     echo "ci-heal: PR head or local candidate changed before readiness; not ready. Re-run." >&2
     return 1
   fi
+  check_pr_mergeability "$target_pr" || return 1
+  if ! required_gates_for_candidate "$final_head" >/dev/null; then
+    echo "ci-heal: the verified candidate must include current main before merge." >&2
+    return 1
+  fi
 
   local canonical_cmd
   canonical_cmd="$(format_canonical_merge_command "$target_pr" "$final_head")"
@@ -1134,6 +1143,8 @@ self_test() {
     || { echo "self-test: expected 17 gh wrapper calls, got $gh_call_count" >&2; exit 1; }
   grep -Fq "run list --repo github.com/0Bu/tesla-key-esp32 --commit" "$gh_calls" \
     && grep -Fq "run list --repo github.com/0Bu/tesla-key-esp32 --limit 5" "$gh_calls" \
+    && grep -Fq "timed_out" "$gh_calls" \
+    && grep -Fq "startup_failure" "$gh_calls" \
     && grep -Fq "run view --repo github.com/0Bu/tesla-key-esp32 901 --log-failed" "$gh_calls" \
     && grep -Fq "pr checks --repo github.com/0Bu/tesla-key-esp32 42" "$gh_calls" \
     || { echo "self-test: print_failed_job_logs did not pin --repo across all subcommands" >&2; exit 1; }
@@ -1734,6 +1745,43 @@ self_test() {
   run_case sc_browser_run_edit 3
   expect_out browser_run_edit "no attestation for: local-checks skill-audit project-review pr-hygiene"
   expect_lines browser_run_edit "$LOG_STAMPS" 0
+
+  # gate_vehicle_command_relevant error (rc=2) must fail closed in required_gates_for_files.
+  local vcr_rc=0 vcr_file="$T/vcr_files"
+  printf 'docs/notes.md\n' > "$vcr_file"
+  (
+    gate_vehicle_command_relevant() { return 2; }
+    required_gates_for_files "$vcr_file" >/dev/null
+  ) || vcr_rc=$?
+  [ "$vcr_rc" -eq 1 ] || { echo "self-test: required_gates_for_files did not fail closed on gate_vehicle_command_relevant rc=2" >&2; fail=1; }
+
+  # Post-stamp mergeability/ancestor regression must prevent READY FOR MERGE.
+  sc_post_stamp_mergeability_lost() {
+    base_attest
+    echo 0 > "$T/mergeability-calls"
+    check_pr_mergeability() {
+      local n
+      n="$(cat "$T/mergeability-calls")"; n=$((n + 1)); echo "$n" > "$T/mergeability-calls"
+      [ "$n" -eq 1 ]
+    }
+  }
+  run_case sc_post_stamp_mergeability_lost 1
+  expect_lines post_stamp_mergeability_lost "$LOG_STAMPS" 1
+  expect_no_out post_stamp_mergeability_lost "READY FOR MERGE"
+
+  sc_post_stamp_main_moved() {
+    base_attest
+    echo 0 > "$T/req-cand-calls"
+    required_gates_for_candidate() {
+      local n
+      n="$(cat "$T/req-cand-calls")"; n=$((n + 1)); echo "$n" > "$T/req-cand-calls"
+      [ "$n" -eq 1 ]
+    }
+  }
+  run_case sc_post_stamp_main_moved 1
+  expect_lines post_stamp_main_moved "$LOG_STAMPS" 1
+  expect_out post_stamp_main_moved "must include current main"
+  expect_no_out post_stamp_main_moved "READY FOR MERGE"
 
   rm -rf "$T"
   trap - EXIT

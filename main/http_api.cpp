@@ -124,7 +124,7 @@ static bool json_bool_arg(const cJSON* obj, const tk::CmdArg& arg,
                           bool& out, const char*& problem) {
     const cJSON* j = obj ? cJSON_GetObjectItemCaseSensitive(obj, arg.api_key) : nullptr;
     if (!j) {
-        out = false;
+        out = (arg.api_default != 0);
         if (arg.api_required) {
             problem = "missing required argument";
             return false;

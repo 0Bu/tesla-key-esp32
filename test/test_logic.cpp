@@ -1451,6 +1451,10 @@ static void test_ota_changelog_range() {
     CHECK(tk::compare_ota_full_versions("1.2.1-dev.12", "1.2.1-dev.5") == 1);
     CHECK(tk::compare_ota_full_versions("1.2.1-dev.5", "1.2.1") == -1);
     CHECK(tk::compare_ota_full_versions("1.2.1", "1.2.1-dev.5") == 1);
+    CHECK(tk::compare_ota_full_versions("1.2.1-PR-10", "1.2.1-PR-2") == 1);
+    CHECK(tk::compare_ota_full_versions("1.2.1-PR-2", "1.2.1-PR-10") == -1);
+    CHECK(tk::compare_ota_full_versions("1.2.1-PR-1", "1.2.1-PR-3") == -1);
+    CHECK(tk::compare_ota_full_versions("1.2.1-alpha", "1.2.1-beta") == -1);
     CHECK(tk::compare_ota_full_versions("invalid", "1.2.1") == -2);
 
     // manifest_changelog JSON parsing
@@ -1504,6 +1508,14 @@ static void test_ota_changelog_range() {
         "v1.2.1-dev.2 — Fix heap issue";
     CHECK(tk::ota_changelog_select_range(downgrade_buf, "1.2.1-dev.2", "1.2.1-dev.2") == Result::Invalid);
     CHECK(downgrade_buf[0] == '\0');
+
+    // Malformed v<digit> line 0 must fail closed as Invalid, never Legacy
+    for (const char* bad_v_line : {"v1.2.1 - Fix", "v1.2.1 —", "v1.2.1 extra — Fix", "v1.2.1"}) {
+        char bad_v_buf[128] = {};
+        std::snprintf(bad_v_buf, sizeof(bad_v_buf), "%s", bad_v_line);
+        CHECK(tk::ota_changelog_select_range(bad_v_buf, "1.2.0", "1.2.1") == Result::Invalid);
+        CHECK(bad_v_buf[0] == '\0');
+    }
 }
 
 // ─── atomic two-task start / second-create fault injection ───────────────────
@@ -2289,6 +2301,11 @@ static void test_charge_control() {
     CHECK(tk::verify_charging_amps(8, true, true, 16) == ChargingAmpsReadback::Mismatch);
     CHECK(tk::verify_charging_amps(8, true, false, 0) == ChargingAmpsReadback::Missing);
     CHECK(tk::verify_charging_amps(8, false, true, 8) == ChargingAmpsReadback::Missing);
+
+    tk::ChargingAmpsVerificationState state{};
+    tk::note_charging_amps_readback(state, ChargingAmpsReadback::Mismatch, 12);
+    tk::note_charging_amps_readback(state, ChargingAmpsReadback::Missing, 0);
+    CHECK(state.saw_mismatch && state.mismatch_amps == 12);
 }
 
 // ─── /status field contract (logic/status_model.hpp <- http_status.cpp) ──────────
@@ -7140,12 +7157,19 @@ static void test_status_eth() {
       CHECK(e.out.find("wifi{") != std::string::npos);
       CHECK(e.out.find("wifi.ssid") == std::string::npos); }
 
-    // Speed unknown (the PHY has not negotiated yet) is OMITTED rather than reported as 0 —
-    // "0 Mbit" is a claim about the link, not an admission that we did not read it.
+    // Speed/duplex unknown (the PHY has not negotiated or ioctl failed) are OMITTED rather than
+    // fabricated — "0 Mbit" or "full_duplex=false" is a claim about the link, not an admission
+    // that we did not read it.
     { Inputs in; in.eth_link = true; in.eth_speed_mbps = 0;
       CollectEmitter e; tk::status::emit_status(in, e);
       CHECK(e.out.find("eth{") != std::string::npos);
-      CHECK(e.out.find("eth.speed") == std::string::npos); }
+      CHECK(e.out.find("eth.speed") == std::string::npos);
+      CHECK(e.out.find("eth.full_duplex") == std::string::npos); }
+
+    { Inputs in; in.eth_link = true; in.eth_speed_mbps = 100; in.eth_full_duplex = false;
+      CollectEmitter e; tk::status::emit_status(in, e);
+      CHECK(e.out.find("eth.speed=100") != std::string::npos);
+      CHECK(e.out.find("eth.full_duplex=false") != std::string::npos); }
 }
 
 // ─── Ethernet board candidates and pin validation ────────────────────────────
@@ -7737,6 +7761,12 @@ static void test_config_store() {
     CHECK(!tk::config_blob_decode(buf.data(), n / 2, nope));
     CHECK(!tk::config_blob_decode(buf.data(), 0, nope));
 
+    for (int bad_chan : {-1, 2}) {
+        tk::ConfigBlob bad_ota = in;
+        bad_ota.ota_channel = bad_chan;
+        CHECK(tk::config_blob_encode(bad_ota, buf.data(), buf.size()) == 0);
+    }
+
     // A NEWER version is refused rather than partially read: a build that guesses at a layout it
     // does not know would publish fields it invented.
     tk::ConfigBlobBuffer future = buf;
@@ -8287,6 +8317,19 @@ static void test_rx_framing() {
         CHECK(n == 0);
         CHECK(reason == tk::RxFramerDropReason::BufferOverflow);
         CHECK(framer.stats().overflow_drops == 1);
+    }
+
+    // 13. Saturated kMaxBufferSize when max_payload_ approaches SIZE_MAX
+    {
+        tk::RxFramer framer(1000, std::numeric_limits<size_t>::max());
+        const uint8_t hdr[] = {0x00, 0x01, 0x42};
+        size_t frames = 0;
+        tk::RxFramerDropReason reason = tk::RxFramerDropReason::None;
+        CHECK(framer.push_chunk(hdr, sizeof(hdr), 100, [&](const uint8_t*, size_t len) {
+            CHECK(len == 1);
+            ++frames;
+        }, [&](tk::RxFramerDropReason r, size_t) { reason = r; }) == 1);
+        CHECK(frames == 1 && reason == tk::RxFramerDropReason::None);
     }
 
     // 13. Malformed payload inside frame delivers frame deterministically and continues
@@ -9015,6 +9058,7 @@ static void test_vcsec_sleep_clock() {
 
     // Start, continue (keeping the ORIGINAL start tick), and the two ways a run ends.
     CHECK(tk::next_asleep_since(0, S::Asleep, 100) == 100);
+    CHECK(tk::next_asleep_since(0, S::Asleep, 0) == 1);
     CHECK(tk::next_asleep_since(100, S::Asleep, 200) == 100);
     CHECK(tk::next_asleep_since(100, S::Awake, 200) == 0);
     CHECK(tk::next_asleep_since(100, S::Unknown, 200) == 0);
@@ -10786,6 +10830,7 @@ struct FakeKeyClient {
     size_t pem_len = 228;       // exported length including the NUL
     bool fail_create = false;
     bool fail_export_after_create = false;
+    bool fail_load = false;
     bool created = false;
     int loads = 0;
 
@@ -10806,6 +10851,7 @@ struct FakeKeyClient {
     }
     int load_private_key(const uint8_t* buf, size_t len) {
         ++loads;
+        if (fail_load) return -4;
         const char* text = reinterpret_cast<const char*>(buf);
         key.assign(text, static_cast<size_t>(std::find(text, text + len, '\0') - text));
         return 0;
@@ -10861,6 +10907,15 @@ static void test_key_regeneration_contract() {
         c.fail_export_after_create = true;
         CHECK(tk::regenerate_private_key(c, persist) == R::ExportNewFailed);
         CHECK(c.key == "OLD" && c.loads == 1);
+    }
+    {   // rollback failure on any failed phase surfaces RollbackFailed
+        FakeKeyClient c1; c1.key = "OLD"; c1.fail_create = true; c1.fail_load = true;
+        CHECK(tk::regenerate_private_key(c1, persist) == R::RollbackFailed);
+        FakeKeyClient c2; c2.key = "OLD"; c2.fail_export_after_create = true; c2.fail_load = true;
+        CHECK(tk::regenerate_private_key(c2, persist) == R::RollbackFailed);
+        FakeKeyClient c3; c3.key = "OLD"; c3.fail_load = true; fail_persist = true;
+        CHECK(tk::regenerate_private_key(c3, persist) == R::RollbackFailed);
+        fail_persist = false;
     }
     {   // first boot (no key yet): commits the new key
         FakeKeyClient c;
@@ -11502,6 +11557,8 @@ static void test_iteration_fault() {
     constexpr uint64_t wide_clock = uint64_t{1} << 40;
     CHECK(tk::iteration_fault_note(state, wide_clock).emit);
     CHECK(!tk::iteration_fault_note(state, wide_clock + 29999).emit);
+    CHECK(!tk::iteration_fault_note(state, wide_clock - 1).emit);
+    CHECK(state.suppressed == 2);
     CHECK(tk::iteration_fault_note(state, wide_clock + 30000).emit);
 
     // Fifteen minutes at the actual fault cadences; successful intervening iterations must not

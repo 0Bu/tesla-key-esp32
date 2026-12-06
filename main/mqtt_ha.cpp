@@ -275,19 +275,19 @@ static bool publish_state() {
             payload.climate_on = cl.is_climate_on;
             payload.has_preconditioning = cl.has_preconditioning;
             payload.preconditioning = cl.is_preconditioning;
-            payload.has_cop = cl.has_cop;
+            payload.has_cop = cl.has_cop && !cl.cop.empty();
             payload.cop = cl.cop.c_str();
             payload.has_cop_cooling = cl.has_cop_cooling;
             payload.cop_cooling = cl.cop_cooling;
-            payload.has_cop_temp = cl.has_cop_temp;
+            payload.has_cop_temp = cl.has_cop_temp && !cl.cop_temp.empty();
             payload.cop_temp = cl.cop_temp.c_str();
-            payload.has_cop_reason = cl.has_cop_reason;
+            payload.has_cop_reason = cl.has_cop_reason && !cl.cop_reason.empty();
             payload.cop_reason = cl.cop_reason.c_str();
             payload.has_front_defrost = cl.has_front_defrost;
             payload.front_defrost = cl.front_defrost;
             payload.has_rear_defrost = cl.has_rear_defrost;
             payload.rear_defrost = cl.rear_defrost;
-            payload.has_defrost_mode = cl.has_defrost_mode;
+            payload.has_defrost_mode = cl.has_defrost_mode && !cl.defrost_mode.empty();
             payload.defrost_mode = cl.defrost_mode.c_str();
             if (!pub_json(state_topic(tk::mqtt::StateDomain::Climate),
                           tk::mqtt::build_climate_payload(payload)))

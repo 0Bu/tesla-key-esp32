@@ -3732,3 +3732,20 @@ test("editSyslog host validation mirrors firmware syslog_policy.hpp", async () =
     assert.match(await check(badSpace), /spaces/i, `expected whitespace rejection: ${JSON.stringify(badSpace)}`);
   }
 });
+
+test("render handles omitted eth.full_duplex, resolving syslog host:port, and invalid syslog config", () => {
+  const { context, element } = loadUi();
+  context.render({
+    eth: { link: true, speed: 100 },
+    syslog: { configured: true, resolved: false, host: "syslog.example", port: 1514 }
+  });
+  assert.equal(element("wifiVal").innerHTML, "100 Mbit");
+  assert.doesNotMatch(element("wifiVal").innerHTML, /duplex/);
+  assert.equal(element("syslogVal").innerHTML, "syslog.example:1514");
+  assert.equal(element("syslogSt").innerHTML, "Resolving…");
+
+  context.render({
+    syslog: { configured: false, error: "invalid server configuration" }
+  });
+  assert.equal(element("syslogSt").innerHTML, "Error · invalid server configuration");
+});

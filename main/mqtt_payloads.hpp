@@ -159,13 +159,13 @@ inline JsonOwner build_climate_payload(const ClimatePayload& in) noexcept {
     if (in.has_setpoint) json.number(root, "setpoint", in.setpoint);
     if (in.has_climate_on) json.boolean(root, "on", in.climate_on);
     if (in.has_preconditioning) json.boolean(root, "preconditioning", in.preconditioning);
-    if (in.has_cop) json.string(root, "cop", in.cop);
+    if (in.has_cop && present(in.cop)) json.string(root, "cop", in.cop);
     if (in.has_cop_cooling) json.boolean(root, "cop_cooling", in.cop_cooling);
-    if (in.has_cop_temp) json.string(root, "cop_temp", in.cop_temp);
-    if (in.has_cop_reason) json.string(root, "cop_reason", in.cop_reason);
+    if (in.has_cop_temp && present(in.cop_temp)) json.string(root, "cop_temp", in.cop_temp);
+    if (in.has_cop_reason && present(in.cop_reason)) json.string(root, "cop_reason", in.cop_reason);
     if (in.has_front_defrost) json.boolean(root, "front_defrost", in.front_defrost);
     if (in.has_rear_defrost) json.boolean(root, "rear_defrost", in.rear_defrost);
-    if (in.has_defrost_mode) json.string(root, "defrost_mode", in.defrost_mode);
+    if (in.has_defrost_mode && present(in.defrost_mode)) json.string(root, "defrost_mode", in.defrost_mode);
     return json.finish();
 }
 

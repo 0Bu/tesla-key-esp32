@@ -262,6 +262,7 @@ enum class KeyRegenerationResult : uint8_t {
     CreateFailed,          // creation failed: previous in-memory key restored (if any)
     ExportNewFailed,       // new key not exportable: previous in-memory key restored (if any)
     PersistFailed,         // persistence failed: previous in-memory key restored (if any)
+    RollbackFailed,        // creation/export/persist failed and previous in-memory key could not be restored
 };
 
 // Fail-closed private-key regeneration over the tesla-ble Client contract (has_private_key,
@@ -295,11 +296,11 @@ KeyRegenerationResult regenerate_private_key(Client& client, Persist&& persist,
         old_key.resize(old_len);
         had_old = true;
     }
-    auto restore_old = [&]() {
-        if (had_old) (void)client.load_private_key(old_key.data(), old_key.size());
+    auto restore_old = [&]() -> bool {
+        return !had_old || client.load_private_key(old_key.data(), old_key.size()) == 0;
     };
     if (client.create_private_key() != 0) {
-        restore_old();
+        if (!restore_old()) return KeyRegenerationResult::RollbackFailed;
         return KeyRegenerationResult::CreateFailed;
     }
     std::vector<uint8_t> new_key(capacity);
@@ -307,12 +308,12 @@ KeyRegenerationResult regenerate_private_key(Client& client, Persist&& persist,
     size_t new_len = new_key.size();
     if (client.get_private_key(new_key.data(), new_key.size(), &new_len) != 0 ||
         new_len == 0 || new_len > new_key.size()) {
-        restore_old();
+        if (!restore_old()) return KeyRegenerationResult::RollbackFailed;
         return KeyRegenerationResult::ExportNewFailed;
     }
     new_key.resize(new_len);
     if (!persist(static_cast<const std::vector<uint8_t>&>(new_key))) {
-        restore_old();
+        if (!restore_old()) return KeyRegenerationResult::RollbackFailed;
         return KeyRegenerationResult::PersistFailed;
     }
     return KeyRegenerationResult::Committed;

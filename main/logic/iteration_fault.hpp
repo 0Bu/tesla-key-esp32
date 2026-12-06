@@ -21,7 +21,7 @@ struct IterationFaultReport {
 // not bypass the limit. Advance before calling any sink; a failing sink consumes this interval too.
 inline IterationFaultReport iteration_fault_note(IterationFaultLog& state,
                                                  std::uint64_t now_ms) noexcept {
-    if (state.emitted && now_ms - state.last_emit_ms < 30000) {
+    if (state.emitted && (now_ms < state.last_emit_ms || now_ms - state.last_emit_ms < 30000)) {
         if (state.suppressed != UINT32_MAX) ++state.suppressed;
         return {false, 0};
     }

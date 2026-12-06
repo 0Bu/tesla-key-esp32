@@ -857,6 +857,18 @@ void test_exact_payload_branches() {
     tk::mqtt::ClimatePayload invalid_climate;
     invalid_climate.has_cop = true;
     CHECK(tk::mqtt::build_climate_payload(invalid_climate) == nullptr);
+    {
+        tk::mqtt::ClimatePayload empty_climate;
+        empty_climate.has_cop = true; empty_climate.cop = "";
+        empty_climate.has_cop_temp = true; empty_climate.cop_temp = "";
+        empty_climate.has_cop_reason = true; empty_climate.cop_reason = "";
+        empty_climate.has_defrost_mode = true; empty_climate.defrost_mode = "";
+        const auto doc = tk::mqtt::build_climate_payload(empty_climate);
+        CHECK(doc != nullptr);
+        char* const text = cJSON_PrintUnformatted(doc.get());
+        CHECK(text != nullptr && std::strcmp(text, "{}") == 0);
+        cJSON_free(text);
+    }
     CHECK(live_allocations == 0);
 }
 

@@ -416,7 +416,7 @@ function render(s){
   if(e && e.link){
     $("wifiLbl").textContent='Ethernet';
     if(wi&&wi.classList) wi.classList.add('hide'); if(ei&&ei.classList) ei.classList.remove('hide');
-    setRow('wifi','', e.speed?esc(e.speed+' Mbit'+(e.full_duplex?' full duplex':' half duplex')):'', 'Connected');
+    setRow('wifi','', e.speed?esc(e.speed+' Mbit'+(e.full_duplex===true?' full duplex':e.full_duplex===false?' half duplex':'')):'', 'Connected');
   } else {
     // standard sits in the label, e.g. "Wi-Fi 4"
     $("wifiLbl").textContent = w.std || 'Wi-Fi';
@@ -625,7 +625,7 @@ function render(s){
   else if(sy.resolved){
     setRow('syslog',sy.reachable?'':'warn',esc(sy.host+':'+(sy.port||514)),sy.reachable?'Sending · UDP':'Not answering ping');
   }
-  else setRow('syslog','','','Resolving…');
+  else setRow('syslog','',esc(sy.host?(sy.host+':'+(sy.port||514)):''),'Resolving…');
 
   // header + firmware pane
   renderIpLine();

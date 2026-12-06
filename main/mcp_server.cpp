@@ -148,6 +148,10 @@ static esp_err_t handle_tools_call_(GuardedReq rq, const tk::mcp_json::RpcId& id
                                     tk::JsonOwner request) {
     httpd_req_t* req = rq.req();
     const cJSON* params = cJSON_GetObjectItemCaseSensitive(request.get(), "params");
+    if (!cJSON_IsObject(params)) {
+        request.reset();
+        return send_rpc_error_(req, id, tk::kJsonRpcInvalidParams, "params object required");
+    }
     const cJSON* jname = cJSON_GetObjectItemCaseSensitive(params, "name");
     const char* name   = cJSON_IsString(jname) ? jname->valuestring : nullptr;
     const tk::CmdInfo* info = tk::cmd_from_mcp_name(name);
@@ -157,6 +161,10 @@ static esp_err_t handle_tools_call_(GuardedReq rq, const tk::mcp_json::RpcId& id
     }
     ESP_LOGI(TAG, "tools/call %s", info->mcp_name);
     const cJSON* args = cJSON_GetObjectItemCaseSensitive(params, "arguments");
+    if (args && !cJSON_IsObject(args)) {
+        request.reset();
+        return send_rpc_error_(req, id, tk::kJsonRpcInvalidParams, "arguments must be an object");
+    }
 
     // Validate + extract the arguments against the spec table (logic/mcp.hpp), keeping
     // "absent" and "invalid" apart: an ABSENT required arg or a PRESENT-but-unparseable

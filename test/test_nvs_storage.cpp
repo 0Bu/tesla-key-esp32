@@ -353,6 +353,14 @@ static void test_nvs_contract() {
         CHECK(nvs_call_log[0].name_space == NC::kConfigNamespace);
         CHECK(nvs_call_log[0].mode == NVS_READWRITE);
     }
+
+    {
+        NvsStorageAdapter idempotent(NC::kConfigNamespace);
+        clear_call_log();
+        CHECK(idempotent.initialize());
+        CHECK(idempotent.initialize());
+        CHECK(nvs_call_log.size() == 1);
+    }
 }
 
 template <typename Fn>

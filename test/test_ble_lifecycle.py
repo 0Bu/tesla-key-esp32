@@ -56,7 +56,7 @@ using portMUX_TYPE=int;
 static int critical_depth=0;
 static void portENTER_CRITICAL(portMUX_TYPE*){++critical_depth;}
 static void portEXIT_CRITICAL(portMUX_TYPE*){assert(critical_depth>0);--critical_depth;}
-static bool lock_available=true;
+static bool lock_available=true,disc_active=false;
 static unsigned yields=0,terminates=0,scan_attempts=0,scan_cancels=0,connect_cancels=0,warn_logs=0;
 static int terminate_result=0,scan_start_result=0,scan_cancel_result=0,connect_cancel_result=0;
 static uint16_t terminated_handle=0;
@@ -73,7 +73,8 @@ struct ble_gap_event;
 static int gap_event_cb(ble_gap_event*, void*) { return 0; }
 struct BleClient;
 static int ble_gap_disc(uint8_t, int32_t, const ble_gap_disc_params*, int (*)(ble_gap_event*, void*), void*);
-static int ble_gap_disc_cancel() { ++scan_cancels; return scan_cancel_result; }
+static int ble_gap_disc_active() { return disc_active ? 1 : 0; }
+static int ble_gap_disc_cancel() { ++scan_cancels; if (scan_cancel_result == 0) disc_active = false; return scan_cancel_result; }
 static int ble_gap_conn_cancel() { ++connect_cancels; return connect_cancel_result; }
 static constexpr TickType_t pdMS_TO_TICKS(uint32_t ms){return ms;}
 static int64_t esp_timer_get_time(){return now_us;}
@@ -98,7 +99,7 @@ struct BleClient {
     std::atomic<uint16_t> conn_handle_{17};
     std::atomic<uint32_t> terminate_pending_generation_{tk::ble::kNoReadyGeneration};
     std::atomic<uint16_t> pending_terminate_handle_{BLE_HS_CONN_HANDLE_NONE};
-    std::atomic<bool> disconnecting_{true},scan_pending_{false},want_connect_{false},connecting_{false},scanning_{false},host_synced_{true};
+    std::atomic<bool> disconnecting_{true},scan_pending_{false},disc_complete_pending_{false},want_connect_{false},connecting_{false},scanning_{false},host_synced_{true};
     std::atomic<int64_t> connect_started_us_{0};
     std::atomic<bool> cancel_connect_pending_{false};
     std::atomic<uint32_t> terminate_enotconn_streak_{0};
@@ -136,15 +137,15 @@ struct BleClient {
     void failed_connect(){Event value;auto* event=&value;do{ FAILED }while(false);}
     void contested_connect(uint16_t handle){Event value;value.connect.status=0;value.connect.conn_handle=handle;auto* event=&value;do{ CONNECT_CONTESTED }while(false);}
     void run_disconnect(uint16_t handle,int reason=0){Event value;value.disconnect.conn.conn_handle=handle;value.disconnect.reason=reason;auto* event=&value;do{ DISCONNECT }while(false);}
-    void run_disc_complete(int reason=0){Event value;value.disc_complete.reason=reason;auto* event=&value;(void)event;do{ __DISC_COMPLETE_BODY__ }while(false);}
+    void run_disc_complete(int reason=0){disc_active=false;Event value;value.disc_complete.reason=reason;auto* event=&value;(void)event;do{ __DISC_COMPLETE_BODY__ }while(false);}
 };
 static int ble_gap_disc(uint8_t, int32_t, const ble_gap_disc_params*, int (*)(ble_gap_event*, void*), void* arg) {
     ++scan_attempts;
-    if (scan_start_result == 0) ++static_cast<BleClient*>(arg)->scans;
+    if (scan_start_result == 0) { disc_active = true; ++static_cast<BleClient*>(arg)->scans; }
     return scan_start_result;
 }
 DEFINITIONS
-static void reset(){lock_available=true;terminates=yields=scan_attempts=scan_cancels=connect_cancels=warn_logs=0;terminate_result=scan_start_result=scan_cancel_result=connect_cancel_result=0;terminated_handle=0;now_us=0;}
+static void reset(){lock_available=true;disc_active=false;terminates=yields=scan_attempts=scan_cancels=connect_cancels=warn_logs=0;terminate_result=scan_start_result=scan_cancel_result=connect_cancel_result=0;terminated_handle=0;now_us=0;}
 static void set_str(char* dst,const char* src){std::memcpy(dst,src,std::strlen(src)+1);}
 int main(){
     {reset();BleClient c;c.terminate_published_link_(4);assert(terminates==1&&terminated_handle==17&&c.terminate_pending_generation_==tk::ble::kNoReadyGeneration);}
@@ -334,13 +335,22 @@ int main(){
         c.want_connect_=true;c.connecting_=false;c.scanning_=true;
         c.run_disc_complete(0);
         assert(c.scans==1&&c.scanning_&&!c.scan_pending_);
-        // Contested lock defers to scan_pending_ and restarts on service_pending().
+        // Contested lock preserves scanning_ until service_pending() reconciles actual GAP state.
         lock_available=false;
         c.run_disc_complete(0);
-        assert(!c.scanning_&&c.scan_pending_&&c.scans==1);
+        assert(c.scanning_&&c.disc_complete_pending_&&c.scan_pending_&&c.scans==1);
         lock_available=true;
         c.service_pending();
-        assert(!c.scan_pending_&&c.scans==2&&c.scanning_);
+        assert(!c.disc_complete_pending_&&!c.scan_pending_&&c.scans==2&&c.scanning_);
+        // If a concurrent task starts a fresh scan before service_pending() runs, scanning_ stays true.
+        lock_available=false;
+        c.run_disc_complete(0);
+        assert(c.disc_complete_pending_&&c.scanning_);
+        disc_active=true;
+        c.scanning_=true;
+        lock_available=true;
+        c.service_pending();
+        assert(!c.disc_complete_pending_&&!c.scan_pending_&&c.scanning_&&c.scans==2);
         // When want_connect_ is false (manual discovery), DISC_COMPLETE leaves scanning idle.
         c.want_connect_=false;
         c.run_disc_complete(0);

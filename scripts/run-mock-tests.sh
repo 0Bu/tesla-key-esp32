@@ -86,6 +86,14 @@ run_gate() {
 if [ "$REQUIRE_ALL" = 1 ]; then
     need_tool python3
     need_tool node
+    if [ "$PROFILE" != browser ] && [ "$SHARD" != policy ]; then
+        need_tool cmake
+        need_tool ruby
+        need_tool jq
+    fi
+    if [ "$PROFILE" = full ] && [ "$SHARD" != runtime-browser ]; then
+        need_tool rsync
+    fi
     gate_file "$TIMEOUT_RUNNER"
     for required in \
         scripts/run-local-checks.py \
@@ -233,11 +241,6 @@ if [ "$REQUIRE_ALL" = 1 ]; then
     done
 fi
 
-need_tool cmake
-need_tool ruby
-need_tool jq
-need_tool rsync
-
 if command -v cmake >/dev/null 2>&1; then
     run_gate "configure host C++ tests" 120 cmake -S test -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Debug
     run_gate "build host C++ tests" 120 cmake --build "$BUILD_DIR" --parallel
@@ -323,7 +326,7 @@ if command -v python3 >/dev/null 2>&1; then
     run_gate "log origin contract" 120 python3 test/test_log_origin_contract.py
     run_gate "diagnostic export guidance" 120 python3 test/test_diagnostic_export_guidance.py
     if [ "$PROFILE" = full ]; then
-    run_gate "stack context owner hooks" 120 python3 test/test_stack_context_hooks.py . --self-test
+        run_gate "stack context owner hooks" 120 python3 test/test_stack_context_hooks.py . --self-test
     else
         run_gate "stack context owner hooks" 120 python3 test/test_stack_context_hooks.py .
     fi
@@ -356,10 +359,10 @@ if command -v python3 >/dev/null 2>&1; then
     run_gate "retained bootloader compatibility and USB consumers" 120 python3 test/test_bootloader_preflight.py
     run_gate "tesla-ble patch applicability" 120 scripts/apply-tesla-ble-patches.sh --self-test
     run_gate "tesla-ble incremental source admission" 120 python3 test/test_patch_incremental.py
-run_gate "exact dependency source admission" 120 python3 test/test_dependency_sources.py
-run_gate "dependency source build ordering" 120 python3 test/test_dependency_cmake.py
-run_gate "dependency harness source ordering" 120 python3 test/test_dependency_harness.py
-run_gate "dependency query process lifetime" 120 python3 test/test_dependency_process.py
+    run_gate "exact dependency source admission" 120 python3 test/test_dependency_sources.py
+    run_gate "dependency source build ordering" 120 python3 test/test_dependency_cmake.py
+    run_gate "dependency harness source ordering" 120 python3 test/test_dependency_harness.py
+    run_gate "dependency query process lifetime" 120 python3 test/test_dependency_process.py
     run_gate "preview reconciliation contract" 120 scripts/reconcile-pr-previews.sh --self-test
     run_gate "served PR preview and removal acceptance" 120 python3 test/test_pr_preview_served.py
     gate_group=browser

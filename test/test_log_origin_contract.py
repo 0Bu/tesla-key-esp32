@@ -125,6 +125,7 @@ expected_production_ble_logs = {
     ("I", "NimBLE synced"),
     ("W", "RX defer queue full — dropping link fail-closed"),
     ("W", "RX notify length %u exceeds fixed host slot — dropping link"),
+    ("W", "RX notify copy failed (%d) — dropping link"),
     ("E", "CCCD subscribed but connected callback is unavailable"),
     ("I", "RX notify len=%u: %s"),
     ("E", "on_gap_event exception (dropping event type=%d): %s"),

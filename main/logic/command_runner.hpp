@@ -76,7 +76,8 @@ inline constexpr bool vcsec_status_confirms_wake(SleepState reported,
 inline constexpr uint32_t next_asleep_since(uint32_t since, SleepState reported,
                                             uint32_t now) noexcept {
     if (reported != SleepState::Asleep) return 0;
-    return since != 0 ? since : now;
+    const uint32_t tick = now != 0 ? now : 1u;
+    return since != 0 ? since : tick;
 }
 
 // Is sleep PROVEN? Both halves are required: the car's CURRENT raw report must still be ASLEEP

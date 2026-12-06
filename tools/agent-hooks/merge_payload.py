@@ -506,6 +506,14 @@ def blocked_mcp_activation(tool: str) -> dict[str, str]:
     }
 
 
+def normalized_tool(value: object) -> str:
+    tool = str(value or "").strip()
+    for separator in (".", "::"):
+        if separator in tool:
+            tool = tool.rsplit(separator, 1)[-1]
+    return tool.lower()
+
+
 def main() -> int:
     try:
         data = json.load(sys.stdin)
@@ -525,17 +533,18 @@ def main() -> int:
     if not isinstance(tool_input, dict):
         return 2
     parsed: dict[str, str] | None = None
-    tool_lower = tool.lower()
+    tool_lower = tool.strip().lower()
+    tool_norm = tool_lower if tool_lower.startswith("mcp__") else normalized_tool(tool_lower)
     serialized = json.dumps(data, sort_keys=True, separators=(",", ":"))
-    mcp_mergeish = tool_lower.startswith("mcp__") and (
-        any(marker in tool_lower for marker in ("merge", "enqueue", "queue"))
+    mcp_mergeish = tool_norm.startswith("mcp__") and (
+        any(marker in tool_norm for marker in ("merge", "enqueue", "queue"))
         or any(marker in serialized for marker in ("mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest"))
     )
     if mcp_mergeish or (
-        tool_lower.startswith("mcp__") and any(tool_lower.endswith(action) for action in MCP_BLOCKED_ACTIONS)
+        tool_norm.startswith("mcp__") and any(tool_norm.endswith(action) for action in MCP_BLOCKED_ACTIONS)
     ):
         parsed = blocked_mcp_activation(tool)
-    elif tool.lower() in {"bash", "exec_command", "shell", "shell_command", "run_command"}:
+    elif tool_norm in {"bash", "exec_command", "shell", "shell_command", "run_command"}:
         command_values = [
             str(tool_input[key])
             for key in ("command", "cmd", "CommandLine", "commandline")
@@ -574,7 +583,7 @@ def main() -> int:
         if isinstance(ws_paths, list) and ws_paths and isinstance(ws_paths[0], str) and ws_paths[0]:
             raw_payload_cwd = ws_paths[0]
     payload_cwd = str(raw_payload_cwd or "")
-    if parsed["action"] and tool.lower() in {"bash", "exec_command", "shell", "shell_command", "run_command"} and (
+    if parsed["action"] and tool_norm in {"bash", "exec_command", "shell", "shell_command", "run_command"} and (
         not isinstance(raw_payload_cwd, str) or not raw_payload_cwd.strip()
     ):
         parsed["error"] = parsed["error"] or "shell merge hook payload has no execution cwd"
@@ -588,8 +597,14 @@ def main() -> int:
         parsed["action"] = parsed["action"] or "ambiguous shell workdir input"
         parsed["error"] = parsed["error"] or "conflicting workdir/cwd fields in merge hook payload"
     tool_workdir = distinct_workdirs[0] if len(distinct_workdirs) == 1 else ""
+    if "\x00" in tool or "\x00" in payload_cwd or "\x00" in tool_workdir:
+        return 2
     if tool_workdir:
-        payload_cwd = os.path.abspath(os.path.join(payload_cwd or os.getcwd(), tool_workdir))
+        if payload_cwd or os.path.isabs(tool_workdir):
+            payload_cwd = os.path.abspath(os.path.join(payload_cwd, tool_workdir))
+        else:
+            parsed["error"] = parsed.get("error") or "relative workdir without base cwd"
+            payload_cwd = ""
     fields = (
         parsed["action"],
         parsed["selector"],
@@ -599,6 +614,8 @@ def main() -> int:
         parsed["error"],
         parsed.get("expected_head", ""),
     )
+    if any("\x00" in field for field in fields):
+        return 2
     sys.stdout.write("\0".join(fields) + "\0")
     return 0
 

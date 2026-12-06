@@ -394,7 +394,9 @@ else: raise SystemExit(2)
         # These tools have no Python behavior to exercise. Keep their exact inert effects in
         # shell so every full-source flow/mutation does not start an interpreter per fake object.
         shell_stubs = {
-            "git": '''previous= last=
+            "git": '''if [ "${1-}" = -C ]; then shift 2; fi
+if [ "${1-}" = status ]; then exit 0; fi
+previous= last=
 for argument do previous=$last; last=$argument; done
 [ "$previous" = rev-parse ] && [ "$last" = HEAD ] || exit 2
 printf '%s\\n' "$FLOW_MBEDTLS_COMMIT"
@@ -437,6 +439,7 @@ exit 0
             library = build / ("mbedtls-" + MBEDTLS_COMMIT) / "tf-psa-crypto/core/libtfpsacrypto.a"
             library.parent.mkdir(parents=True, exist_ok=True)
             library.write_text("passive archive\n")
+            (build / ("mbedtls-" + MBEDTLS_COMMIT) / ".build-key").write_text("0" * 64 + "\n")
             trace = work / (system + "-" + (failure or "success") + ".jsonl")
             env.update(BUILD_DIR=str(build), FLOW_SYSTEM=system, FLOW_TRACE=str(trace),
                        FLOW_FAIL_GUARD=failure)

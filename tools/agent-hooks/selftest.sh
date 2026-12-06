@@ -404,7 +404,7 @@ for ble_config_input in sdkconfig.defaults sdkconfig.defaults.esp32 sdkconfig.de
     fail_case "BLE stack configuration requires protocol review: $ble_config_input"
   fi
 done
-for protocol_owner in vcsec_response command_fault ble_deferred_queue; do
+for protocol_owner in vcsec_response command_fault ble_deferred_queue command_deadline ble_readiness connect_outcome charge_control vehicle_data link_state auto_enrollment session_availability; do
   if printf '%s\n' "main/logic/$protocol_owner.hpp" | gate_vehicle_command_relevant; then
     pass_case "protocol owner requires vehicle-command review: $protocol_owner"
   else
@@ -517,7 +517,7 @@ make_body(){ printf '%s\n' \
   '- [x] $feature-docs synced — merge gate @ '"$sha" \
   '- [x] $vehicle-command-audit clean — merge gate @ '"$sha"; }
 make_body >"$tmp/all.md"
-printf '%s\n' main/logic/charge_control.hpp >"$tmp/feature.files"
+printf '%s\n' main/logic/ota_contract.hpp >"$tmp/feature.files"
 printf '%s\n' docs/SECURITY.md >"$tmp/docs.files"
 printf '%s\n' main/vehicle_commands.cpp >"$tmp/vehicle.files"
 expect_rc 0 'aggregate check accepts current feature records' env AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/all.md" AGENT_PR_HEAD_SHA="$sha" AGENT_CHANGED_FILES_FILE="$tmp/feature.files" "$gate" --check --project-dir "$root"
@@ -1212,6 +1212,74 @@ expect_create_lib_block 'library is incomplete (gate_vehicle_command_relevant)' 
   'PR gate library without a shared predicate blocks PR actions'
 sed 's/^GATE_PR_LIB_API=3$/GATE_PR_LIB_API=2/' "$lib_src" > "$create_lib_canary/pr-gate-lib.sh"
 expect_create_lib_block 'library is incomplete (' 'wrong PR gate library API version blocks PR actions'
+
+expect_pre_tool_deny() {
+  local label="$1" payload_file="$2" got
+  got="$(env PATH="$tmp/bin:$PATH" python3 "$hook" pre-tool <"$payload_file" 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("decision")=="deny" and d.get("hookSpecificOutput",{}).get("permissionDecision")=="deny"; print("deny")' 2>/dev/null)" || got=invalid
+  if [ "$got" = "deny" ]; then pass_case "$label"; else fail_case "$label (want=deny got=$got)"; fi
+}
+for ns_tool in antigravity.run_command 'runner::Bash' v1.exec_command; do
+  payload "$ns_tool" cmd "gh api repos/0Bu/tesla-key-esp32/pulls/1/merge -X PUT" "$root" >"$tmp/ns-api-merge.json"
+  if python3 "$parser" <"$tmp/ns-api-merge.json" | grep -q 'gh api.*merge'; then
+    pass_case "merge_payload classifies namespaced tool $ns_tool for gh api merge"
+  else
+    fail_case "merge_payload missed namespaced tool $ns_tool for gh api merge"
+  fi
+  expect_rc 2 "require-pr-gates blocks namespaced $ns_tool gh api merge" "$gate" --project-dir "$root" --payload-file "$tmp/ns-api-merge.json"
+  expect_pre_tool_deny "agent_hook pre-tool blocks namespaced $ns_tool gh api merge" "$tmp/ns-api-merge.json"
+
+  payload "$ns_tool" cmd "gh pr merge 1 --admin" "$root" >"$tmp/ns-admin-merge.json"
+  expect_rc 2 "require-pr-gates blocks namespaced $ns_tool admin merge" "$gate" --project-dir "$root" --payload-file "$tmp/ns-admin-merge.json"
+  expect_pre_tool_deny "agent_hook pre-tool blocks namespaced $ns_tool admin merge" "$tmp/ns-admin-merge.json"
+
+  payload "$ns_tool" cmd "git -c alias.p=push p" "$root" >"$tmp/ns-alias-push.json"
+  expect_rc 2 "require-pr-gates strictly blocks namespaced $ns_tool git alias push" "$gate" --project-dir "$root" --payload-file "$tmp/ns-alias-push.json"
+
+  payload "$ns_tool" cmd "gh pr create --body-file body.md" "$root" >"$tmp/ns-create.json"
+  expect_rc 2 "require-pr-gates strictly blocks namespaced $ns_tool gh pr create without records" "$gate" --project-dir "$root" --payload-file "$tmp/ns-create.json"
+done
+printf '%s' '{"tool_name":"mcp__github__v1.merge","cwd":"'"$root"'","tool_input":{"pull_number":123}}' >"$tmp/ns-mcp-merge.json"
+expect_rc 2 'MCP tool with dot still blocked as MCP merge' "$gate" --project-dir "$root" --payload-file "$tmp/ns-mcp-merge.json"
+
+veh_rc_repo="$tmp/veh-rc-canary"
+veh_rc_canary="$veh_rc_repo/tools/agent-hooks"
+mkdir -p "$veh_rc_canary"
+git init -q "$veh_rc_repo"
+git -C "$veh_rc_repo" remote add origin https://github.com/0Bu/tesla-key-esp32.git
+cp "$gate" "$parser" "$veh_rc_canary/"
+{ cat "$lib_src"; echo 'gate_vehicle_command_relevant() { return 2; }'; } > "$veh_rc_canary/pr-gate-lib.sh"
+out="$(env AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/all.md" AGENT_PR_HEAD_SHA="$sha" AGENT_CHANGED_FILES_FILE="$tmp/docs.files" \
+  bash "$veh_rc_canary/require-pr-gates.sh" --check 2>&1)"; rc=$?
+if [ "$rc" = 2 ] && printf '%s' "$out" | grep -Fq 'vehicle-command relevance check failed'; then
+  pass_case 'gate_vehicle_command_relevant error fails closed'
+else
+  fail_case "gate_vehicle_command_relevant error fails closed (rc=$rc: $(printf '%s' "$out" | tail -c 200))"
+fi
+
+printf '%s' '{"tool_name":"Bash","cwd":"/tmp/a\u0000b","tool_input":{"command":"git status"}}' >"$tmp/nul-cwd.json"
+expect_rc 2 'merge_payload rejects embedded NUL byte in cwd' python3 "$parser" <"$tmp/nul-cwd.json"
+expect_rc 2 'require-pr-gates rejects embedded NUL byte in cwd' "$gate" --project-dir "$root" --payload-file "$tmp/nul-cwd.json"
+
+printf '%s' '{"tool_name":"Bash","tool_input":{"workdir":".","command":"gh pr create --body-file body.md"}}' >"$tmp/rel-workdir.json"
+expect_rc 2 'relative workdir without base cwd blocks PR publish' "$gate" --project-dir "$root" --payload-file "$tmp/rel-workdir.json"
+
+python3 - "$root" >"$tmp/ns-mcp-graphql-merge.json" <<'PY'
+import json, sys
+print(json.dumps({
+    "tool_name": "v1.mcp__github__graphql",
+    "cwd": sys.argv[1],
+    "tool_input": {"query": 'mutation { mergePullRequest(input:{pullRequestId:"1"}) { clientMutationId } }'},
+}))
+PY
+[ -n "$(merge_error "$(cat "$tmp/ns-mcp-graphql-merge.json")")" ] \
+  && pass_case 'prefix-namespaced MCP GraphQL merge classifies as blocked' \
+  || fail_case 'prefix-namespaced MCP GraphQL merge'
+expect_rc 2 'prefix-namespaced MCP GraphQL merge blocked by require-pr-gates' "$gate" --project-dir "$root" --payload-file "$tmp/ns-mcp-graphql-merge.json"
+
+git -C "$push_scope_repo" branch -f tmp-branch >/dev/null
+expect_rc 0 'gate_push_is_branch_delete keeps branch_name local' env GATE_PROJ="$push_scope_repo" bash -c \
+  '. "$1"; branch_name=sentinel; gate_push_is_branch_delete "origin --delete tmp-branch" || exit $?; [ "$branch_name" = "sentinel" ]' sh "$lib_src"
 
 check_shell_syntax() {
   local file

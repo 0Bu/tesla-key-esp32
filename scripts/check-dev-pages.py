@@ -8,7 +8,9 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
+import stat
 import sys
 import time
 import urllib.error
@@ -256,6 +258,36 @@ def verify_dev_channel_live(
     raise AcceptanceError(f"dev served-byte snapshot failed to settle after {attempts} attempts: {last_error}")
 
 
+def read_local_bounded(path: Path, max_bytes: int, label: str) -> bytes:
+    if not hasattr(os, "O_NOFOLLOW"):
+        raise AcceptanceError("platform has no fail-closed O_NOFOLLOW support")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise AcceptanceError(f"missing or unsafe {label}: {path}: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise AcceptanceError(f"{label} must be a regular non-symlink file: {path}")
+        if st.st_size > max_bytes:
+            raise AcceptanceError(f"{label} exceeds {max_bytes} byte bound: {path}")
+        chunks: list[bytes] = []
+        remaining = max_bytes + 1
+        while remaining > 0:
+            chunk = os.read(fd, min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) > max_bytes:
+            raise AcceptanceError(f"{label} exceeds {max_bytes} byte bound: {path}")
+        return data
+    finally:
+        os.close(fd)
+
+
 def verify_dev_pages(
     pages_base_url: str,
     staged_site: Path,
@@ -272,18 +304,16 @@ def verify_dev_pages(
         raise AcceptanceError(f"staged site must be a valid directory: {staged_site}")
 
     staged_manifest_path = staged_site / "manifest.json"
-    if staged_manifest_path.is_symlink() or not staged_manifest_path.is_file():
-        raise AcceptanceError(f"missing or invalid staged manifest: {staged_manifest_path}")
-    staged_manifest_bytes = staged_manifest_path.read_bytes()
+    staged_manifest_bytes = read_local_bounded(
+        staged_manifest_path, MANIFEST_MAX, "staged manifest"
+    )
     # Immutable local inputs must fail before any remote polling, rather than consuming retries.
     parts = parse_dev_manifest_parts(staged_manifest_bytes, version, source_sha)
     expected_changelog = read_expected_changelog(staged_site / "changelog.json", version)
     metadata_policy = changelog_policy()
     for part_name, size, digest in parts:
         local_path = staged_site / part_name
-        if local_path.is_symlink() or not local_path.is_file():
-            raise AcceptanceError(f"missing local staged part: {local_path}")
-        local_bytes = local_path.read_bytes()
+        local_bytes = read_local_bounded(local_path, PART_MAX, f"local staged part {part_name}")
         if len(local_bytes) != size or hashlib.sha256(local_bytes).hexdigest() != digest:
             raise AcceptanceError(f"staged part {part_name} does not match manifest size/SHA-256")
     dev_base = pages_base_url.rstrip("/") + "/dev"

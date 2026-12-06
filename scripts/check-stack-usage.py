@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -241,7 +243,37 @@ def updated_baseline_document(
     return document, changes
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    if path.is_symlink():
+        raise StackUsageError(f"refusing to overwrite a symlinked path: {path}")
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
 def load_baseline(path: Path, target: str) -> dict[str, Any]:
+    try:
+        st = path.lstat()
+    except OSError as exc:
+        raise StackUsageError(f"cannot stat stack baseline {path}: {exc}") from exc
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise StackUsageError(f"stack baseline must be a regular non-symlink file: {path}")
     root = json.loads(path.read_text(encoding="utf-8"))
     expected_top = {
         "schemaVersion",
@@ -530,6 +562,25 @@ def self_test() -> None:
             pass
         else:
             raise AssertionError("unbounded dynamic frame was accepted")
+
+        # Symlinked baselines must be rejected on load and atomic writes must refuse symlinks.
+        sym_baseline = root / "sym-baseline.json"
+        sym_baseline.symlink_to(update_path)
+        try:
+            load_baseline(sym_baseline, "esp32")
+        except StackUsageError:
+            pass
+        else:
+            raise AssertionError("symlinked stack baseline was accepted by load_baseline")
+        try:
+            atomic_write_text(sym_baseline, "{}\n")
+        except StackUsageError:
+            pass
+        else:
+            raise AssertionError("atomic_write_text overwrote symlink")
+        target_out = root / "atomic.txt"
+        atomic_write_text(target_out, "ok\n")
+        assert target_out.read_text(encoding="utf-8") == "ok\n"
     print("firmware stack-usage gate self-test: PASS (per-frame growth/addition canaries)")
 
 
@@ -574,7 +625,7 @@ def main() -> int:
             if args.write_baseline.is_symlink():
                 raise StackUsageError("refusing to overwrite a symlinked stack baseline")
             document, changes = updated_baseline_document(args.write_baseline, snapshots, args.mode)
-            args.write_baseline.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+            atomic_write_text(args.write_baseline, json.dumps(document, indent=2) + "\n")
         except (OSError, UnicodeError, json.JSONDecodeError, StackUsageError) as exc:
             print(f"firmware stack-usage baseline update failed: {exc}", file=sys.stderr)
             return 1
@@ -594,9 +645,9 @@ def main() -> int:
             else frames_from_document(args.observed_json, args.target)
         )
         if args.write_observed is not None:
-            args.write_observed.write_text(
+            atomic_write_text(
+                args.write_observed,
                 json.dumps(observed_document(args.target, frames), indent=2) + "\n",
-                encoding="utf-8",
             )
         baseline = load_baseline(args.baseline, args.target) if args.baseline is not None else None
         failures = compare(frames, baseline)

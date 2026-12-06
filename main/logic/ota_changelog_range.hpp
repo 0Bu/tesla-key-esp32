@@ -57,7 +57,15 @@ inline int compare_ota_full_versions(std::string_view a, std::string_view b) {
         if (da < db) return -1;
         return 0;
     }
-    return ap.suffix.compare(bp.suffix);
+    const unsigned pa = parse_pr_suffix(ap.suffix);
+    const unsigned pb = parse_pr_suffix(bp.suffix);
+    if (pa > 0 && pb > 0) {
+        if (pa > pb) return 1;
+        if (pa < pb) return -1;
+        return 0;
+    }
+    const int cmp = ap.suffix.compare(bp.suffix);
+    return cmp < 0 ? -1 : (cmp > 0 ? 1 : 0);
 }
 
 // Derive a sibling URL (e.g. changelog.json) from manifest_url without heap allocation.
@@ -259,7 +267,7 @@ inline OtaChangelogRangeResult ota_changelog_select_range(char* text, const char
             }
         }
         if (!compact_prefix) {
-            if (!versioned && line_start == 0) return OtaChangelogRangeResult::Legacy;
+            if (!looks_versioned && !versioned && line_start == 0) return OtaChangelogRangeResult::Legacy;
             text[0] = '\0';
             return OtaChangelogRangeResult::Invalid;
         }
