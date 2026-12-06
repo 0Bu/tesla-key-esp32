@@ -1,6 +1,6 @@
 # User guide
 
-[Quick start](../README.md)
+[Quick start](https://github.com/0Bu/tesla-key-esp32/blob/main/README.md)
 
 ## Hardware
 
@@ -11,7 +11,7 @@
   Its 10 dBm WiFi limit mitigates [reported Super Mini startup failures](https://github.com/0Bu/tesla-key-esp32/issues/415);
   if startup fails, retain the serial log and check USB power and the antenna.
 
-[C5 target decision](adr/0004-drop-esp32c5-target.md)
+[C5 target decision](https://github.com/0Bu/tesla-key-esp32/blob/main/docs/adr/0004-drop-esp32c5-target.md)
 
 ### Wired networking (optional, esp32s3)
 
@@ -67,7 +67,7 @@ settings. Finish identity recovery before setting the VIN.
 
 - The web UI fills in the VIN and prefers the device's IPv4 address. Reserve that address in your
   router if evcc uses it.
-- For the [YAML example](examples/evcc-custom-vehicle.yaml), replace `DEVICE_HOST` and
+- For the [YAML example](https://github.com/0Bu/tesla-key-esp32/blob/main/docs/examples/evcc-custom-vehicle.yaml), replace `DEVICE_HOST` and
   `REPLACE_WITH_VIN` in every URI. The device uses HTTP port 80.
 - Paste the mapping directly into **Custom device**. In `evcc.yaml`, put the mapping inside one
   `vehicles:` list item with `name: tesla` and `type: custom`, then restart evcc.
@@ -84,7 +84,7 @@ the write mode based on the result.
 
 | Mode | Effect |
 |---|---|
-| **Flash** | Updates the bootloader, partition table, app and OTA selector. Preserves WiFi, VIN, pairing and sessions on a compatible tesla-key-esp32 layout. If the log reports `Installed firmware unknown`, choose this only for a known tesla-key-esp32 installation. |
+| **Flash** | Updates the bootloader, partition table, app and OTA selector. Preserves WiFi, VIN, MQTT, pairing and sessions on a compatible tesla-key-esp32 layout. If the log reports `Installed firmware unknown`, choose this only for a known tesla-key-esp32 installation. |
 | **Clean flash** | Erases all flash after confirmation. Use for first installation or intentional recovery. Back up NVS before erasing an existing configuration. |
 
 - After an install the log shows `Booted <version>`, or a warning after 20 s.

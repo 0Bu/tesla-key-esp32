@@ -520,6 +520,12 @@ function validateBuild(build, manifestUrl) {
     if (typeof part.sha256 !== "string" || !SHA256_PATTERN.test(part.sha256)) {
       throw manifestError(`${build.chipFamily} has an invalid ${expected.role} SHA-256.`);
     }
+    if (part.elf_sha256 !== undefined) {
+      if (expected.role !== "application" || typeof part.elf_sha256 !== "string" ||
+          !SHA256_PATTERN.test(part.elf_sha256) || /^(0{64}|f{64})$/.test(part.elf_sha256)) {
+        throw manifestError(`${build.chipFamily} has an invalid ${expected.role} ELF SHA-256.`);
+      }
+    }
     if (typeof part.path !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(part.path)) {
       throw manifestError(`${build.chipFamily} has an unsafe ${expected.role} path.`);
     }
