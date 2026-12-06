@@ -277,9 +277,11 @@ static bool cfg_save(NvsStorageAdapter&,const ConfigBlob& cfg) {
 }
 }
 static bool strict_vin_plausibility = false;
+static bool scan_ok = true;
 struct VehicleController {
     struct KeyGenerationResult { tk::KeyRotationResult rotation; bool key_probe_failed{},existing_key_refused{},transition_blocked{}; };
     struct NewVehicleResetResult { tk::VinTransitionApply state; };
+    bool ble_scan(int = 12000) { return runtime_ready && scan_ok; }
     static bool vin_is_plausible(const std::string& v) { return !strict_vin_plausibility || tk::vin_is_plausible(v); }
     const std::string& vin() const {
         static const std::string configured="TESTVIN0000000001"; return configured;
@@ -505,13 +507,41 @@ int main() {
         std::snprintf(ota_payload.available.data(),ota_payload.available.size(),"%s",upload?"":"1.6.4");
         std::snprintf(ota_payload.current.data(),ota_payload.current.size(),"1.6.3");
         ota_payload.update_available=!upload;ota_payload.upload=upload;ota_payload.channel=tk::OtaChannel::Dev;
+        ota_payload.has_target_elf_sha256=true;
+        for(size_t i=0;i<ota_payload.target_elf_sha256.size();++i) ota_payload.target_elf_sha256[i]=static_cast<uint8_t>(0x10+i);
         httpd_req_t req;
         CHECK(handle_all(&req)==ESP_OK);
         const auto json=reply_json();CHECK(json);
         CHECK(bool(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(json.get(),"upload")))==upload);
         const auto* available=cJSON_GetObjectItemCaseSensitive(json.get(),"available");
         CHECK(cJSON_IsString(available)&&std::strcmp(available->valuestring,upload?"":"1.6.4")==0);
+        const auto* target_elf=cJSON_GetObjectItemCaseSensitive(json.get(),"target_elf_sha256");
+        if(upload) CHECK(target_elf==nullptr);
+        else CHECK(cJSON_IsString(target_elf)&&std::strlen(target_elf->valuestring)==64);
         CHECK(cJSON_GetObjectItemCaseSensitive(json.get(),"pr")==nullptr);
+    }
+    // [#516 #5] POST /scan propagates BLE scan admission/start outcome to HTTP 200 vs 503.
+    {
+        reset(handle_scan); scan_ok=true; runtime_ready=true;
+        httpd_req_t req;
+        CHECK(handle_all(&req)==ESP_OK && (response_status?response_status:200)==200);
+        const auto ok_json=reply_json(); CHECK(ok_json);
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(ok_json.get(),"result")));
+
+        reset(handle_scan); scan_ok=false; runtime_ready=true;
+        CHECK(handle_all(&req)==ESP_OK && response_status==503);
+        const auto busy_json=reply_json(); CHECK(busy_json);
+        CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(busy_json.get(),"result")));
+        const auto* reason=cJSON_GetObjectItemCaseSensitive(busy_json.get(),"reason");
+        CHECK(cJSON_IsString(reason)&&std::strstr(reason->valuestring,"BLE scan")!=nullptr);
+
+        reset(handle_scan); scan_ok=false; runtime_ready=false;
+        CHECK(handle_all(&req)==ESP_OK && response_status==503);
+        const auto unavail_json=reply_json(); CHECK(unavail_json);
+        CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(unavail_json.get(),"result")));
+        reason=cJSON_GetObjectItemCaseSensitive(unavail_json.get(),"reason");
+        CHECK(cJSON_IsString(reason)&&std::strcmp(reason->valuestring,"vehicle runtime unavailable")==0);
+        runtime_ready=true; scan_ok=true;
     }
     reset(handle_ota_status);ota_payload.upload=true;
     httpd_req_t empty_req;CHECK(handle_all(&empty_req)==ESP_OK);

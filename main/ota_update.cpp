@@ -405,8 +405,11 @@ OtaStatus ota_get_status() {
             copy_status_text(snapshot.message, tk::ota_start_reason(tk::OtaStartResult::OfferChanged, false));
         }
         snapshot.update_available = false;
-        if (snapshot.upload || (snapshot.state != OtaState::Downloading && snapshot.state != OtaState::Done))
+        if (snapshot.upload || (snapshot.state != OtaState::Downloading && snapshot.state != OtaState::Done)) {
             snapshot.available.fill('\0');
+            snapshot.target_elf_sha256.fill(0);
+            snapshot.has_target_elf_sha256 = false;
+        }
         snapshot.offer_id.fill('\0');
         snapshot.image_sha256.fill(0);
         snapshot.image_bytes = 0;
@@ -759,6 +762,8 @@ static OtaCheckResult perform_check(OtaOperation& operation, unsigned pr_number)
         }
         copy_status_text(res.available, manifest.value);
         res.image_sha256 = image.sha256;
+        res.elf_sha256 = image.elf_sha256;
+        res.has_elf_sha256 = image.has_elf_sha256;
         res.image_bytes = image.bytes;
     } // Notes need only the copied version; free the tree before their body/TLS allocations.
 
@@ -835,6 +840,8 @@ static void set_check_done(const OtaCheckResult& r, const OtaOperation& operatio
     candidate.manifest_sha256 = r.manifest_sha256;
     candidate.notes_sha256 = r.notes_sha256;
     candidate.image_sha256 = r.image_sha256;
+    candidate.target_elf_sha256 = r.elf_sha256;
+    candidate.has_target_elf_sha256 = candidate.update_available && r.has_elf_sha256;
     candidate.image_bytes = r.image_bytes;
     if (candidate.update_available &&
         !tk::format_ota_offer_id(candidate.offer_id, operation.boot_nonce, candidate.generation)) {
@@ -912,7 +919,10 @@ static void ota_task_impl(OtaOperation& operation, const OtaCheckResult& pre) {
         pre.available != operation.expected.available ||
         pre.manifest_sha256 != operation.expected.manifest_sha256 ||
         pre.notes_sha256 != operation.expected.notes_sha256 ||
-        pre.image_sha256 != operation.expected.image_sha256 || pre.image_bytes != operation.expected.image_bytes) {
+        pre.image_sha256 != operation.expected.image_sha256 ||
+        pre.has_elf_sha256 != operation.expected.has_elf_sha256 ||
+        (pre.has_elf_sha256 && pre.elf_sha256 != operation.expected.elf_sha256) ||
+        pre.image_bytes != operation.expected.image_bytes) {
         set_check_error(tk::ota_start_reason(tk::OtaStartResult::OfferChanged, false), operation.channel_state);
         operation.coordinator.cancel(tk::ota::Outcome::ProtocolError);
         return; // No image transfer, raw write or boot selection for a replaced candidate.
@@ -924,6 +934,8 @@ static void ota_task_impl(OtaOperation& operation, const OtaCheckResult& pre) {
         std::memcpy(policy.expected, pre.available.data(), sizeof(policy.expected));
         std::memcpy(policy.current, pre.current.data(), sizeof(policy.current));
         policy.expected_sha256 = operation.expected.image_sha256;
+        policy.expected_elf_sha256 = operation.expected.elf_sha256;
+        policy.has_expected_elf_sha256 = operation.expected.has_elf_sha256;
         policy.expected_bytes = operation.expected.image_bytes;
         if (!operation.writer.configure(policy)) {
             operation.coordinator.cancel(tk::ota::Outcome::InvalidState);
@@ -940,9 +952,23 @@ static void ota_task_impl(OtaOperation& operation, const OtaCheckResult& pre) {
         set_check_error(expired ? "update deadline reached" : "could not start download", operation.channel_state);
         return;
     }
+    bool published_target_elf = operation.expected.has_elf_sha256;
     for (;;) {
         tk::StackWatchScope f135_ota_chunk_exit(tk::StackWatch::OtaWriter);
         const auto state = poll_operation(operation);
+        if (!published_target_elf) {
+            if (const auto* actual_elf = operation.writer.installed_elf_sha256()) {
+                SemaphoreHandle_t lock = ensure_lock();
+                if (lock) {
+                    tk::SemGuard g(lock);
+                    if (g && s_status.generation == operation.offer_generation && !s_status.upload) {
+                        s_status.target_elf_sha256 = *actual_elf;
+                        s_status.has_target_elf_sha256 = true;
+                        published_target_elf = true;
+                    }
+                }
+            }
+        }
         if (state == tk::ota::Outcome::Committed) {
             set_state(OtaState::Done, 100, "update complete — rebooting");
             vTaskDelay(pdMS_TO_TICKS(1200));
@@ -1214,7 +1240,11 @@ static bool publish_operation_start(bool image, uint32_t channel_state, uint32_t
     candidate.channel = tk::ota_channel_in_state(channel_state);
     candidate.generation = generation;
     candidate.upload = image && !expected;
-    if (image && expected) candidate.available = expected->available; // active confirmed target, no reusable offer
+    if (image && expected) {
+        candidate.available = expected->available; // active confirmed target, no reusable offer
+        candidate.target_elf_sha256 = expected->elf_sha256;
+        candidate.has_target_elf_sha256 = expected->has_elf_sha256;
+    }
     copy_status_text(candidate.message, image ? "starting download" : "checking for updates");
     copy_status_text(candidate.current, running_version().data());
     const auto lock = ensure_lock();
@@ -1462,6 +1492,8 @@ tk::OtaStartResult ota_start(unsigned pr_number, std::string_view offer_id) {
                 expected.manifest_sha256 = s_status.manifest_sha256;
                 expected.notes_sha256 = s_status.notes_sha256;
                 expected.image_sha256 = s_status.image_sha256;
+                expected.elf_sha256 = s_status.target_elf_sha256;
+                expected.has_elf_sha256 = s_status.has_target_elf_sha256;
                 expected.image_bytes = s_status.image_bytes;
             }
         }

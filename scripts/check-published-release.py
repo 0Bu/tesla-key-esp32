@@ -217,7 +217,9 @@ def verify_snapshot(
                             f"deployed Pages part {name} length differs: expected={expected_size} actual={len(data)}"
                         )
                     (site / name).write_bytes(data)
-                manifest_validator.validate(site, source_sha, version)
+                manifest_validator.validate(
+                    site, source_sha, version, require_elf_sha256=False, check_user_guide_links=False
+                )
                 count = byte_validator.verify(site, release, version)
                 served_changelog = fetcher(
                     exact_url(pages_base, "changelog.json", cache_key),

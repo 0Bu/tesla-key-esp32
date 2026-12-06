@@ -1,6 +1,8 @@
 // Compile the actual enqueue body with the real bounded runner and passive identity/clock inputs.
 #include "logic/command_runner.hpp"
 #include "logic/telemetry_poll.hpp"
+#include "logic/wake_poll.hpp"
+#include "logic/charge_control.hpp"
 #include "logic/vehicle_data.hpp"
 #include "rtos_guard.hpp"
 #include <stdexcept>
@@ -127,6 +129,78 @@ int test_background_poll() {
     CHECK(!f.enqueue_background_poll_("Full", tk::BleDomain::Infotainment, builder));
     CHECK(f.command_runner_.queue_size() == tk::CommandRunner::kMaxQueueSize);
     CHECK(builder_calls == 0);
+
+    // [#516 #4] Production scheduling + enqueue_background_poll_: a foreground command taking
+    // ownership after charge_poll_due() or a full queue must NOT consume wake/bootstrap pending,
+    // cadence timestamps, or pause-probe attempts, and must preserve WakePolicy::NoWakeSkip.
+    {
+        BackgroundPollFixture g;
+        tk::WakePollState wake{};
+        tk::ChargePausePollState pause{};
+        uint32_t last_poll_ticks = 0;
+        const uint32_t now_s = 100;
+        const uint32_t now_ticks = 20000;
+        tk::wake_poll_update(wake, {tk::WakeSample::Awake, false, true, false, 0, now_s});
+        CHECK(wake.pending);
+        pause.observe(true, false, false, now_s - 40);
+        pause.observe(false, true, false, now_s - tk::kChargePauseIntervalS);
+        const bool pause_due = pause.due(tk::WakeSample::Awake, now_s);
+        CHECK(pause_due);
+        const bool poll_cadence = false;
+        const bool wake_pending = wake.pending;
+
+        // 1. Foreground command arrives between charge_poll_due() and acquiring vehicle_mutex_.
+        CHECK(tk::charge_poll_due({true, poll_cadence, true, g.cmd_in_flight_.load(), now_s, pause_due}, wake));
+        g.cmd_in_flight_.store(true);
+        bool enqueued = g.enqueue_background_poll_("Charge State Poll", tk::BleDomain::Infotainment, builder);
+        CHECK(!enqueued);
+        tk::charge_poll_commit(wake, now_s, enqueued);
+        if (enqueued) {
+            if (poll_cadence) last_poll_ticks = now_ticks;
+            if (pause_due) pause.begin_attempt(now_s);
+        }
+        CHECK(g.command_runner_.queue_size() == 0);
+        CHECK(wake.pending == true && wake.next_bootstrap_retry_s == now_s + tk::kBootstrapInitialBackoffS);
+        CHECK(last_poll_ticks == 0);
+        CHECK(pause.due(tk::WakeSample::Awake, now_s) == true);
+
+        // 2. Full queue also rejects without consuming pending request or pause-probe budget.
+        g.cmd_in_flight_.store(false);
+        for (size_t i = 0; i < tk::CommandRunner::kMaxQueueSize; ++i)
+            CHECK(g.enqueue_background_poll_("Filler", tk::BleDomain::Infotainment, builder));
+        CHECK(tk::charge_poll_due({true, true, true, g.cmd_in_flight_.load(), now_s + 1, pause_due}, wake));
+        enqueued = g.enqueue_background_poll_("Charge State Poll", tk::BleDomain::Infotainment, builder);
+        CHECK(!enqueued);
+        tk::charge_poll_commit(wake, now_s + 1, enqueued);
+        if (enqueued) {
+            last_poll_ticks = now_ticks;
+            if (pause_due) pause.begin_attempt(now_s + 1);
+        }
+        CHECK(wake.pending == true && wake.next_bootstrap_retry_s == now_s + tk::kBootstrapInitialBackoffS);
+        CHECK(last_poll_ticks == 0 && pause.due(tk::WakeSample::Awake, now_s + 1) == true);
+
+        // 3. Once queue drains and foreground is idle, next iteration enqueues both Charge + Drive
+        //    with WakePolicy::NoWakeSkip and commits wake/pause bookkeeping.
+        while (g.command_runner_.current_command()) g.command_runner_.pop_current();
+        CHECK(tk::charge_poll_due({true, poll_cadence, true, g.cmd_in_flight_.load(), now_s + 2, pause_due}, wake));
+        enqueued = g.enqueue_background_poll_("Charge State Poll", tk::BleDomain::Infotainment, builder);
+        CHECK(enqueued);
+        if (enqueued && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {
+            CHECK(g.enqueue_background_poll_("Drive State Poll", tk::BleDomain::Infotainment, builder));
+        }
+        tk::charge_poll_commit(wake, now_s + 2, enqueued);
+        if (enqueued && pause_due) pause.begin_attempt(now_s + 2);
+        CHECK(g.command_runner_.queue_size() == 2);
+        const auto* first_cmd = g.command_runner_.current_command();
+        CHECK(first_cmd && first_cmd->name == "Charge State Poll" && first_cmd->wake_policy == tk::WakePolicy::NoWakeSkip);
+        g.command_runner_.pop_current();
+        const auto* second_cmd = g.command_runner_.current_command();
+        CHECK(second_cmd && second_cmd->name == "Drive State Poll" && second_cmd->wake_policy == tk::WakePolicy::NoWakeSkip);
+        CHECK(wake.pending == false && wake.bootstrap_backoff_s == tk::kBootstrapInitialBackoffS);
+        CHECK(wake.next_bootstrap_retry_s == now_s + 2 + tk::kBootstrapInitialBackoffS);
+        CHECK(pause.due(tk::WakeSample::Awake, now_s + 2) == false);
+    }
+
     std::printf("OK %u actual background enqueue checks passed\n", checks);
     return static_cast<int>(checks);
 }

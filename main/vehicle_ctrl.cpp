@@ -60,8 +60,7 @@ uint8_t VehicleController::boot_heap_restarts() { return boot_reason_slot().heap
 
 bool VehicleController::ble_scan(int ms) {
     if (!tk::runtime_admission_vehicle_ready() || !ble_) return false;
-    ble_->start_discovery(ms);
-    return true;
+    return ble_->start_discovery(ms);
 }
 
 bool VehicleController::ble_link_event_cb_(void* context, bool connected,

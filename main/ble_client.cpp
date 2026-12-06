@@ -190,18 +190,18 @@ void BleClient::set_target_vin(const std::string& vin) {
     std::memcpy(target_name_.data(), name.data(), name.size());
 }
 
-// Start a time-limited discovery scan (lists nearby Teslas, does not connect).
-void BleClient::start_discovery(int ms) {
-    if (ms <= 0 || !intent_mutex_ || !scan_timer_) return;
+// Start or extend a time-limited discovery scan (lists nearby Teslas, does not connect).
+bool BleClient::start_discovery(int ms) {
+    if (ms <= 0 || !intent_mutex_ || !scan_timer_) return false;
     tk::SemGuard intent(intent_mutex_);
-    if (!intent) return;
+    if (!intent) return false;
     // A command-owned scan keeps want_connect asserted until CCCD-ready. A manual /scan must
     // never consume that intent or turn its unbounded connect scan into a timed listing scan.
     if (!tk::ble::manual_discovery_may_start(disconnecting_.load(), want_connect_.load(),
-                                             has_gap_link_(), connecting_.load())) return;
+                                             has_gap_link_(), connecting_.load())) return false;
     // Manual discovery does not own want_connect_ and therefore never writes it. connect() uses
     // the same mutex; if it arrives after this decision, its fresh intent survives the timer.
-    if (!scanning_.load() && !start_scan_locked_()) return;
+    if (!scanning_.load() && !start_scan_locked_()) return false;
     const esp_err_t stop_err = esp_timer_stop(scan_timer_);
     if (stop_err != ESP_OK && stop_err != ESP_ERR_INVALID_STATE) {
         ESP_LOGD(TAG, "discovery scan timer stop failed (%d)", (int)stop_err);
@@ -210,9 +210,10 @@ void BleClient::start_discovery(int ms) {
     if (start_err != ESP_OK) {
         ESP_LOGD(TAG, "discovery scan timer start failed (%d) — canceling scan", (int)start_err);
         (void)cancel_scan_locked_();
-        return;
+        return false;
     }
     ESP_LOGD(TAG, "discovery scan started for %d ms", ms);
+    return true;
 }
 
 void BleClient::on_scan_timeout() {

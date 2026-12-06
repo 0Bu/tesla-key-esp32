@@ -250,7 +250,9 @@ def verify(artifact: Path, run_id: int, candidate: Path | None = None,
         expected_site = control.expected_site(snapshot_tree(original))
     except (OSError, ValueError) as error:
         raise RecoveryError(str(error)) from error
-    sibling("check-pages-manifest").validate(original, source, version)
+    sibling("check-pages-manifest").validate(
+        original, source, version, require_elf_sha256=False, check_user_guide_links=False
+    )
     sibling("check-release-pages-bytes").verify(original, artifact, version)
     sibling("generate-ota-changelog").validate_document_bytes((original / "changelog.json").read_bytes(), version)
     if candidate is not None:

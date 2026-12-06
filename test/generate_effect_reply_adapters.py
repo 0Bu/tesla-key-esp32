@@ -103,7 +103,7 @@ for name in ("apply_mqtt_submission_", "apply_syslog_submission_", "save_wifi_su
     parts.append(function("http_config.cpp", name))
 for name in ("ota_boot_id_", "ota_state_str", "apply_browser_time_query_", "parse_pr_param_", "send_ota_error_", "handle_ota_check", "handle_ota_update", "handle_ota_upload", "handle_ota_status"):
     parts.append(function("http_ota.cpp", name))
-for name in ("coredump_error", "coredump_erase_reply", "handle_coredump", "handle_crash_dismiss"):
+for name in ("handle_scan", "coredump_error", "coredump_erase_reply", "handle_coredump", "handle_crash_dismiss"):
     parts.append(function("http_status.cpp", name))
 for name in ("request_vin_matches", "json_bool_arg", "send_command_result", "handle_command"):
     parts.append(function("http_api.cpp", name))

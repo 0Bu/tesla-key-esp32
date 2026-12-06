@@ -10,7 +10,9 @@ import json
 import pathlib
 import re
 import stat
+import struct
 import sys
+from urllib.parse import unquote
 
 
 TARGETS = (
@@ -53,7 +55,76 @@ def sha256(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
-def validate(site: pathlib.Path, expected_source: str | None, expected_version: str | None) -> None:
+def extract_app_elf_sha256(path: pathlib.Path) -> str | None:
+    with path.open("rb") as handle:
+        prefix = handle.read(288)
+    if len(prefix) >= 288 and prefix[0] == 0xE9 and struct.unpack_from("<I", prefix, 32)[0] == 0xABCD5432:
+        digest = prefix[176:208].hex()
+        if digest in ("0" * 64, "f" * 64):
+            raise ManifestError(f"{path.name}: ESP app descriptor carries an invalid all-zero/all-ff app_elf_sha256")
+        return digest
+    return None
+
+
+INLINE_MD_LINK = re.compile(r"!?\[[^\]]*\]\((<[^>]+>|[^\s)]+)(?:\s+['\"(][^)]*)?\)")
+REF_MD_LINK = re.compile(r"^\s*\[[^\]]+\]:\s*(<[^>]+>|\S+)", re.MULTILINE)
+EXTERNAL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+INLINE_CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)")
+
+
+def validate_staged_user_guide_links(site: pathlib.Path) -> None:
+    guide = site / "USER_GUIDE.md"
+    if not guide.exists() and not guide.is_symlink():
+        return
+    if guide.is_symlink() or not guide.is_file():
+        raise ManifestError(f"USER_GUIDE.md is unsafe or non-regular: {guide}")
+    text = guide.read_text(encoding="utf-8")
+    visible_lines: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        marker = "```" if stripped.startswith("```") else "~~~" if stripped.startswith("~~~") else None
+        if marker:
+            if fence is None:
+                fence = marker
+            elif fence == marker:
+                fence = None
+            continue
+        if fence is None:
+            visible_lines.append(line)
+    visible = re.sub(r"<!--[\s\S]*?(?:-->|$)", "", "\n".join(visible_lines))
+    visible = INLINE_CODE_SPAN.sub("", visible)
+    raw_targets = [m.group(1) for m in INLINE_MD_LINK.finditer(visible)] + [
+        m.group(1) for m in REF_MD_LINK.finditer(visible)
+    ]
+    resolved_site = site.resolve()
+    for raw in raw_targets:
+        target = raw[1:-1] if raw.startswith("<") and raw.endswith(">") else raw
+        target = unquote(target)
+        if not target or target.startswith(("//", "#")) or EXTERNAL_SCHEME.match(target):
+            continue
+        if target.startswith("/"):
+            raise ManifestError(f"USER_GUIDE.md: root-relative link escapes project Pages path: {raw}")
+        path_text = target.partition("#")[0].split("?", 1)[0]
+        if not path_text:
+            continue
+        resolved = (site / path_text).resolve()
+        try:
+            resolved.relative_to(resolved_site)
+        except ValueError as exc:
+            raise ManifestError(f"USER_GUIDE.md: relative link escapes staged Pages output: {raw}") from exc
+        if not resolved.exists():
+            raise ManifestError(f"USER_GUIDE.md: missing staged Pages link target: {raw}")
+
+
+def validate(
+    site: pathlib.Path,
+    expected_source: str | None,
+    expected_version: str | None,
+    *,
+    require_elf_sha256: bool = True,
+    check_user_guide_links: bool = True,
+) -> None:
     manifest_path = site / "manifest.json"
     if manifest_path.is_symlink() or not manifest_path.is_file():
         raise ManifestError(f"missing/unsafe manifest: {manifest_path}")
@@ -104,7 +175,10 @@ def validate(site: pathlib.Path, expected_source: str | None, expected_version: 
         if not isinstance(parts, list) or len(parts) != 4:
             raise ManifestError(f"{chip}: expected bootloader, partition, app and otadata")
         for part, (name, offset, min_size, max_size) in zip(parts, expected_parts, strict=True):
-            if not isinstance(part, dict) or set(part) != {"path", "offset", "size", "sha256"}:
+            is_app = name == f"tesla-key-esp32{suffix}.bin"
+            base_keys = {"path", "offset", "size", "sha256"}
+            allowed_keys = base_keys | {"elf_sha256"} if is_app else base_keys
+            if not isinstance(part, dict) or not base_keys.issubset(part) or not set(part).issubset(allowed_keys):
                 raise ManifestError(f"{chip}/{name}: invalid part fields")
             if part["path"] != name or pathlib.PurePosixPath(name).name != name:
                 raise ManifestError(f"{chip}: unexpected/non-local part path {part['path']!r}")
@@ -123,6 +197,16 @@ def validate(site: pathlib.Path, expected_source: str | None, expected_version: 
                 raise ManifestError(f"{chip}/{name}: manifest length does not match file")
             if sha256(path) != digest:
                 raise ManifestError(f"{chip}/{name}: manifest SHA-256 does not match file")
+            if is_app:
+                embedded_elf = extract_app_elf_sha256(path)
+                declared_elf = part.get("elf_sha256")
+                if declared_elf is not None:
+                    if not isinstance(declared_elf, str) or not DIGEST.fullmatch(declared_elf) or declared_elf in ("0" * 64, "f" * 64):
+                        raise ManifestError(f"{chip}/{name}: invalid elf_sha256")
+                    if embedded_elf is None or declared_elf != embedded_elf:
+                        raise ManifestError(f"{chip}/{name}: manifest elf_sha256 does not match app descriptor")
+                elif require_elf_sha256 and embedded_elf is not None:
+                    raise ManifestError(f"{chip}/{name}: ESP app image requires manifest elf_sha256")
             if name == f"ota_data_initial-{target}.bin":
                 try:
                     OTADATA_CONTRACT.validate_path(path)
@@ -137,6 +221,8 @@ def validate(site: pathlib.Path, expected_source: str | None, expected_version: 
         raise ManifestError(
             f"unreferenced/missing binary files: emitted={sorted(emitted_bins)} referenced={sorted(referenced)}"
         )
+    if check_user_guide_links:
+        validate_staged_user_guide_links(site)
 
 
 def make_test_site(site: pathlib.Path) -> dict:
@@ -224,23 +310,94 @@ def self_test() -> None:
         reject(original, "symlinked")
         first.unlink(); first.write_bytes(data)
         check()
+
+        # Real ESP app descriptors require an exact matching manifest elf_sha256; non-app parts forbid it.
+        app_part = original["builds"][0]["parts"][2]
+        app_path = site / app_part["path"]
+        saved_app = app_path.read_bytes()
+        elf_bytes = bytes(range(0x10, 0x30))
+        app_img = bytearray(288)
+        app_img[0] = 0xE9
+        struct.pack_into("<I", app_img, 32, 0xABCD5432)
+        app_img[176:208] = elf_bytes
+        app_path.write_bytes(app_img)
+        with_elf = copy.deepcopy(original)
+        with_elf["builds"][0]["parts"][2]["size"] = len(app_img)
+        with_elf["builds"][0]["parts"][2]["sha256"] = sha256(app_path)
+        reject(with_elf, "requires manifest elf_sha256")
+        # Legacy published Release verification may omit elf_sha256, while still rejecting mismatches.
+        path.write_text(json.dumps(with_elf), encoding="utf-8")
+        validate(site, "a" * 40, "1.2.3", require_elf_sha256=False)
+        assert main([str(site), "--source-sha", "a" * 40, "--version", "1.2.3",
+                     "--allow-missing-elf-sha256"]) == 0
+        assert main([str(site), "--source-sha", "a" * 40, "--version", "1.2.3"]) == 1
+        with_elf["builds"][0]["parts"][2]["elf_sha256"] = "1" * 64
+        reject(with_elf, "elf_sha256 does not match")
+        path.write_text(json.dumps(with_elf), encoding="utf-8")
+        assert main([str(site), "--source-sha", "a" * 40, "--version", "1.2.3",
+                     "--allow-missing-elf-sha256"]) == 1
+        try:
+            validate(site, "a" * 40, "1.2.3", require_elf_sha256=False)
+        except ManifestError as exc:
+            assert "elf_sha256 does not match" in str(exc), str(exc)
+        else:
+            raise AssertionError("legacy mode accepted mismatched elf_sha256")
+        with_elf["builds"][0]["parts"][2]["elf_sha256"] = "0" * 64
+        reject(with_elf, "invalid elf_sha256")
+        with_elf["builds"][0]["parts"][2]["elf_sha256"] = elf_bytes.hex()
+        path.write_text(json.dumps(with_elf), encoding="utf-8")
+        check()
+        bad_non_app = copy.deepcopy(with_elf)
+        bad_non_app["builds"][0]["parts"][0]["elf_sha256"] = elf_bytes.hex()
+        reject(bad_non_app, "invalid part fields")
+        app_path.write_bytes(saved_app)
+        path.write_text(json.dumps(original), encoding="utf-8")
+        check()
+
+        # Staged USER_GUIDE.md must not carry missing, root-relative, or escaping links, while
+        # ignoring inline code spans and allowing historical Release recovery opt-out.
+        (site / "API.md").write_text("# API\n", encoding="utf-8")
+        guide = site / "USER_GUIDE.md"
+        guide.write_text("[ok](API.md#commands) [ext](https://example.invalid/doc) `[code](missing.md)`\n", encoding="utf-8")
+        check()
+        guide.write_text("[broken](adr/0004-drop-esp32c5-target.md)\n", encoding="utf-8")
+        reject(original, "missing staged Pages link target")
+        validate(site, "a" * 40, "1.2.3", check_user_guide_links=False)
+        guide.write_text("[escape](../README.md)\n", encoding="utf-8")
+        reject(original, "escapes staged Pages output")
+        validate(site, "a" * 40, "1.2.3", check_user_guide_links=False)
+        guide.write_text("[root](/docs/API.md)\n", encoding="utf-8")
+        reject(original, "root-relative link")
+        guide.unlink()
+        (site / "API.md").unlink()
+        check()
     print("Pages manifest self-test: PASS")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("site", type=pathlib.Path, nargs="?")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--source-sha")
     parser.add_argument("--version")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--allow-missing-elf-sha256",
+        action="store_true",
+        help="allow historical pre-elf_sha256 Releases when verifying published manifests; invalid or mismatched elf_sha256 still fails",
+    )
+    args = parser.parse_args(argv)
     if args.self_test:
         self_test()
         return 0
     if args.site is None:
         parser.error("site is required")
     try:
-        validate(args.site, args.source_sha, args.version)
+        validate(
+            args.site,
+            args.source_sha,
+            args.version,
+            require_elf_sha256=not args.allow_missing_elf_sha256,
+        )
     except ManifestError as error:
         print(f"manifest validation failed: {error}", file=sys.stderr)
         return 1

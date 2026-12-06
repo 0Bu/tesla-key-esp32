@@ -1354,8 +1354,8 @@ CJSON_CALL_COUNTS = {
     "ota_update.cpp": {
         "cJSON_Delete": 2, "cJSON_ParseWithLengthOpts": 1,
     },
-    "ota_manifest.hpp": {"cJSON_GetObjectItemCaseSensitive": 7, "cJSON_IsArray": 2,
-                         "cJSON_IsNumber": 2, "cJSON_IsObject": 2, "cJSON_IsString": 3},
+    "ota_manifest.hpp": {"cJSON_GetObjectItemCaseSensitive": 8, "cJSON_IsArray": 2,
+                         "cJSON_IsNumber": 2, "cJSON_IsObject": 2, "cJSON_IsString": 4},
     "status_json_emitter.hpp": {"cJSON_IsArray": 6},
 }
 
@@ -1959,25 +1959,36 @@ def require_climate_publication_stamp(telemetry_source: str) -> None:
 def require_wake_companion_drive_poll(loop_source: str, rotation_source: str) -> None:
     """Wake/bootstrap one-shot refreshes drive only under the seam; rising edge restarts rotation."""
     layout = scrub_cpp_preserving_layout(loop_source)   # offsets match loop_source
-    fire = layout.find("tk::charge_poll_should_fire(")
+    fire = layout.find("tk::charge_poll_due(")
     if fire < 0:
-        raise AssertionError("charge_poll_should_fire block missing from the telemetry loop")
+        raise AssertionError("charge_poll_due block missing from the telemetry loop")
     open_brace = layout.find("{", layout.index("wake_poll)", fire))
     block_end = balanced_end(layout, open_brace, "{", "}", "charge poll block")
     block = loop_source[open_brace:block_end + 1]
     code = layout[open_brace:block_end + 1]
-    guard = "if (tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
+    guard = "if (charge_enqueued && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
     pause_due = "const bool pause_probe_due = !window && charge_pause.due(sample, now_s);"
     require_before("charge pause observation before it can schedule a probe", loop_source,
                    "charge_pause.observe(", pause_due)
     require_before("charge pause due before dispatch", loop_source, pause_due,
                    "now_s, pause_probe_due}, wake_poll)")
-    require_before("charge pause attempt budget before enqueue", code,
-                   "if (pause_probe_due) charge_pause.begin_attempt(now_s);", "enqueue_background_poll_(")
-    require_before("wake pending snapshot before dispatch consumes it", loop_source,
-                   "const bool wake_pending = wake_poll.pending;", "tk::charge_poll_should_fire(")
+    require_before("charge enqueue before commit and pause attempt budget", code,
+                   "charge_enqueued = self->enqueue_background_poll_(",
+                   "tk::charge_poll_commit(wake_poll, now_s, charge_enqueued);")
+    commit_if = "if (charge_enqueued) {"
+    if commit_if not in code:
+        raise AssertionError("charge poll timing/pause bookkeeping is not gated on charge_enqueued")
+    commit_open = code.index("{", code.index(commit_if))
+    commit_end = balanced_end(code, commit_open, "{", "}", "charge_enqueued commit block")
+    commit_block = code[commit_open:commit_end + 1]
+    if "if (poll_cadence) last_poll_ticks = now_ticks;" not in commit_block:
+        raise AssertionError("cadence bookkeeping is not gated on charge_enqueued")
+    if "if (pause_probe_due) charge_pause.begin_attempt(now_s);" not in commit_block:
+        raise AssertionError("charge pause attempt budget is not gated on charge_enqueued")
+    require_before("wake pending snapshot before dispatch", loop_source,
+                   "const bool wake_pending = wake_poll.pending;", "tk::charge_poll_due(")
     if guard not in code:
-        raise AssertionError("drive companion poll is not gated by tk::wake_poll_refreshes_drive")
+        raise AssertionError("drive companion poll is not gated by charge_enqueued && tk::wake_poll_refreshes_drive")
     inner_open = code.index("{", code.index(guard))
     inner_end = balanced_end(code, inner_open, "{", "}", "drive companion block")
     if block.count('"Drive State Poll"') != 1 or not (
@@ -6485,16 +6496,21 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         )
 
     wake_loop = function_body_in(climate_telemetry, "loop_task_fn_")
-    wake_guard = "if (tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
+    wake_guard = "if (charge_enqueued && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
     ungated_drive = wake_loop.replace(wake_guard, "if (true) {", 1)
     ungated_pause = wake_loop.replace("!window && charge_pause.due", "charge_pause.due", 1)
     no_drive_enqueue = wake_loop.replace(
-        '"Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);\n            }\n        }\n\n        // Background telemetry',
-        '"Charge State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);\n            }\n        }\n\n        // Background telemetry', 1)
+        '"Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);',
+        '"Charge State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);', 1)
     drive_outside_gate = wake_loop.replace(
-        "            if (poll_cadence) last_poll_ticks = now_ticks;\n",
-        "            if (poll_cadence) last_poll_ticks = now_ticks;\n"
-        '            self->enqueue_background_poll_("Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);\n', 1)
+        "                if (poll_cadence) last_poll_ticks = now_ticks;\n",
+        "                if (poll_cadence) last_poll_ticks = now_ticks;\n"
+        '                self->enqueue_background_poll_("Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);\n', 1)
+    early_commit = wake_loop.replace(
+        "            bool charge_enqueued = false;\n",
+        "            tk::charge_poll_commit(wake_poll, now_s, true);\n            bool charge_enqueued = false;\n", 1
+    ).replace(
+        "            tk::charge_poll_commit(wake_poll, now_s, charge_enqueued);\n", "", 1)
     no_edge_reset = wake_loop.replace("            telemetry_poll.reset();\n", "", 1)
     rotation = function_body_in(climate_telemetry, "enqueue_telemetry_round_")
     lambda_rotation = rotation.replace(
@@ -6505,6 +6521,7 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         ("pause probes admitted in the active window", ungated_pause, rotation),
         ("drive enqueue replaced", no_drive_enqueue, rotation),
         ("drive enqueue outside the gate", drive_outside_gate, rotation),
+        ("early commit before enqueue", early_commit, rotation),
         ("rising-edge telemetry reset removed", no_edge_reset, rotation),
         ("rotation stops sharing the builder", wake_loop, lambda_rotation),
     ):

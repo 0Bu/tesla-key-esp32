@@ -133,7 +133,7 @@ button:disabled { cursor:default; opacity:.5; }
       </div>
       <div class="installer-group" aria-label="Firmware">
         <button class="installer-button installer-button-primary" type="button" id="flash-button"
-                title="Keeps WiFi, VIN, pairing key and sessions" disabled>Flash</button>
+                title="Keeps WiFi, VIN, MQTT, pairing key and sessions on a compatible tesla-key-esp32 layout" disabled>Flash</button>
         <button class="installer-button installer-button-secondary" type="button" id="clean-flash-button"
                 title="Erases all flash, including WiFi, VIN and the pairing key; asks for confirmation" disabled>Clean flash</button>
       </div>
@@ -151,7 +151,7 @@ button:disabled { cursor:default; opacity:.5; }
   <section class="installer-card installer-after" aria-labelledby="after-title">
     <h2 class="installer-after-title" id="after-title">After flashing</h2>
     <ol class="installer-after-list" role="list">
-      <li><span><strong>Clean flash</strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation; then join <code>tesla-key-esp32-setup</code> and enter WiFi and VIN. <strong>Flash</strong> keeps all of it.</span></li>
+      <li><span><strong>Clean flash</strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation; then join <code>tesla-key-esp32-setup</code> and enter WiFi and VIN. <strong>Flash</strong> keeps them only on a compatible <code>tesla-key-esp32</code> layout; if the log reports <code>Installed firmware unknown</code>, use Flash only for a known <code>tesla-key-esp32</code> installation, otherwise choose Clean flash.</span></li>
       <li><span>Open <code>http://tesla-key-esp32.local</code>. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader and approve the request on the touchscreen.</span></li>
       <li><span>Later updates install over the air from the device page.</span></li>
     </ol>

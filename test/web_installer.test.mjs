@@ -2186,7 +2186,7 @@ test("the published page shows one always visible log above the after-flashing c
   assert.match(html, /id="connect-button"[^>]*title="Restarts the board to check its chip, layout and firmware"/);
   assert.match(html, /href="https:\/\/github\.com\/0Bu\/tesla-key-esp32\/blob\/main\/docs\/USER_GUIDE\.md#updates-and-recovery"[^>]*>USB help<\/a>/);
   assert.match(html, /<div class="installer-group" aria-label="Firmware">\s*<button[^>]*id="flash-button"[^>]*>Flash<\/button>\s*<button[^>]*id="clean-flash-button"[^>]*>Clean flash<\/button>\s*<\/div>/);
-  assert.match(html, /id="flash-button"[^>]*title="Keeps WiFi, VIN, pairing key and sessions"/);
+  assert.match(html, /id="flash-button"[^>]*title="Keeps WiFi, VIN, MQTT, pairing key and sessions on a compatible tesla-key-esp32 layout"/);
   assert.match(html, /id="clean-flash-button"[^>]*title="Erases all flash, including WiFi, VIN and the pairing key; asks for confirmation"/);
   // Keep the controls compact, with progress inside the active button.
   assert.doesNotMatch(html, /installer-rail|installer-step|install-mode|type="radio"|installer-progress|role="progressbar"|installer-success|serial-monitor-button|release-serial-port|Remove browser permission|page-status/);
@@ -2209,7 +2209,7 @@ test("the published page shows one always visible log above the after-flashing c
   assert.ok(after && after.index > html.indexOf('id="serial-monitor-output"'));
   assert.match(after[1], /<h2[^>]*id="after-title">After flashing<\/h2>/);
   assert.equal((after[1].match(/<li>/g) || []).length, 3);
-  assert.match(after[1], /<strong>Clean flash<\/strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation; then join <code>tesla-key-esp32-setup<\/code> and enter WiFi and VIN\. <strong>Flash<\/strong> keeps all of it\./);
+  assert.match(after[1], /<strong>Clean flash<\/strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation; then join <code>tesla-key-esp32-setup<\/code> and enter WiFi and VIN\. <strong>Flash<\/strong> keeps them only on a compatible <code>tesla-key-esp32<\/code> layout; if the log reports <code>Installed firmware unknown<\/code>, use Flash only for a known <code>tesla-key-esp32<\/code> installation, otherwise choose Clean flash\./);
   assert.match(after[1], /<code>http:\/\/tesla-key-esp32\.local<\/code>\. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader/);
   assert.doesNotMatch(html, /generate the key/i, "the key is created automatically; regenerating it destroys a pairing");
   assert.doesNotMatch(html, /Connecting restarts the board|Two USB ports\?/);

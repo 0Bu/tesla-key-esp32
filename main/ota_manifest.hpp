@@ -55,7 +55,9 @@ inline OtaManifestVersion inspect_ota_manifest(const cJSON* root) noexcept {
 
 struct OtaManifestImage {
     std::array<uint8_t, 32> sha256{};
+    std::array<uint8_t, 32> elf_sha256{};
     uint32_t bytes{0};
+    bool has_elf_sha256{false};
 };
 
 // The URL remains firmware-owned. Select one unambiguous app part from the already bounded
@@ -79,12 +81,18 @@ inline bool inspect_ota_image(const cJSON* root, const char* app_path,
             const auto* size = cJSON_GetObjectItemCaseSensitive(part, "size");
             const auto* offset = cJSON_GetObjectItemCaseSensitive(part, "offset");
             const auto* digest = cJSON_GetObjectItemCaseSensitive(part, "sha256");
+            const auto* elf_digest = cJSON_GetObjectItemCaseSensitive(part, "elf_sha256");
             if (!cJSON_IsNumber(size) || !(size->valuedouble >= 512 &&
                 size->valuedouble <= kOtaUploadMaxBytes) ||
                 static_cast<uint32_t>(size->valuedouble) != size->valuedouble ||
                 !cJSON_IsNumber(offset) || offset->valuedouble != 0x20000 ||
                 !cJSON_IsString(digest) || !digest->valuestring ||
                 !parse_ota_sha256(digest->valuestring, out.sha256)) return false;
+            if (elf_digest) {
+                if (!cJSON_IsString(elf_digest) || !elf_digest->valuestring ||
+                    !parse_ota_elf_sha256(elf_digest->valuestring, out.elf_sha256)) return false;
+                out.has_elf_sha256 = true;
+            }
             out.bytes = static_cast<uint32_t>(size->valuedouble);
             found = true;
         }

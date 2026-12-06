@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import html
 from html.parser import HTMLParser
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -113,16 +114,29 @@ def anchors(text: str) -> set[str]:
     return result
 
 
-def validate(root: Path) -> tuple[int, int]:
+def validate(root: Path, files: list[str] | None = None) -> tuple[int, int]:
+    resolved_root = root.resolve()
     checked = 0
-    documents = markdown_files(root)
+    if files:
+        documents = []
+        for rel in files:
+            candidate = (resolved_root / rel).resolve()
+            try:
+                candidate.relative_to(resolved_root)
+            except ValueError as exc:
+                raise LinkError(f"{rel}: file escapes root") from exc
+            if not candidate.is_file():
+                raise LinkError(f"{rel}: missing file")
+            documents.append(candidate)
+    else:
+        documents = markdown_files(resolved_root)
     failures: list[str] = []
     anchor_cache: dict[Path, set[str]] = {}
     for document in documents:
         try:
             text = document.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
-            failures.append(f"{document.relative_to(root)}: unreadable: {exc}")
+            failures.append(f"{document.relative_to(resolved_root)}: unreadable: {exc}")
             continue
         for raw in targets(text):
             target = raw[1:-1] if raw.startswith("<") and raw.endswith(">") else raw
@@ -135,20 +149,20 @@ def validate(root: Path) -> tuple[int, int]:
             checked += 1
             resolved = (document.parent / path_text).resolve() if path_text else document.resolve()
             try:
-                resolved.relative_to(root.resolve())
+                resolved.relative_to(resolved_root)
             except ValueError:
-                failures.append(f"{document.relative_to(root)}: link escapes repository: {raw}")
+                failures.append(f"{document.relative_to(resolved_root)}: link escapes repository: {raw}")
                 continue
             if not resolved.exists():
-                failures.append(f"{document.relative_to(root)}: missing link target: {raw}")
+                failures.append(f"{document.relative_to(resolved_root)}: missing link target: {raw}")
             elif fragment and resolved.is_file() and resolved.suffix.lower() in {".md", ".html"}:
                 try:
                     if resolved not in anchor_cache:
                         anchor_cache[resolved] = anchors(resolved.read_text(encoding="utf-8"))
                     if fragment not in anchor_cache[resolved]:
-                        failures.append(f"{document.relative_to(root)}: missing link anchor: {raw}")
+                        failures.append(f"{document.relative_to(resolved_root)}: missing link anchor: {raw}")
                 except (OSError, UnicodeError) as exc:
-                    failures.append(f"{document.relative_to(root)}: unreadable anchor target: {exc}")
+                    failures.append(f"{document.relative_to(resolved_root)}: unreadable anchor target: {exc}")
     if failures:
         raise LinkError("\n".join(failures))
     return len(documents), checked
@@ -198,15 +212,26 @@ def self_test() -> None:
                 raise LinkError(f"missing-link canary failed for wrong reason: {exc}") from exc
         else:
             raise LinkError("missing local Markdown link was accepted")
+        # Programmatic callers passing an unresolved relative/symlink root must not crash on relative_to().
+        rel_root = Path(os.path.relpath(root))
+        try:
+            validate(rel_root, files=["docs/source.md"])
+        except LinkError as exc:
+            if "docs/source.md: missing link target: missing.md" not in str(exc):
+                raise LinkError(f"relative root canary failed for wrong reason: {exc}") from exc
+        else:
+            raise LinkError("relative root canary accepted broken link")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--file", dest="files", action="append", default=None,
+                        help="validate only specific relative Markdown files under --root")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     try:
-        documents, checked = validate(args.root.resolve())
+        documents, checked = validate(args.root.resolve(), args.files)
         if args.self_test:
             self_test()
     except LinkError as exc:

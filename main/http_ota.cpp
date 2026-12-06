@@ -205,15 +205,23 @@ esp_err_t handle_ota_status(GuardedReq rq) {
     json.string(json.root(), "channel", tk::ota_channel_name(s.channel));
     json.string(json.root(), "configured_channel", tk::ota_channel_name(s.configured_channel));
     json.string(json.root(), "offer_id", s.offer_id.data());
-    if (s.update_available) {
-        char digest[65]{};
-        constexpr char hex[] = "0123456789abcdef";
-        for (size_t i = 0; i < s.image_sha256.size(); ++i) {
-            digest[i * 2] = hex[s.image_sha256[i] >> 4];
-            digest[i * 2 + 1] = hex[s.image_sha256[i] & 15];
+    char digest[65]{};
+    constexpr char hex[] = "0123456789abcdef";
+    const auto format_digest = [&](const uint8_t* bytes) {
+        for (size_t i = 0; i < 32; ++i) {
+            digest[i * 2] = hex[bytes[i] >> 4];
+            digest[i * 2 + 1] = hex[bytes[i] & 15];
         }
-        json.string(json.root(), "image_sha256", digest);
+        digest[64] = '\0';
+        return digest;
+    };
+    if (s.update_available) {
+        json.string(json.root(), "image_sha256", format_digest(s.image_sha256.data()));
         json.number(json.root(), "image_bytes", s.image_bytes);
+    }
+    if (s.has_target_elf_sha256 && !s.upload &&
+        (s.update_available || s.state == OtaState::Downloading || s.state == OtaState::Done)) {
+        json.string(json.root(), "target_elf_sha256", format_digest(s.target_elf_sha256.data()));
     }
     json.boolean(json.root(), "busy", ota_is_busy());
     json.string(json.root(), "verification", tk::ota_verification_name(ota_cached_verification_state()));
@@ -224,13 +232,7 @@ esp_err_t handle_ota_status(GuardedReq rq) {
     json.string(json.root(), "target", CONFIG_IDF_TARGET);
     json.string(json.root(), "boot_id", ota_boot_id_().data());
     if (description) {
-        char elf[65]{};
-        constexpr char hex[] = "0123456789abcdef";
-        for (size_t i = 0; i < 32; ++i) {
-            elf[i * 2] = hex[description->app_elf_sha256[i] >> 4];
-            elf[i * 2 + 1] = hex[description->app_elf_sha256[i] & 15];
-        }
-        json.string(json.root(), "elf_sha256", elf);
+        json.string(json.root(), "elf_sha256", format_digest(description->app_elf_sha256));
     }
     if (s.target_pr > 0) {
         json.number(json.root(), "pr", s.target_pr);

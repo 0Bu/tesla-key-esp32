@@ -136,8 +136,8 @@ public:
     std::vector<TeslaScan> nearby() const;
     // Drop a pending connect intent (called when a command's connect attempt ends).
     void stop_connecting();
-    // Start a manual, time-limited discovery scan (does not connect).
-    void start_discovery(int ms);
+    // Start or extend a manual, time-limited discovery scan (does not connect).
+    bool start_discovery(int ms);
     void on_scan_timeout();   // internal (timer callback)
     void report_callback_fault(bool timer_context, const char* site) noexcept;
     bool is_scanning() const { return scanning_; }

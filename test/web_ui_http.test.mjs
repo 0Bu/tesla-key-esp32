@@ -6,9 +6,14 @@ import vm from "node:vm";
 const appSource = fs.readFileSync(new URL("../main/www/app.js", import.meta.url), "utf8");
 
 const OFFER_ID = "123456789abcdef000000001";
+const BOOT_ID_A = "0123456789abcdef";
+const BOOT_ID_B = "fedcba9876543210";
+const ELF_SHA_A = "a".repeat(64);
+const ELF_SHA_B = "b".repeat(64);
 function offered(fields = {}) {
   return { state: "idle", update_available: true, progress: 0, message: "update available",
-    current: "1.5.0", available: "1.6.0", channel: "release", configured_channel: "release", offer_id: OFFER_ID, ...fields };
+    current: "1.5.0", available: "1.6.0", channel: "release", configured_channel: "release",
+    offer_id: OFFER_ID, boot_id: BOOT_ID_A, elf_sha256: ELF_SHA_A, target_elf_sha256: ELF_SHA_B, ...fields };
 }
 function seedOffer(context, fields = {}) {
   const offer = offered(fields);
@@ -456,13 +461,26 @@ test("OTA status schema, deadline and missed-done idle recovery fail closed", as
   assert.match(element("toasts").children[0].innerHTML, /update timed out/);
 
   let rebootArgs = null;
-  context.waitReboot = (expected) => { rebootArgs = { expected }; };
+  context.waitReboot = (expected, boot, build) => { rebootArgs = { expected, boot, build }; };
   context.state = { version: "1.4.75" };
   context.otaBusy = true;
   context.otaPhase = "update";
   context.otaExpectedVersion = "1.4.76";
+  // Missing boot_id / target_elf_sha256 must fail closed on missed-done idle.
   context.otaProgress({ state: "idle", update_available: false });
-  assert.deepEqual(rebootArgs, { expected: "1.4.76" });
+  assert.equal(rebootArgs, null);
+  assert.match(element("toasts").children[0].innerHTML, /update target identity is missing/);
+
+  context.otaBusy = true;
+  context.otaPhase = "update";
+  context.otaExpectedVersion = "1.4.76";
+  context.otaPrevBootId = BOOT_ID_A;
+  context.otaExpectedElf = ELF_SHA_B;
+  context.otaProgress({ state: "idle", update_available: false });
+  assert.equal(rebootArgs.expected, "1.4.76");
+  assert.equal(rebootArgs.boot, null);
+  assert.equal(rebootArgs.build.bootId, BOOT_ID_A);
+  assert.equal(rebootArgs.build.elfSha256, ELF_SHA_B);
   assert.match(element("toasts").children[0].innerHTML, /Verifying/);
 });
 
@@ -744,18 +762,27 @@ test("climate settings share one static snowflake without inferring charger inpu
   }
 });
 
-test("vehicle-reported charging current and power appear before the climate snowflake", () => {
+test("vehicle-reported delivered charging current and power appear before the climate snowflake", () => {
   const { context, element } = loadUi();
   context.render({
     paired: true, last_seen_s: 0,
-    vehicle: { status: "Charging", power: 11, amps: 16, actual_amps: 16, volts: 230, phases: 2 },
+    vehicle: { status: "Charging", power: 11, amps: 16, actual_amps: 6, volts: 230, phases: 2 },
     tele: { climate: { cop: "On", front_defrost: true } }
   });
   const footer = element("hfooter").innerHTML;
-  assert.match(footer, /Charging current 16 A.*16 <small>A<\/small>.*Charging power 11 kW.*11 <small>kW<\/small>.*class="hclimate"/);
+  assert.match(footer, /Charging current 6 A.*6 <small>A<\/small>.*Charging power 11 kW.*11 <small>kW<\/small>.*class="hclimate"/);
+  assert.doesNotMatch(footer, /16/);
   assert.equal((footer.match(/<svg/g) || []).length, 1);
   assert.doesNotMatch(footer, /details|title=|aria-describedby/);
+  // Absent actual_amps must NOT mislabel configured amps setpoint as delivered current.
   context.render({ paired: true, vehicle: { status: "Charging", amps: 16 } });
+  assert.doesNotMatch(element("hfooter").innerHTML, /Charging current|16/);
+  assert.doesNotMatch(element("hfooter").innerHTML, /Charging power|hclimate/);
+  // Explicit zero actual_amps also omits current rather than falling back to amps.
+  context.render({ paired: true, vehicle: { status: "Charging", amps: 16, actual_amps: 0 } });
+  assert.doesNotMatch(element("hfooter").innerHTML, /Charging current|16/);
+  // Present actual_amps renders without power or climate.
+  context.render({ paired: true, vehicle: { status: "Charging", actual_amps: 16 } });
   assert.match(element("hfooter").innerHTML, /Charging current 16 A/);
   assert.doesNotMatch(element("hfooter").innerHTML, /Charging power|hclimate/);
   context.render({ paired: true, vehicle: { status: "Starting", soc: 42, charge_limit: 80 } });
@@ -1428,7 +1455,7 @@ test("otaCheck triggers load toast and resolves to up to date toast when idle", 
 test("OTA starts wait for a complete status body and pause new general polls", async () => {
   for (const action of ["otaCheck", "startOtaUpdate"]) {
     const {context}=loadUi();
-    if (action === "startOtaUpdate") seedOffer(context);
+    if (action === "startOtaUpdate") seedOffer(context, { current: "1.6.3", available: "1.6.4" });
     const calls=[];
     const frame={paired:false,vin:"UNKNOWN",key_present:true,version:"1.6.3"};
     let finishBody;
@@ -1483,7 +1510,7 @@ test("a cancelled status-wait cannot launch OTA or cancel its replacement flow",
 test("waiting for status does not renew the original OTA deadline", async () => {
   for(const action of ["otaCheck","startOtaUpdate"]){
     const {context,element}=loadUi();let finishBody;const calls=[];
-    if (action === "startOtaUpdate") seedOffer(context);
+    if (action === "startOtaUpdate") seedOffer(context, { current: "1.6.3", available: "1.6.4" });
     let now=Date.now();context.Date=class extends Date{static now(){return now;}};
     context.fetch=async url=>{calls.push(url);return {ok:true,json:()=>new Promise(resolve=>{finishBody=()=>resolve({version:"1.6.3"});})};};
     const status=context.poll();await new Promise(resolve=>setImmediate(resolve));
@@ -1605,7 +1632,9 @@ test("otaProgress throttles download toasts to 10% milestones while maintaining 
 
   // Phase transition: 'done'
   context.otaExpectedVersion = "1.6.0";
-  context.otaProgress({ state: "done" });
+  context.otaPrevBootId = BOOT_ID_A;
+  context.otaExpectedElf = ELF_SHA_B;
+  context.otaProgress({ state: "done", boot_id: BOOT_ID_A, target_elf_sha256: ELF_SHA_B });
   assert.match(c.children[0].innerHTML, /Verifying &amp; rebooting…/);
   assert.equal(element("otaFill").style.width, "100%");
 });
@@ -2251,6 +2280,7 @@ test("Update confirmation dialog survives periodic background polls and does not
   const { context, element } = loadUi();
   context.state = { version: "1.4.0", vin: "5YJ3E1EA1JF000001", key_present: true };
 
+  let updateStarted = false;
   context.fetch = async (url) => {
     if (url.startsWith("/ota/check")) {
       return { ok: true, status: 200, async json() { return { started: true }; } };
@@ -2260,13 +2290,29 @@ test("Update confirmation dialog survives periodic background polls and does not
         ok: true,
         status: 200,
         async json() {
+          if (updateStarted) {
+            return {
+              state: "downloading",
+              update_available: false, channel: "release", configured_channel: "release",
+              progress: 10,
+              message: "downloading",
+              available: "1.5.0",
+              current: "1.4.0",
+              boot_id: BOOT_ID_A,
+              elf_sha256: ELF_SHA_A,
+              target_elf_sha256: ELF_SHA_B
+            };
+          }
           return {
             state: "idle",
             update_available: true, offer_id: OFFER_ID, channel: "release", configured_channel: "release",
             progress: 0,
             message: "update available",
             available: "1.5.0",
-            current: "1.4.0"
+            current: "1.4.0",
+            boot_id: BOOT_ID_A,
+            elf_sha256: ELF_SHA_A,
+            target_elf_sha256: ELF_SHA_B
           };
         }
       };
@@ -2275,6 +2321,7 @@ test("Update confirmation dialog survives periodic background polls and does not
       return { ok: true, status: 200, async text() { return "v1.5.0 changelog notes"; } };
     }
     if (url.startsWith("/ota/update")) {
+      updateStarted = true;
       return { ok: true, status: 200, async json() { return { result: true }; } };
     }
     return { ok: true, status: 200, async json() { return {}; } };
@@ -2312,6 +2359,7 @@ test("Update confirmation dialog survives periodic background polls and does not
   // Once installation starts, isOtaRunning() becomes true
   assert.equal(context.isOtaRunning(), true, "isOtaRunning becomes true after user confirms install");
   assert.equal(element("otaModal").classList.contains("hide"), true, "otaModal closes once update starts");
+  context.otaReset();
 });
 
 test("channel selection modal opens, reflects current channel, and allows switching channels", async () => {
@@ -3748,4 +3796,294 @@ test("render handles omitted eth.full_duplex, resolving syslog host:port, and in
     syslog: { configured: false, error: "invalid server configuration" }
   });
   assert.equal(element("syslogSt").innerHTML, "Error · invalid server configuration");
+});
+
+test("[#516 #1] feed waitReboot binds success to new boot, exact offered build, and confirmed verification", async () => {
+  // 1. Previous boot with matching version/build/stable must NOT report success or reload.
+  {
+    const { context } = loadUi();
+    const scheduled = [];
+    const messages = [];
+    let reloads = 0;
+    let payload = {
+      boot_id: BOOT_ID_A, current: "1.6.9-PR-516", elf_sha256: ELF_SHA_B, verification: "stable"
+    };
+    context.toast = (msg, kind) => messages.push({ msg, kind });
+    context.location.reload = () => { ++reloads; };
+    context.setTimeout = (fn, delay) => { scheduled.push({ fn, delay }); return scheduled.length; };
+    context.fetch = async (url) => {
+      assert.equal(url, "/ota/status");
+      return { ok: true, json: async () => payload };
+    };
+    context.waitReboot("1.6.9-PR-516", null, { bootId: BOOT_ID_A, elfSha256: ELF_SHA_B });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reloads, 0);
+    assert.equal(messages.some(m => /Updated to/.test(m.msg)), false);
+
+    // 2. Expected build boots in probation: shows verification pending, does NOT reload or report ok.
+    payload = {
+      boot_id: BOOT_ID_B, current: "1.6.9-PR-516", elf_sha256: ELF_SHA_B, verification: "pending_verify"
+    };
+    scheduled.pop().fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reloads, 0);
+    assert.equal(messages.at(-1).kind, "load");
+    assert.match(messages.at(-1).msg, /verification pending/i);
+    assert.equal(messages.some(m => m.kind === "ok"), false);
+
+    // 3. Still in probation on another poll -> stays pending without duplicate noise.
+    const countBefore = messages.length;
+    scheduled.pop().fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reloads, 0);
+    assert.equal(messages.length, countBefore);
+
+    // 4. Device confirms firmware (stable) on the new boot with exact build -> reports success & reloads.
+    payload = {
+      boot_id: BOOT_ID_B, current: "1.6.9-PR-516", elf_sha256: ELF_SHA_B, verification: "stable"
+    };
+    scheduled.pop().fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(messages.at(-1).kind, "ok");
+    assert.equal(messages.at(-1).msg, "Updated to v1.6.9-PR-516");
+    scheduled.find(x => x.delay === 1200).fn();
+    assert.equal(reloads, 1);
+  }
+
+  // 5. New boot running the previous build WITH THE SAME VERSION (e.g. same-PR rollback) fails closed.
+  {
+    const { context } = loadUi();
+    const messages = [];
+    let reloads = 0;
+    context.toast = (msg, kind) => messages.push({ msg, kind });
+    context.location.reload = () => { ++reloads; };
+    context.setTimeout = () => 1;
+    context.fetch = async (url) => {
+      assert.equal(url, "/ota/status");
+      return {
+        ok: true,
+        json: async () => ({
+          boot_id: BOOT_ID_B, current: "1.6.9-PR-516", elf_sha256: ELF_SHA_A, verification: "stable"
+        })
+      };
+    };
+    context.waitReboot("1.6.9-PR-516", null, { bootId: BOOT_ID_A, elfSha256: ELF_SHA_B });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reloads, 0);
+    assert.equal(messages.at(-1).kind, "err");
+    assert.match(messages.at(-1).msg, /different build/i);
+    assert.equal(messages.some(m => /Updated to/.test(m.msg)), false);
+  }
+
+  // 6. Rollback mid-probation (pending_verify on boot B, then rollback to build A on boot C) fails closed.
+  {
+    const { context } = loadUi();
+    const scheduled = [];
+    const messages = [];
+    let reloads = 0;
+    let payload = {
+      boot_id: BOOT_ID_B, current: "1.6.9-PR-516", elf_sha256: ELF_SHA_B, verification: "pending_verify"
+    };
+    context.toast = (msg, kind) => messages.push({ msg, kind });
+    context.location.reload = () => { ++reloads; };
+    context.setTimeout = (fn, delay) => { scheduled.push({ fn, delay }); return scheduled.length; };
+    context.fetch = async () => ({ ok: true, json: async () => payload });
+    context.waitReboot("1.6.9-PR-516", null, { bootId: BOOT_ID_A, elfSha256: ELF_SHA_B });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(messages.at(-1).msg, /verification pending/i);
+    payload = {
+      boot_id: "1111222233334444", current: "1.6.9-PR-516", elf_sha256: ELF_SHA_A, verification: "stable"
+    };
+    scheduled.pop().fn();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reloads, 0);
+    assert.equal(messages.at(-1).kind, "err");
+    assert.match(messages.at(-1).msg, /different build/i);
+  }
+
+  // 7. Unknown verification state fails closed immediately instead of stalling 3 minutes as pending.
+  {
+    const { context } = loadUi();
+    const messages = [];
+    const scheduled = [];
+    let reloads = 0;
+    context.toast = (msg, kind) => messages.push({ msg, kind });
+    context.location.reload = () => { ++reloads; };
+    context.setTimeout = (fn, delay) => { scheduled.push({ fn, delay }); return scheduled.length; };
+    context.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        boot_id: BOOT_ID_B, current: "1.6.9-PR-516", elf_sha256: ELF_SHA_B, verification: "unknown"
+      })
+    });
+    context.waitReboot("1.6.9-PR-516", null, { bootId: BOOT_ID_A, elfSha256: ELF_SHA_B });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reloads, 0);
+    assert.equal(scheduled.filter(x => x.delay === 1000 || x.delay === 1200).length, 0);
+    assert.equal(messages.at(-1).kind, "err");
+    assert.match(messages.at(-1).msg, /verification state is unavailable/i);
+    assert.equal(messages.some(m => /verification pending/i.test(m.msg)), false);
+  }
+
+  // 8. Malformed verification string is rejected as invalid status (never misreported as pending).
+  {
+    const { context } = loadUi();
+    const messages = [];
+    let reloads = 0;
+    context.toast = (msg, kind) => messages.push({ msg, kind });
+    context.location.reload = () => { ++reloads; };
+    context.setTimeout = () => 1;
+    context.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        boot_id: BOOT_ID_B, current: "1.6.9-PR-516", elf_sha256: ELF_SHA_B, verification: "bogus"
+      })
+    });
+    context.waitReboot("1.6.9-PR-516", null, { bootId: BOOT_ID_A, elfSha256: ELF_SHA_B });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reloads, 0);
+    assert.equal(messages.some(m => /verification pending|Updated to/i.test(m.msg)), false);
+  }
+
+  // 9. otaProgress refuses conflicting target_elf_sha256 / available once confirmed, adopts on legacy
+  //    manifests where otaExpectedElf started null, and cancels done->waitReboot on otaReset().
+  {
+    const { context } = loadUi();
+    const messages = [];
+    context.toast = (msg, kind) => messages.push({ msg, kind });
+    context.otaBegin("update", 60000);
+    context.otaExpectedVersion = "1.6.0";
+    context.otaExpectedElf = ELF_SHA_B;
+    context.otaPrevBootId = BOOT_ID_A;
+    context.otaProgress({
+      state: "downloading", progress: 40, available: "1.6.0", boot_id: BOOT_ID_A,
+      target_elf_sha256: "c".repeat(64), upload: false
+    });
+    assert.equal(messages.at(-1).kind, "err");
+    assert.match(messages.at(-1).msg, /target identity changed/i);
+    assert.equal(context.otaExpectedElf, null);
+  }
+  {
+    const { context } = loadUi();
+    const scheduled = [];
+    let rebootCalled = false;
+    context.setTimeout = (fn, delay) => { scheduled.push({ fn, delay }); return scheduled.length; };
+    context.waitReboot = () => { rebootCalled = true; };
+    context.otaBegin("update", 60000);
+    context.otaExpectedVersion = "1.6.0";
+    context.otaExpectedElf = null;
+    context.otaPrevBootId = BOOT_ID_A;
+    context.otaProgress({
+      state: "downloading", progress: 20, available: "1.6.0", boot_id: BOOT_ID_A,
+      target_elf_sha256: ELF_SHA_B, upload: false
+    });
+    assert.equal(context.otaExpectedElf, ELF_SHA_B);
+    context.otaProgress({
+      state: "done", progress: 100, available: "1.6.0", boot_id: BOOT_ID_A,
+      target_elf_sha256: ELF_SHA_B, upload: false
+    });
+    const doneTimer = scheduled.find(x => x.delay === 1200);
+    assert.ok(doneTimer);
+    context.otaReset();
+    doneTimer.fn();
+    assert.equal(rebootCalled, false);
+  }
+});
+
+test("[#516 #3] Starting and Charging both offer Stop and send charge_stop, including at the charge limit", async () => {
+  for (const status of ["Starting", "Charging"]) {
+    for (const soc of [42, 80, 90]) {
+      const { context, element } = loadUi();
+      const calls = [];
+      context.fetch = async (url, opts) => {
+        calls.push({ url, opts });
+        if (url.startsWith("/status")) return { ok: true, status: 200, json: async () => context.state };
+        return { ok: true, status: 200, json: async () => ({ response: { result: true, reason: "ok" } }) };
+      };
+      context.render({
+        vin: "5YJ3E1EA1JF000001",
+        paired: true,
+        vehicle: { status, soc, usable_soc: soc, charge_limit: 80 }
+      });
+      assert.equal(typeof context.heroActFn, "function", `${status} @ ${soc}% must offer an action`);
+      assert.match(element("hicon").innerHTML, /aria-label="Stop charging(?:\s·[^"]*)?"/, `${status} @ ${soc}% must offer Stop charging`);
+      assert.match(element("hicon").innerHTML, /title="Stop charging"/, `${status} @ ${soc}% title must offer Stop charging`);
+      await context.toggleCharge();
+      assert.match(calls[0].url, /\/command\/charge_stop$/, `${status} @ ${soc}% must send charge_stop`);
+    }
+  }
+  // Non-charging status strings (including strings containing "charg") must not be treated as active charging.
+  const { context, element } = loadUi();
+  context.render({
+    vin: "5YJ3E1EA1JF000001",
+    paired: true,
+    vehicle: { status: "NotCharging", soc: 50, charge_limit: 80 }
+  });
+  assert.match(element("hicon").innerHTML, /aria-label="Start charging(?:\s·[^"]*)?"/);
+});
+
+test("[#516 #6] empty MQTT or Syslog submission still clears persisted target after startup failure", async () => {
+  for (const scenario of [
+    { method: "editMqtt", url: "/set_mqtt", field: "broker", key: "mqtt",
+      state: { mqtt: { configured: false, error: "stored configuration is unreadable" } },
+      clearedReason: "MQTT disabled — rebooting", alreadyReason: "MQTT already disabled — no reboot",
+      alreadyToast: "MQTT already disabled" },
+    { method: "editMqtt", url: "/set_mqtt", field: "broker", key: "mqtt",
+      state: { mqtt: { configured: false } },
+      clearedReason: "MQTT disabled — rebooting", alreadyReason: "MQTT already disabled — no reboot",
+      alreadyToast: "MQTT already disabled" },
+    { method: "editSyslog", url: "/set_syslog", field: "server", key: "syslog",
+      state: { syslog: { configured: false, error: "invalid server configuration" } },
+      clearedReason: "Syslog disabled — rebooting", alreadyReason: "Syslog already disabled — no reboot",
+      alreadyToast: "Syslog already disabled" },
+    { method: "editSyslog", url: "/set_syslog", field: "server", key: "syslog",
+      state: { syslog: { configured: false } },
+      clearedReason: "Syslog disabled — rebooting", alreadyReason: "Syslog already disabled — no reboot",
+      alreadyToast: "Syslog already disabled" }
+  ]) {
+    // Clearing a persisted target after startup failure must POST empty payload to backend.
+    {
+      const { context } = loadUi();
+      const posts = [];
+      const messages = [];
+      context.state = scenario.state;
+      context.toast = (msg, kind) => messages.push({ msg, kind });
+      context.askText = async () => "";
+      context.fetch = async (url, opts) => {
+        posts.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 200, json: async () => ({ response: { result: true, reason: scenario.clearedReason } }) };
+      };
+      await context[scenario.method]();
+      assert.deepEqual(posts, [{ url: scenario.url, body: { [scenario.field]: "" } }]);
+      assert.equal(messages.at(-1).msg, scenario.clearedReason);
+    }
+    // When backend confirms nothing was persisted, UI still reports already disabled.
+    {
+      const { context } = loadUi();
+      const posts = [];
+      const messages = [];
+      context.state = scenario.state;
+      context.toast = (msg, kind) => messages.push({ msg, kind });
+      context.askText = async () => "";
+      context.fetch = async (url, opts) => {
+        posts.push({ url, body: JSON.parse(opts.body) });
+        return { ok: true, status: 200, json: async () => ({ response: { result: true, reason: scenario.alreadyReason } }) };
+      };
+      await context[scenario.method]();
+      assert.equal(posts.length, 1);
+      assert.equal(messages.at(-1).msg, scenario.alreadyToast);
+    }
+  }
+  // Non-empty unchanged broker/syslog still short-circuits without POSTing.
+  {
+    const { context } = loadUi();
+    let fetchCalls = 0;
+    context.state = { mqtt: { configured: true, broker: "192.0.2.20:1883" }, syslog: { configured: true, host: "192.0.2.30", port: 514 } };
+    context.fetch = async () => { ++fetchCalls; return { ok: true, status: 200, json: async () => ({}) }; };
+    context.askText = async () => "192.0.2.20:1883";
+    await context.editMqtt();
+    context.askText = async () => "192.0.2.30:514";
+    await context.editSyslog();
+    assert.equal(fetchCalls, 0);
+  }
 });

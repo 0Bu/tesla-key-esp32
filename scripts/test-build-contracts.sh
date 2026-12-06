@@ -160,6 +160,7 @@ PY
 
   FIRMWARE_STAGE_DIR="$stage" "$repo_root/scripts/build-pages.sh" "$site" 1.2.3 "$sha" >/dev/null
   python3 "$repo_root/scripts/check-pages-manifest.py" "$site" --source-sha "$sha" --version 1.2.3 >/dev/null
+  python3 "$repo_root/scripts/check-markdown-links.py" --root "$site" --file USER_GUIDE.md >/dev/null
   # Later cases mutate only this output, not the canonical assembler inputs. Restore independent
   # copies of the validated snapshot instead of rebuilding the same site four more times.
   canonical_site="$temp/canonical-site"
@@ -168,6 +169,61 @@ PY
     rm -rf -- "$site"
     cp -R "$canonical_site" "$site"
   }
+  # Mutation canary: a broken relative link in staged USER_GUIDE.md must fail both checks.
+  printf '\n[broken](adr/0004-drop-esp32c5-target.md)\n' >> "$site/USER_GUIDE.md"
+  if python3 "$repo_root/scripts/check-pages-manifest.py" "$site" \
+      --source-sha "$sha" --version 1.2.3 >/dev/null 2>&1; then
+    echo "staged Pages USER_GUIDE link canary failed: check-pages-manifest accepted broken link" >&2
+    exit 1
+  fi
+  if python3 "$repo_root/scripts/check-markdown-links.py" --root "$site" --file USER_GUIDE.md >/dev/null 2>&1; then
+    echo "staged Pages USER_GUIDE link canary failed: check-markdown-links accepted broken link" >&2
+    exit 1
+  fi
+  restore_site
+  # Real ESP app headers must produce manifest elf_sha256 validated by Pages, Dev and installer checks.
+  elf_stage="$temp/fw-elf"
+  cp -R "$stage" "$elf_stage"
+  python3 - "$elf_stage" <<'PY'
+import pathlib, struct, sys
+stage = pathlib.Path(sys.argv[1])
+for idx, target in enumerate(("esp32", "esp32s3", "esp32c3", "esp32c6"), start=1):
+    buf = bytearray(4096)
+    buf[0] = 0xE9
+    struct.pack_into("<I", buf, 32, 0xABCD5432)
+    buf[176:208] = bytes([idx * 16 + i for i in range(32)])
+    (stage / target / "tesla-key-esp32.bin").write_bytes(buf)
+PY
+  elf_site="$(mktemp -d "$temp_root/tesla-key-pages.elf.XXXXXX")"
+  FIRMWARE_STAGE_DIR="$elf_stage" "$repo_root/scripts/build-pages.sh" "$elf_site" 1.2.3 "$sha" >/dev/null
+  python3 "$repo_root/scripts/check-pages-manifest.py" "$elf_site" --source-sha "$sha" --version 1.2.3 >/dev/null
+  python3 - "$repo_root" "$elf_site" "$sha" <<'PY'
+import importlib.util, json, pathlib, sys
+repo, site, sha = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+manifest = json.loads((site / "manifest.json").read_text(encoding="utf-8"))
+for build in manifest["builds"]:
+    app_part = build["parts"][2]
+    assert "elf_sha256" in app_part and len(app_part["elf_sha256"]) == 64
+    for non_app in (build["parts"][0], build["parts"][1], build["parts"][3]):
+        assert "elf_sha256" not in non_app
+spec = importlib.util.spec_from_file_location("check_dev_pages", repo / "scripts/check-dev-pages.py")
+dev = importlib.util.module_from_spec(spec); spec.loader.exec_module(dev)
+assert len(dev.parse_dev_manifest_parts((site / "manifest.json").read_bytes(), "1.2.3", sha)) == 16
+PY
+  node --input-type=module - "$elf_site/manifest.json" "$repo_root/docs/web-installer.mjs" <<'JS'
+import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const { validateManifest } = await import(pathToFileURL(process.argv[3]));
+const original = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+validateManifest(original, 'https://fixture.invalid/manifest.json');
+const bad = structuredClone(original);
+bad.builds[0].parts[2].elf_sha256 = '0'.repeat(64);
+let rejected = false;
+try { validateManifest(bad, 'https://fixture.invalid/manifest.json'); }
+catch (error) { rejected = error.name === 'InvalidManifestError'; }
+if (!rejected) throw new Error('installer accepted all-zero app elf_sha256');
+JS
+  rm -rf -- "$elf_site"
   python3 - "$site/manifest.json" <<'PY'
 import json
 from pathlib import Path

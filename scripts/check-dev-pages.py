@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 import time
 import urllib.error
@@ -158,12 +159,16 @@ def parse_dev_manifest_parts(raw: bytes, version: str, source_sha: str) -> list[
             raise AcceptanceError(f"each dev manifest build must carry exactly four parts for {chip}")
         expected_parts = expected_build_parts(target, suffix, boot_offset)
         for part, (expected_name, expected_offset, min_size, max_size) in zip(build_parts, expected_parts, strict=True):
-            if not isinstance(part, dict) or set(part) != {"path", "offset", "size", "sha256"}:
+            is_app = expected_name == f"tesla-key-esp32{suffix}.bin"
+            base_keys = {"path", "offset", "size", "sha256"}
+            allowed_keys = base_keys | {"elf_sha256"} if is_app else base_keys
+            if not isinstance(part, dict) or not base_keys.issubset(part) or not set(part).issubset(allowed_keys):
                 raise AcceptanceError(f"invalid part entry in dev manifest for {chip}")
             path = part.get("path")
             offset = part.get("offset")
             size = part.get("size")
             digest = part.get("sha256")
+            elf_digest = part.get("elf_sha256")
             if path != expected_name or Path(path).name != path:
                 raise AcceptanceError(f"unexpected part path for {chip}: expected {expected_name!r}, got {path!r}")
             if type(offset) is not int or offset != expected_offset:
@@ -172,6 +177,12 @@ def parse_dev_manifest_parts(raw: bytes, version: str, source_sha: str) -> list[
                 raise AcceptanceError(f"invalid part size in dev manifest for {chip}/{path}: {size!r}")
             if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
                 raise AcceptanceError(f"invalid part sha256 in dev manifest for {chip}/{path}")
+            if elf_digest is not None and (
+                not isinstance(elf_digest, str)
+                or not SHA256_RE.fullmatch(elf_digest)
+                or elf_digest in ("0" * 64, "f" * 64)
+            ):
+                raise AcceptanceError(f"invalid part elf_sha256 in dev manifest for {chip}/{path}")
             parts.append((path, size, digest))
     return parts
 
@@ -186,8 +197,45 @@ def require_polling_bounds(attempts: int, interval: float) -> None:
         raise AcceptanceError("acceptance polling bounds are invalid")
 
 
+def extract_part_elf_sha256(path: str, data: bytes) -> str | None:
+    if len(data) >= 288 and data[0] == 0xE9 and struct.unpack_from("<I", data, 32)[0] == 0xABCD5432:
+        actual = data[176:208].hex()
+        if actual in ("0" * 64, "f" * 64):
+            raise AcceptanceError(f"dev Pages app {path} carries an invalid all-zero/all-ff app_elf_sha256")
+        return actual
+    return None
+
+
+def verify_part_elf_sha256(
+    path: str, data: bytes, expected_elf: str | None, *, require_elf_sha256: bool = False
+) -> None:
+    actual = extract_part_elf_sha256(path, data)
+    if expected_elf is None:
+        if require_elf_sha256 and actual is not None:
+            raise AcceptanceError(f"dev Pages app {path} requires manifest elf_sha256")
+        return
+    if actual is None:
+        raise AcceptanceError(f"dev Pages app {path} declares elf_sha256 without a valid ESP app descriptor")
+    if actual != expected_elf:
+        raise AcceptanceError(f"dev Pages app {path} elf_sha256 does not match its manifest")
+
+
+def parse_dev_manifest_elf_map(raw: bytes) -> dict[str, str]:
+    manifest = json.loads(raw)
+    mapping: dict[str, str] = {}
+    for build in manifest.get("builds", ()):
+        for part in build.get("parts", ()):
+            elf_digest = part.get("elf_sha256")
+            if elf_digest is not None:
+                mapping[part["path"]] = elf_digest
+    return mapping
+
+
 def verify_remote_parts(
     base: str, parts: list[tuple[str, int, str]], cache_key: str, fetcher: Fetcher,
+    elf_map: dict[str, str] | None = None,
+    *,
+    require_elf_sha256: bool = False,
 ) -> int:
     if len(parts) != 16:
         raise AcceptanceError(f"dev manifest must contain exactly 16 parts, got {len(parts)}")
@@ -197,6 +245,8 @@ def verify_remote_parts(
             raise AcceptanceError(f"dev Pages part {path} is {len(data)} bytes, manifest declares {size}")
         if hashlib.sha256(data).hexdigest() != digest:
             raise AcceptanceError(f"dev Pages part {path} does not match its manifest SHA-256")
+        if elf_map is not None:
+            verify_part_elf_sha256(path, data, elf_map.get(path), require_elf_sha256=require_elf_sha256)
     return len(parts)
 
 
@@ -244,7 +294,8 @@ def verify_dev_channel_live(
                         f"dev manifest SHA-256 mismatch: expected {expected_manifest_sha}, got {actual_manifest_sha}"
                     )
             parts = parse_dev_manifest_parts(raw_manifest, version, source_sha)
-            count = verify_remote_parts(dev_base, parts, cache_key, fetcher)
+            elf_map = parse_dev_manifest_elf_map(raw_manifest)
+            count = verify_remote_parts(dev_base, parts, cache_key, fetcher, elf_map)
             served_changelog = fetcher(
                 exact_url(dev_base, "changelog.json", cache_key), metadata_policy.MAX_DOCUMENT_BYTES
             )
@@ -309,6 +360,7 @@ def verify_dev_pages(
     )
     # Immutable local inputs must fail before any remote polling, rather than consuming retries.
     parts = parse_dev_manifest_parts(staged_manifest_bytes, version, source_sha)
+    elf_map = parse_dev_manifest_elf_map(staged_manifest_bytes)
     expected_changelog = read_expected_changelog(staged_site / "changelog.json", version)
     metadata_policy = changelog_policy()
     for part_name, size, digest in parts:
@@ -316,6 +368,7 @@ def verify_dev_pages(
         local_bytes = read_local_bounded(local_path, PART_MAX, f"local staged part {part_name}")
         if len(local_bytes) != size or hashlib.sha256(local_bytes).hexdigest() != digest:
             raise AcceptanceError(f"staged part {part_name} does not match manifest size/SHA-256")
+        verify_part_elf_sha256(part_name, local_bytes, elf_map.get(part_name), require_elf_sha256=True)
     dev_base = pages_base_url.rstrip("/") + "/dev"
     last_error: AcceptanceError | None = None
 
@@ -325,7 +378,7 @@ def verify_dev_pages(
             raw_manifest = fetcher(exact_url(dev_base, "manifest.json", cache_key), MANIFEST_MAX)
             if hashlib.sha256(raw_manifest).digest() != hashlib.sha256(staged_manifest_bytes).digest():
                 raise AcceptanceError("deployed dev manifest bytes do not match staged manifest.json")
-            count = verify_remote_parts(dev_base, parts, cache_key, fetcher)
+            count = verify_remote_parts(dev_base, parts, cache_key, fetcher, elf_map, require_elf_sha256=True)
             served_changelog = fetcher(
                 exact_url(dev_base, "changelog.json", cache_key), metadata_policy.MAX_DOCUMENT_BYTES
             )
@@ -901,6 +954,94 @@ def self_test() -> None:
                 raise AssertionError(mode + " accumulated firmware and metadata across attempts")
             assert [attempt for attempt, name in events if name == "manifest.json"] == [1, 2, 3, 4]
             assert accept_metadata(mode, good) == 16
+
+    # Real ESP app descriptors require matching manifest elf_sha256 in freshly staged Dev Pages,
+    # while live verification of an older pre-rollout Dev channel still rejects malformed/mismatched values.
+    with tempfile.TemporaryDirectory(prefix="dev-elf-test-") as tmp:
+        staged = Path(tmp)
+        elf_files: dict[str, bytes] = {}
+        elf_builds = []
+        for idx, (chip, target, suffix, boot_offset) in enumerate(TARGETS, start=1):
+            parts_list = []
+            for name, offset, minimum, _maximum in expected_build_parts(target, suffix, boot_offset):
+                if name == f"tesla-key-esp32{suffix}.bin":
+                    buf = bytearray(max(minimum, 512))
+                    buf[0] = 0xE9
+                    struct.pack_into("<I", buf, 32, 0xABCD5432)
+                    elf_digest = bytes([idx * 16 + i for i in range(32)])
+                    buf[176:208] = elf_digest
+                    content = bytes(buf)
+                    part_entry = {"path": name, "offset": offset, "size": len(content),
+                                  "sha256": hashlib.sha256(content).hexdigest(),
+                                  "elf_sha256": elf_digest.hex()}
+                else:
+                    content = b"x" * minimum
+                    part_entry = {"path": name, "offset": offset, "size": len(content),
+                                  "sha256": hashlib.sha256(content).hexdigest()}
+                elf_files[name] = content
+                (staged / name).write_bytes(content)
+                parts_list.append(part_entry)
+            elf_builds.append({"chipFamily": chip, "parts": parts_list})
+        elf_manifest = {
+            "name": "tesla-key-esp32", "layoutVersion": 2, "sourceSha": source_sha,
+            "version": version, "new_install_prompt_erase": True, "builds": elf_builds,
+        }
+        elf_changelog = json.dumps({"version": version, "changelog": "Bounded ELF change."}).encode()
+        (staged / "changelog.json").write_bytes(elf_changelog)
+        valid_raw = json.dumps(elf_manifest).encode()
+        (staged / "manifest.json").write_bytes(valid_raw)
+
+        def fetch_elf(raw_doc: bytes):
+            def _fetch(url: str, _maximum: int) -> bytes:
+                name = Path(urllib.parse.urlsplit(url).path).name
+                return raw_doc if name == "manifest.json" else (elf_changelog if name == "changelog.json" else elf_files[name])
+            return _fetch
+
+        assert verify_dev_pages("https://example.com/firmware", staged, version, source_sha, 1, 0, fetch_elf(valid_raw)) == 16
+        assert verify_dev_channel_live("https://example.com/firmware", version, source_sha, 1, 0, fetch_elf(valid_raw), expected_changelog=elf_changelog) == 16
+
+        # Missing elf_sha256 on real ESP app is refused for staged Dev Pages, tolerated for pre-rollout live Dev.
+        missing_elf = json.loads(valid_raw)
+        del missing_elf["builds"][0]["parts"][2]["elf_sha256"]
+        missing_raw = json.dumps(missing_elf).encode()
+        (staged / "manifest.json").write_bytes(missing_raw)
+        try:
+            verify_dev_pages("https://example.com/firmware", staged, version, source_sha, 1, 0, fetch_elf(missing_raw))
+        except AcceptanceError as exc:
+            assert "requires manifest elf_sha256" in str(exc), str(exc)
+        else:
+            raise AssertionError("staged dev Pages accepted real ESP app without elf_sha256")
+        assert verify_dev_channel_live("https://example.com/firmware", version, source_sha, 1, 0, fetch_elf(missing_raw), expected_changelog=elf_changelog) == 16
+
+        # Mismatched elf_sha256 is refused in both staged and live modes.
+        bad_elf = json.loads(valid_raw)
+        bad_elf["builds"][0]["parts"][2]["elf_sha256"] = "1" * 64
+        bad_raw = json.dumps(bad_elf).encode()
+        (staged / "manifest.json").write_bytes(bad_raw)
+        for mode in ("staged", "live"):
+            try:
+                if mode == "staged":
+                    verify_dev_pages("https://example.com/firmware", staged, version, source_sha, 1, 0, fetch_elf(bad_raw))
+                else:
+                    verify_dev_channel_live("https://example.com/firmware", version, source_sha, 1, 0, fetch_elf(bad_raw), expected_changelog=elf_changelog)
+            except AcceptanceError as exc:
+                assert "elf_sha256 does not match" in str(exc), str(exc)
+            else:
+                raise AssertionError(f"{mode} dev Pages accepted mismatched elf_sha256")
+
+        # All-zero elf_sha256 and non-app elf_sha256 are rejected by manifest parser.
+        for label, mutate in (
+            ("all-zero", lambda d: d["builds"][0]["parts"][2].__setitem__("elf_sha256", "0" * 64)),
+            ("non-app", lambda d: d["builds"][0]["parts"][0].__setitem__("elf_sha256", "1" * 64)),
+        ):
+            doc = json.loads(valid_raw)
+            mutate(doc)
+            try:
+                parse_dev_manifest_parts(json.dumps(doc).encode(), version, source_sha)
+            except AcceptanceError:
+                pass
+            else:
+                raise AssertionError(f"dev manifest parser accepted {label} elf_sha256")
 
     print("check-dev-pages self-test: PASS")
 

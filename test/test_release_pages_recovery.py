@@ -192,6 +192,20 @@ class Recovery(unittest.TestCase):
             with self.subTest(key=key), patch.dict(os.environ, {key: value}, clear=True), self.assertRaises(m.RecoveryError):
                 m.validate_environment()
 
+    def test_historical_release_legacy_user_guide_links_still_recover(self):
+        with tempfile.TemporaryDirectory(dir=self.work) as temporary:
+            root = Path(temporary); original = root / 'artifact'; candidate = root / 'candidate'
+            m.write_snapshot(m.snapshot_tree(self.artifact), original)
+            (original / '_site/USER_GUIDE.md').write_text(
+                '[Quick start](../README.md)\n'
+                '[C5 target decision](adr/0004-drop-esp32c5-target.md)\n'
+                '[YAML example](examples/evcc-custom-vehicle.yaml)\n',
+                encoding='utf-8',
+            )
+            payload = m.snapshot_tree(original / '_site')
+            m.write_snapshot({**payload, '.nojekyll': b''}, candidate)
+            self.verify(artifact=original, candidate=candidate)
+
     def test_only_empty_marker_is_added_to_legacy_or_current_site(self):
         with tempfile.TemporaryDirectory(dir=self.work) as temporary:
             root = Path(temporary); original = root / 'artifact'; candidate = root / 'candidate'

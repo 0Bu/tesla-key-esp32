@@ -273,6 +273,10 @@
       "test": "test/test_logic.cpp",
       "evidence": "test_stack_context_logic("
     },
+    "status_completion.hpp": {
+      "test": "test/test_logic.cpp",
+      "evidence": "test_status_completion("
+    },
     "status_model.hpp": {
       "test": "test/test_logic.cpp",
       "evidence": "test_status_model("

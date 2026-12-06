@@ -300,6 +300,22 @@ inline bool parse_ota_sha256(std::string_view text, std::array<uint8_t, 32>& out
     }
     return true;
 }
+inline bool ota_elf_sha256_valid(const std::array<uint8_t, 32>& digest) noexcept {
+    uint8_t any_nonzero = 0;
+    uint8_t all_ones = 0xff;
+    for (uint8_t b : digest) {
+        any_nonzero |= b;
+        all_ones &= b;
+    }
+    return any_nonzero != 0 && all_ones != 0xff;
+}
+inline bool parse_ota_elf_sha256(std::string_view text, std::array<uint8_t, 32>& out) noexcept {
+    if (!parse_ota_sha256(text, out) || !ota_elf_sha256_valid(out)) {
+        out.fill(0);
+        return false;
+    }
+    return true;
+}
 
 inline constexpr const char* kOtaDevSubdir = "dev";
 

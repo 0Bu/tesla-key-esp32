@@ -191,10 +191,12 @@ for asset in \
 done
 
 # This is the same fail-closed validator used by build-pages.sh. It checks the exact schema/order,
-# offsets and bounds; binds sourceSha/version; then compares the declared length and SHA-256 of all
-# 16 regular, non-symlink files and rejects missing or unreferenced .bin files.
+# offsets and bounds; binds sourceSha/version; verifies embedded app elf_sha256 whenever present
+# (with --allow-missing-elf-sha256 preserving verification of already-published historical
+# Releases); then compares the declared length and SHA-256 of all 16 regular, non-symlink files
+# and rejects missing or unreferenced .bin files.
 python3 scripts/check-pages-manifest.py "$SITE" \
-  --source-sha "$SOURCE_SHA" --version "$REL"
+  --source-sha "$SOURCE_SHA" --version "$REL" --allow-missing-elf-sha256
 python3 scripts/check-release-pages-bytes.py "$SITE" "$RELEASE" --version "$REL"
 jq -r '.builds[] | .chipFamily + ": " +
   ([.parts[] | "\(.path)@\(.offset) \(.size)B \(.sha256)"] | join("  "))' \

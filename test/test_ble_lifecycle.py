@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / 'main/ble_client.cpp').read_text()
 methods = []
 for name in ('ensure_scanning_', 'ensure_scanning_locked_', 'start_scan_locked_', 'cancel_scan_locked_',
-             'cancel_connect_locked_', 'stop_connecting', 'service_pending',
+             'cancel_connect_locked_', 'stop_connecting', 'start_discovery', 'service_pending',
              'terminate_published_link_', 'has_gap_link_',
              'target_connectable', 'target_connectable_since'):
     match = re.search(r'^(?:void|bool|int) BleClient::' + re.escape(name) + r'\(', source, re.M)
@@ -57,8 +57,16 @@ static int critical_depth=0;
 static void portENTER_CRITICAL(portMUX_TYPE*){++critical_depth;}
 static void portEXIT_CRITICAL(portMUX_TYPE*){assert(critical_depth>0);--critical_depth;}
 static bool lock_available=true,disc_active=false;
-static unsigned yields=0,terminates=0,scan_attempts=0,scan_cancels=0,connect_cancels=0,warn_logs=0;
+static unsigned yields=0,terminates=0,scan_attempts=0,scan_cancels=0,connect_cancels=0,warn_logs=0,timer_stops=0,timer_starts=0;
 static int terminate_result=0,scan_start_result=0,scan_cancel_result=0,connect_cancel_result=0;
+using esp_err_t=int;
+static constexpr esp_err_t ESP_OK=0;
+static constexpr esp_err_t ESP_ERR_INVALID_STATE=0x103;
+static constexpr esp_err_t ESP_FAIL=-1;
+static esp_err_t timer_stop_result=ESP_OK,timer_start_result=ESP_OK;
+static int64_t last_timer_us=0;
+static esp_err_t esp_timer_stop(int){++timer_stops;return timer_stop_result;}
+static esp_err_t esp_timer_start_once(int,int64_t us){++timer_starts;last_timer_us=us;return timer_start_result;}
 static uint16_t terminated_handle=0;
 static int64_t now_us=0;
 static constexpr uint16_t BLE_HS_CONN_HANDLE_NONE=0xffff;
@@ -93,7 +101,7 @@ struct ControlledGeneration {
     uint32_t fetch_add(uint32_t delta){return value.fetch_add(delta);}
 };
 struct BleClient {
-    int intent_mutex_=1;int scan_mutex_=1;int client_mutex_=1;unsigned scans=0;
+    int intent_mutex_=1;int scan_mutex_=1;int client_mutex_=1;int scan_timer_=1;unsigned scans=0;
     ControlledGeneration connection_generation_;
     portMUX_TYPE link_mux_=portMUX_INITIALIZER_UNLOCKED;
     std::atomic<uint16_t> conn_handle_{17};
@@ -122,6 +130,7 @@ struct BleClient {
     bool cancel_scan_locked_();
     bool cancel_connect_locked_();
     void stop_connecting();
+    bool start_discovery(int ms);
     void service_pending();
     void terminate_published_link_(uint32_t expected_generation);
     bool has_gap_link_()const;
@@ -145,7 +154,7 @@ static int ble_gap_disc(uint8_t, int32_t, const ble_gap_disc_params*, int (*)(bl
     return scan_start_result;
 }
 DEFINITIONS
-static void reset(){lock_available=true;disc_active=false;terminates=yields=scan_attempts=scan_cancels=connect_cancels=warn_logs=0;terminate_result=scan_start_result=scan_cancel_result=connect_cancel_result=0;terminated_handle=0;now_us=0;}
+static void reset(){lock_available=true;disc_active=false;terminates=yields=scan_attempts=scan_cancels=connect_cancels=warn_logs=timer_stops=timer_starts=0;terminate_result=scan_start_result=scan_cancel_result=connect_cancel_result=0;timer_stop_result=timer_start_result=ESP_OK;last_timer_us=0;terminated_handle=0;now_us=0;}
 static void set_str(char* dst,const char* src){std::memcpy(dst,src,std::strlen(src)+1);}
 int main(){
     {reset();BleClient c;c.terminate_published_link_(4);assert(terminates==1&&terminated_handle==17&&c.terminate_pending_generation_==tk::ble::kNoReadyGeneration);}
@@ -390,6 +399,48 @@ int main(){
         assert(warn_logs==1&&c.cancel_connect_pending_);
         c.service_pending();
         assert(warn_logs==1&&c.cancel_connect_pending_);
+    }
+    // [#516 #5] Manual discovery scan propagates true/false accurately across all admission/start paths.
+    {
+        // New manual scan starts and arms the timer.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        assert(c.start_discovery(12000)==true);
+        assert(c.scanning_&&c.scans==1&&scan_attempts==1&&timer_starts==1&&last_timer_us==12000000);
+        // Extending an already running manual scan keeps the scan alive and re-arms the timer.
+        assert(c.start_discovery(5000)==true);
+        assert(c.scanning_&&c.scans==1&&scan_attempts==1&&timer_starts==2&&last_timer_us==5000000);
+    }
+    {
+        // Active GAP link / connect intent / connecting / disconnecting refuses manual scan.
+        reset();BleClient c;c.conn_handle_=17;c.disconnecting_=false;
+        assert(c.start_discovery(12000)==false&&scan_attempts==0&&timer_starts==0);
+        c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.want_connect_=true;
+        assert(c.start_discovery(12000)==false&&scan_attempts==0&&timer_starts==0);
+        c.want_connect_=false;c.connecting_=true;
+        assert(c.start_discovery(12000)==false&&scan_attempts==0&&timer_starts==0);
+        c.connecting_=false;c.disconnecting_=true;
+        assert(c.start_discovery(12000)==false&&scan_attempts==0&&timer_starts==0);
+    }
+    {
+        // Scan start failure returns false without arming the timer.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        scan_start_result=BLE_HS_EBUSY;
+        assert(c.start_discovery(12000)==false&&!c.scanning_&&scan_attempts==1&&timer_starts==0);
+    }
+    {
+        // Timer arm failure cancels the started scan and returns false.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        timer_start_result=ESP_FAIL;
+        assert(c.start_discovery(12000)==false&&!c.scanning_&&scan_attempts==1&&scan_cancels==1&&timer_starts==1);
+    }
+    {
+        // Invalid timeout or unavailable lock/timer returns false.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        assert(c.start_discovery(0)==false&&c.start_discovery(-1)==false&&scan_attempts==0);
+        lock_available=false;
+        assert(c.start_discovery(12000)==false&&scan_attempts==0);
+        lock_available=true;c.scan_timer_=0;
+        assert(c.start_discovery(12000)==false&&scan_attempts==0);
     }
 }
 '''.replace('DEFINITIONS', definitions).replace('FAILED', failed).replace('CONNECT_CONTESTED', connect_contested).replace('DISCONNECT', disconnect_body).replace('__DISC_COMPLETE_BODY__', disc_complete_body)

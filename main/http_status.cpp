@@ -47,7 +47,10 @@ esp_err_t handle_scan(GuardedReq rq) {
     if (!g_vehicle->ble_scan()) {
         tk::JsonBuilder unavailable;
         unavailable.boolean(unavailable.root(), "result", false);
-        unavailable.string(unavailable.root(), "reason", "vehicle runtime unavailable");
+        unavailable.string(unavailable.root(), "reason",
+                           tk::runtime_admission_vehicle_ready()
+                               ? "BLE scan busy or could not start"
+                               : "vehicle runtime unavailable");
         return send_json(req, 503, unavailable.release());
     }
     tk::JsonBuilder json;
@@ -236,7 +239,7 @@ static cJSON* build_status_object(bool redact) {
 }
 
 // GET /status — the live snapshot. The web UI's feed: app.js polls this every 4 s, and it also
-// serves curl/diagnostics and the post-OTA reboot probe (app.js waitReboot()). Never cache: a stale
+// serves curl/diagnostics. Never cache: a stale
 // copy sticks the hero on a transient state until a manual reload (matches "/" and "/diag") — the
 // poll cache-busts the URL for the same reason.
 esp_err_t handle_status(GuardedReq rq) {

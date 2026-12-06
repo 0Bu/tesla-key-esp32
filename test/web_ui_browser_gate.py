@@ -229,16 +229,16 @@ console.error = function() {
           "a climate-only report has one accessible snowflake and no charger readings");
 
     const charging = {paired: true, last_seen_s: 0,
-      vehicle: {status: "Charging", power: 11, amps: 16, soc: 42},
+      vehicle: {status: "Charging", power: 11, amps: 16, actual_amps: 6, soc: 42},
       tele: {climate: {on: true, preconditioning: true, cop: "On", cop_cooling: true, front_defrost: true}}};
     render(charging);
     const metrics = [...footer.querySelectorAll(".hmetric")];
     const snowflake = footer.querySelector(".hclimate");
     check(metrics.length === 2 && metrics[0].querySelector("small").textContent === "A" &&
           metrics[1].querySelector("small").textContent === "kW" &&
-          metrics[0].querySelector(".sr-only").textContent === "Charging current 16 A" &&
+          metrics[0].querySelector(".sr-only").textContent === "Charging current 6 A" &&
           metrics[1].querySelector(".sr-only").textContent === "Charging power 11 kW",
-          "vehicle-reported current and power have accessible labels and display in order");
+          "vehicle-reported delivered current and power have accessible labels and display in order");
     check(footer.querySelectorAll("svg").length === 1 && snowflake.getAttribute("aria-label") === climateLabel &&
           snowflake.querySelectorAll("path").length === 3,
           "all reported climate functions share one snowflake");

@@ -13,7 +13,9 @@ struct ImagePolicy {
     unsigned target_pr{0};
     tk::OtaChannel channel{tk::OtaChannel::Release};
     bool direct_upload{false};
+    bool has_expected_elf_sha256{false};
     Digest expected_sha256{};
+    Digest expected_elf_sha256{};
     uint32_t expected_bytes{0};
 };
 // Actual raw-OTA adapter. Only the application coordinator receives its Effects table.
@@ -29,7 +31,13 @@ public:
     Effects effects() noexcept;
     bool configure(ImagePolicy policy) noexcept {
         if (handle_ || partition_ || uncertain_ || validated_ || hash_live_) return false;
-        policy_ = policy; return true;
+        policy_ = policy;
+        installed_elf_sha256_.fill(0);
+        has_installed_elf_sha256_ = false;
+        return true;
+    }
+    const Digest* installed_elf_sha256() const noexcept {
+        return has_installed_elf_sha256_ ? &installed_elf_sha256_ : nullptr;
     }
 private:
     static RawWriter& self(void* p) noexcept { return *static_cast<RawWriter*>(p); }
@@ -50,5 +58,7 @@ private:
     psa_hash_operation_t hash_ = PSA_HASH_OPERATION_INIT;
     uint32_t received_{0};
     bool hash_live_{false};
+    Digest installed_elf_sha256_{};
+    bool has_installed_elf_sha256_{false};
 };
 } // namespace tk::ota
