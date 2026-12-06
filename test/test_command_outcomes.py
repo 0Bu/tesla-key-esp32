@@ -159,24 +159,29 @@ int main(){
    auto cb=cmd->on_complete;
    const std::string expected_err="concurrent-failure-payload-"+std::to_string(iter);
    std::atomic<bool> ready{false},go{false};
-   const unsigned mode=iter%3u;
+   const unsigned mode=iter<50u?0u:iter<100u?1u:2u;
    std::thread producer([&]{
     ready.store(true,std::memory_order_release);
     while(!go.load(std::memory_order_acquire)){}
-    if(mode==0){
-     for(volatile unsigned spin=0;spin<2000u;++spin){}
-    }else if(mode==2){
+    if(mode==2u){
+     if((iter&1u)!=0u)std::this_thread::yield();
      for(volatile unsigned spin=0;spin<(iter&15u)*8u;++spin){}
     }
     cb(false,expected_err,{});
    });
    while(!ready.load(std::memory_order_acquire)){}
-   go.store(true,std::memory_order_release);
-   const auto wait_us=mode==0?std::chrono::microseconds(0)
-                     :mode==1?std::chrono::microseconds(50000)
+   if(mode!=0u)go.store(true,std::memory_order_release);
+   const auto wait_us=mode==0u?std::chrono::microseconds(0)
+                     :mode==1u?std::chrono::microseconds(500000)
                              :std::chrono::microseconds((iter%4u)*5u);
    const bool signalled=comp->sem->take_for(wait_us);
    const bool published=comp->latch.await_outcome(signalled,[&]{comp->sem->take_forever();});
+   if(mode==0u){
+    assert(!published);
+    go.store(true,std::memory_order_release);
+   }else if(mode==1u){
+    assert(published);
+   }
    if(published){
     ++published_count;
     assert(!comp->success);
@@ -186,12 +191,14 @@ int main(){
     assert(comp->latch.phase.load()==tk::StatusCompletionLatch::Phase::TimedOut);
    }
    producer.join();
-   if(!published){
+   if(published){
+    assert(comp->sem_state.gives==1);
+   }else{
     assert(comp->error[0]=='\0');
     assert(comp->sem_state.gives==0);
    }
   }
-  assert(published_count>0 && timed_out_count>0);
+  assert(published_count>=50u && timed_out_count>=50u);
  }
 }
 '''
