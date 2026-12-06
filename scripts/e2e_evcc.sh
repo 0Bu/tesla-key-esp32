@@ -217,7 +217,13 @@ if "authentication failed" in reason_l:
     print(f"FAIL|{name}: unverified authentication outcome — cannot confirm vehicle refusal: {raw}")
     sys.exit(0)
 
-role_refusals = {"not authorized", "unauthorized", "denied"}
+role_refusals = {
+    "not authorized",
+    "unauthorized",
+    "denied",
+    "vcsec command rejected: unauthorized",
+    "vehicle fault: vehicle permission denied",
+}
 if mode == "reject":
     if code != "502":
         print(f"FAIL|{name}: HTTP {code} (expected 502 from vehicle rejection) — cannot confirm role boundary")
@@ -259,6 +265,19 @@ if mode == "soft":
         "key not on whitelist - pairing required",
         "command rejected by vehicle",
         "vcsec command failed with error status",
+        "vcsec command rejected",
+        "vcsec command rejected: unknown",
+        "vcsec command rejected: closures open",
+        "vcsec command rejected: already on",
+        "vcsec command rejected: disabled for user command",
+        "vcsec command rejected: vehicle not in park",
+        "vcsec command rejected: unauthorized",
+        "vcsec command rejected: not allowed over transport",
+        "vehicle fault: key not on whitelist",
+        "vehicle fault: vehicle permission denied",
+        "vehicle fault: invalid vehicle command",
+        "vehicle fault: vehicle remote access disabled",
+        "vehicle fault: vehicle service access disabled",
         "infotainment action failed",
         "already_closed",
         "already_open",
@@ -432,7 +451,15 @@ self_test() {
   # The recognized vehicle response branch must remain a NOTE, never a counted success.
   for reason in \
     "key not on whitelist - pairing required" "command rejected by vehicle" \
-    "vcsec command failed with error status" "infotainment action failed" \
+    "vcsec command failed with error status" "VCSEC command rejected" \
+    "VCSEC command rejected: unknown" "VCSEC command rejected: closures open" \
+    "VCSEC command rejected: already on" "VCSEC command rejected: disabled for user command" \
+    "VCSEC command rejected: vehicle not in park" "VCSEC command rejected: unauthorized" \
+    "VCSEC command rejected: not allowed over transport" \
+    "vehicle fault: key not on whitelist" "vehicle fault: vehicle permission denied" \
+    "vehicle fault: invalid vehicle command" "vehicle fault: vehicle remote access disabled" \
+    "vehicle fault: vehicle service access disabled" \
+    "infotainment action failed" \
     already_closed already_open already_set complete could_not_reach_service \
     "not authorized" unauthorized denied not_charging charging is_charging charging_port_closed; do
     for prefix in "" "infotainment action failed: " "action failed: "; do
@@ -565,6 +592,21 @@ self_test() {
 
   mock_code="502"; mock_body='{"result":false,"reason":"denied"}'
   expect_pass "reject" "reject HTTP 502 denied"
+
+  mock_code="502"; mock_body='{"result":false,"reason":"VCSEC command rejected: unauthorized"}'
+  expect_pass "reject" "reject HTTP 502 VCSEC command rejected: unauthorized"
+
+  mock_code="502"; mock_body='{"result":false,"reason":"vehicle fault: vehicle permission denied"}'
+  expect_pass "reject" "reject HTTP 502 vehicle fault: vehicle permission denied"
+
+  mock_code="502"; mock_body='{"result":false,"reason":"VCSEC command rejected"}'
+  expect_fail "reject" "reject HTTP 502 unattributed VCSEC command rejected" "rejection reason not authenticated vehicle refusal"
+
+  mock_code="502"; mock_body='{"result":false,"reason":"VCSEC command rejected: not allowed over transport"}'
+  expect_fail "reject" "reject HTTP 502 VCSEC not allowed over transport" "rejection reason not authenticated vehicle refusal"
+
+  mock_code="502"; mock_body='{"result":false,"reason":"command outcome unknown; command may have executed"}'
+  expect_fail "reject" "reject HTTP 502 uncertain outcome" "rejection reason not authenticated vehicle refusal"
 
   # 7. Reject mode with local 400, 503, or reachability timeout -> must fail!
   mock_code="400"; mock_body='{"error":"bad request"}'

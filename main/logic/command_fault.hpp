@@ -66,6 +66,26 @@ inline constexpr MessageFaultDecision classify_message_fault(uint32_t code) noex
         default: return {false, false, true, false, "vehicle fault: unknown vehicle fault"};
     }
 }
+struct VcsecNominalErrorDecision {
+    bool known{false};
+    const char* reason{"VCSEC command rejected"};
+};
+// vehicle-command 83baa078 errors.proto / tesla-ble v6.4.0 Errors.GenericError_E (0..7).
+// Every returned reason keeps the "VCSEC command rejected" prefix so tk::classify_command_failure()
+// classifies all VCSEC nominal errors as CommandFailureOrigin::VehicleResponse.
+inline constexpr VcsecNominalErrorDecision classify_vcsec_nominal_error(uint32_t code) noexcept {
+    switch (code) {
+        case 0: return {true, "VCSEC command rejected"};
+        case 1: return {true, "VCSEC command rejected: unknown"};
+        case 2: return {true, "VCSEC command rejected: closures open"};
+        case 3: return {true, "VCSEC command rejected: already on"};
+        case 4: return {true, "VCSEC command rejected: disabled for user command"};
+        case 5: return {true, "VCSEC command rejected: vehicle not in park"};
+        case 6: return {true, "VCSEC command rejected: unauthorized"};
+        case 7: return {true, "VCSEC command rejected: not allowed over transport"};
+        default: return {false, "VCSEC command rejected"};
+    }
+}
 inline constexpr bool fault_allows_retry(MessageFaultDecision decision, bool fault_authenticated,
                                          bool payload_maybe_sent, CommandEffect effect) noexcept {
     return decision.known && decision.temporary && !decision.possible_success &&
