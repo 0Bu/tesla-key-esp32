@@ -111,13 +111,12 @@ documentation sources at ESP-IDF tag `v6.1`.
 
 ### OTA and restart behavior
 
-After commit, the coordinator waits 1.2 s and restarts without a clean MQTT disconnect.
-Broker LWT timing is unmeasured. Boot seeds the five-minute activity window. Polls use
-`NO_WAKE_SKIP`. Unknown or awake state can still allow Infotainment or SessionInfo traffic.
-Physical wake effects are unmeasured. After the window, wake/bootstrap refreshes charge and drive.
-Other domains wait for charging or a command. Invalid MQTT domains clear once per connection.
-[Telemetry scheduling](ARCHITECTURE.md#read-only-telemetry-and-command-correctness) ·
-[MQTT state](ARCHITECTURE.md#home-assistant-mqtt-bridge)
+After commit, the coordinator waits 1.2 s and restarts without a clean MQTT disconnect; broker
+LWT timing and physical wake effects are unmeasured. Any warm-restart snapshot replaces empty
+initial states rather than relying on coprocessors: telemetry polling schedules and MQTT clearing
+rules are owned by
+[Telemetry scheduling](ARCHITECTURE.md#read-only-telemetry-and-command-correctness) and
+[MQTT state](ARCHITECTURE.md#home-assistant-mqtt-bridge).
 
 ### Restart behavior that matters for retained data
 
