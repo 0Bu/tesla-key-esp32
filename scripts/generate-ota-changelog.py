@@ -569,6 +569,7 @@ def write_validated_output(output_path: Path, payload: str) -> None:
             tmp_name = handle.name
             handle.write(payload)
             handle.flush()
+            os.fchmod(handle.fileno(), 0o644)
             os.fsync(handle.fileno())
         os.replace(tmp_name, output_path)
     except OSError as exc:
@@ -638,6 +639,10 @@ def self_test_document_reader() -> None:
         else:
             raise AssertionError("symlinked changelog output target was accepted")
         assert path.read_bytes() == raw
+        out_file = root / "out_atomic.json"
+        write_validated_output(out_file, raw.decode("utf-8"))
+        assert out_file.read_bytes() == raw
+        assert stat.S_IMODE(out_file.stat().st_mode) == 0o644
 
 
 def main() -> int:

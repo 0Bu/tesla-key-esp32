@@ -259,6 +259,7 @@ def atomic_write_text(path: Path, text: str) -> None:
             tmp_path = Path(handle.name)
             handle.write(text)
             handle.flush()
+            os.fchmod(handle.fileno(), 0o644)
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
         tmp_path = None
@@ -581,6 +582,9 @@ def self_test() -> None:
         target_out = root / "atomic.txt"
         atomic_write_text(target_out, "ok\n")
         assert target_out.read_text(encoding="utf-8") == "ok\n"
+        assert stat.S_IMODE(target_out.stat().st_mode) == 0o644, (
+            f"atomic_write_text mode must be 0644, got {oct(stat.S_IMODE(target_out.stat().st_mode))}"
+        )
     print("firmware stack-usage gate self-test: PASS (per-frame growth/addition canaries)")
 
 
