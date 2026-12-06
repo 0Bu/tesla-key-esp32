@@ -50,6 +50,7 @@
 #include "logic/connect_outcome.hpp"
 #include "logic/active_window.hpp"
 #include "logic/wake_poll.hpp"
+#include "logic/status_completion.hpp"
 #include "logic/telemetry_poll.hpp"
 #include "logic/ble_readiness.hpp"
 #include "logic/ble_phase.hpp"
@@ -1304,6 +1305,15 @@ static void test_ota_channel() {
     CHECK(!tk::parse_ota_sha256("g123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", hash));
     CHECK(hash == (std::array<uint8_t, 32>{}));
     CHECK(!tk::parse_ota_sha256("0123", hash));
+    CHECK(tk::parse_ota_elf_sha256("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", hash));
+    CHECK(tk::ota_elf_sha256_valid(hash));
+    CHECK(!tk::parse_ota_elf_sha256(std::string(64, '0'), hash));
+    CHECK(!tk::parse_ota_elf_sha256(std::string(64, 'f'), hash));
+    CHECK(!tk::parse_ota_elf_sha256("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef", hash));
+    std::array<uint8_t, 32> zeros{}, ones{};
+    ones.fill(0xff);
+    CHECK(!tk::ota_elf_sha256_valid(zeros));
+    CHECK(!tk::ota_elf_sha256_valid(ones));
 
     // Names and validation
     CHECK(std::string(tk::ota_channel_name(OtaChannel::Release)) == "release");
@@ -5164,6 +5174,130 @@ static void test_wake_poll() {
         // Quiescent indefinitely while parked and connected
         CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 100, 8802}) == false);
         CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 1000, 9702}) == false);
+    }
+
+    // ── Rejected queue insertion must NOT consume wake/bootstrap request or advance backoff (#516 #4) ──
+    {
+        // Case A: wake-edge request (bootstrap_backoff_s == 0 initially).
+        WakePollState wake_st;
+        wake_poll_update(wake_st, {WakeSample::Asleep, true, true, true, 0, 90});
+        wake_poll_update(wake_st, {WakeSample::Awake, false, true, true, 0, 100});
+        CHECK(wake_st.pending == true && wake_st.bootstrap_backoff_s == 0 && wake_st.next_bootstrap_retry_s == 0);
+        CHECK(charge_poll_due({true, false, true, false, 100, false}, wake_st) == true);
+        charge_poll_commit(wake_st, 100, false);
+        CHECK(wake_st.pending == true && wake_st.bootstrap_backoff_s == 0 && wake_st.next_bootstrap_retry_s == 0);
+        CHECK(charge_poll_due({true, false, true, false, 101, false}, wake_st) == true);
+        charge_poll_commit(wake_st, 101, true);
+        CHECK(wake_st.pending == false);
+        CHECK(wake_st.bootstrap_backoff_s == kBootstrapInitialBackoffS);
+        CHECK(wake_st.next_bootstrap_retry_s == 101 + kBootstrapInitialBackoffS);
+
+        // Case B: bootstrap request stays pending on rejected enqueue and retries on the next tick
+        // instead of waiting 30 seconds for next_bootstrap_retry_s.
+        WakePollState st;
+        wake_poll_update(st, {WakeSample::Awake, false, true, false /* no cache */, 0, 100});
+        CHECK(st.pending == true);
+        CHECK(st.bootstrap_backoff_s == kBootstrapInitialBackoffS);
+        CHECK(st.next_bootstrap_retry_s == 100 + kBootstrapInitialBackoffS);
+        CHECK(charge_poll_due({true, false, true, false, 100, false}, st) == true);
+        charge_poll_commit(st, 100, false);
+        CHECK(st.pending == true);
+        CHECK(st.next_bootstrap_retry_s == 100 + kBootstrapInitialBackoffS);
+        // Immediate retry 1 s later succeeds and only then clears pending and shifts retry deadline.
+        wake_poll_update(st, {WakeSample::Awake, false, true, false, 0, 101});
+        CHECK(charge_poll_due({true, false, true, false, 101, false}, st) == true);
+        charge_poll_commit(st, 101, true);
+        CHECK(st.pending == false);
+        CHECK(st.next_bootstrap_retry_s == 101 + kBootstrapInitialBackoffS);
+    }
+}
+
+// ── VCSEC status completion latch (logic/status_completion.hpp) — timeout vs callback race (#516 #2) ──
+static void test_status_completion() {
+    using tk::StatusCompletionLatch;
+    // 1. Failure callback finishes before deadline (signalled == true).
+    {
+        StatusCompletionLatch latch;
+        std::array<char, 32> err{};
+        bool success = false;
+        CHECK(latch.begin_publish());
+        std::memcpy(err.data(), "link lost", 10);
+        success = false;
+        latch.finish_publish();
+        bool waited = false;
+        CHECK(latch.await_outcome(true, [&] { waited = true; }) == true);
+        CHECK(!waited && !success && std::string_view(err.data()) == "link lost");
+        // Second callback cannot overwrite published state.
+        CHECK(!latch.begin_publish());
+    }
+    // 2. Success callback finishes before deadline.
+    {
+        StatusCompletionLatch latch;
+        int32_t sleep_status = 0;
+        bool success = false;
+        CHECK(latch.begin_publish());
+        sleep_status = 2;
+        success = true;
+        latch.finish_publish();
+        bool waited = false;
+        CHECK(latch.await_outcome(true, [&] { waited = true; }) == true);
+        CHECK(!waited && success && sleep_status == 2);
+        CHECK(!latch.begin_publish());
+    }
+    // 3. Deadline expires before any callback runs -> TimedOut wins; late callback is rejected cleanly.
+    {
+        StatusCompletionLatch latch;
+        std::array<char, 32> err{};
+        bool waited = false;
+        CHECK(latch.await_outcome(false, [&] { waited = true; }) == false);
+        CHECK(!waited);
+        CHECK(latch.phase.load() == StatusCompletionLatch::Phase::TimedOut);
+        CHECK(!latch.begin_publish());
+        CHECK(err[0] == '\0');
+    }
+    // 4. Deadline expires WHILE failure callback is recording error text -> waiter waits for
+    //    finish_publish() signal before reading the buffer (no torn/partial read).
+    {
+        StatusCompletionLatch latch;
+        std::array<char, 32> err{};
+        bool success = true;
+        CHECK(latch.begin_publish());
+        // Producer is mid-write (Recording) when waiter's semaphore times out.
+        bool waited = false;
+        const bool published = latch.await_outcome(false, [&] {
+            waited = true;
+            std::memcpy(err.data(), "timeout-race-err", 17);
+            success = false;
+            latch.finish_publish();
+        });
+        CHECK(published == true && waited == true);
+        CHECK(!success && std::string_view(err.data()) == "timeout-race-err");
+    }
+    // 5. Deadline expires WHILE success callback is recording payload -> waiter observes full payload.
+    {
+        StatusCompletionLatch latch;
+        int32_t lock_state = 0;
+        bool success = false;
+        CHECK(latch.begin_publish());
+        bool waited = false;
+        const bool published = latch.await_outcome(false, [&] {
+            waited = true;
+            lock_state = 1;
+            success = true;
+            latch.finish_publish();
+        });
+        CHECK(published == true && waited == true && success == true && lock_state == 1);
+    }
+    // 6. Deadline expires right AFTER finish_publish() -> acquire CAS sees Published directly without waiting.
+    {
+        StatusCompletionLatch latch;
+        std::array<char, 32> err{};
+        CHECK(latch.begin_publish());
+        std::memcpy(err.data(), "already-done", 13);
+        latch.finish_publish();
+        bool waited = false;
+        CHECK(latch.await_outcome(false, [&] { waited = true; }) == true);
+        CHECK(!waited && std::string_view(err.data()) == "already-done");
     }
 }
 
@@ -11978,6 +12112,7 @@ int main() {
     test_vcsec_sleep_three_valued();
     test_vcsec_sleep_clock();
     test_wake_poll();
+    test_status_completion();
     test_charge_pause_poll();
     test_telemetry_poll();
     test_ble_readiness();

@@ -187,11 +187,19 @@ esp_tls_t tls{};
 esp_partition_t running{ESP_PARTITION_TYPE_APP,0,0x210000,0x1f0000};
 esp_partition_t inactive{ESP_PARTITION_TYPE_APP,0,0x20000,0x1f0000};
 esp_app_desc_t running_description{};
+std::string image_elf_hex(){
+ constexpr char hex[]="0123456789abcdef";std::string out;
+ for(size_t i=0;i<32;++i){uint8_t b=static_cast<uint8_t>(0xa0+i);out+=hex[b>>4];out+=hex[b&15];}
+ return out;
+}
 std::string image_body(){
  std::string result(1024,'x');esp_image_header_t image{};image.magic=ESP_IMAGE_HEADER_MAGIC;
  esp_app_desc_t desc{};desc.magic_word=ESP_APP_DESC_MAGIC_WORD;
  std::snprintf(desc.version,sizeof(desc.version),"%s",image_version.c_str());
  std::snprintf(desc.project_name,sizeof(desc.project_name),"tesla-key-esp32");
+ for(size_t i=0;i<32;++i)desc.app_elf_sha256[i]=static_cast<uint8_t>(0xa0+i);
+ if(image_mutation==4)desc.app_elf_sha256[0]^=1;
+ if(image_mutation==5)std::memset(desc.app_elf_sha256,0,sizeof(desc.app_elf_sha256));
  std::memcpy(result.data(),&image,sizeof(image));
  std::memcpy(result.data()+sizeof(image)+sizeof(esp_image_segment_header_t),&desc,sizeof(desc));
  if(image_mutation==1)result[900]^=1;
@@ -199,13 +207,13 @@ std::string image_body(){
  if(image_mutation==3)result+='x';
  return result;
 }
-std::string selected_manifest(std::string_view version="1.6.3"){
+std::string selected_manifest(std::string_view version="1.6.3",bool include_elf=true){
  const auto image=image_body();tk::ota::Digest digest{};
  CHECK(tk::ota::sha256(image.data(),image.size(),digest)==PSA_SUCCESS);
  constexpr char hex[]="0123456789abcdef";std::string hash;
  for(auto b:digest){hash+=hex[b>>4];hash+=hex[b&15];}
  return "{\"version\":\""+std::string(version)+"\",\"builds\":[{\"parts\":[{\"path\":\"tesla-key-esp32.bin\",\"offset\":131072,\"size\":"+
-  std::to_string(image.size())+",\"sha256\":\""+hash+"\"}]}]}";
+  std::to_string(image.size())+",\"sha256\":\""+hash+"\""+(include_elf?",\"elf_sha256\":\""+image_elf_hex()+"\"":"")+"}]}]}";
 }
 void join_worker(){if(worker.joinable())worker.join();}
 [[noreturn]] void check_uncertain_terminal();

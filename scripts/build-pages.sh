@@ -68,6 +68,18 @@ file_sha256() {
   fi
 }
 
+app_elf_sha256() {
+  python3 - "$1" <<'PY'
+import pathlib, struct, sys
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if len(data) >= 288 and data[0] == 0xE9 and struct.unpack_from("<I", data, 32)[0] == 0xABCD5432:
+    digest = data[176:208].hex()
+    if digest in ("0" * 64, "f" * 64):
+        raise SystemExit("ESP app descriptor carries an invalid all-zero/all-ff app_elf_sha256")
+    print(digest)
+PY
+}
+
 chip_family() {
   case "$1" in
     esp32) echo ESP32 ;; esp32s3) echo ESP32-S3 ;; esp32c3) echo ESP32-C3 ;; esp32c6) echo ESP32-C6 ;;
@@ -148,13 +160,19 @@ for target in $TARGETS; do
   cp "$source_dir/tesla-key-esp32.bin" "$out/$app_name"
   cp "$source_dir/ota_data_initial.bin" "$out/$otadata_name"
 
+  app_elf="$(app_elf_sha256 "$out/$app_name")"
+  app_elf_field=""
+  if [[ -n "$app_elf" ]]; then
+    app_elf_field=", \"elf_sha256\": \"$app_elf\""
+  fi
+
   entry=$(cat <<JSON
     {
       "chipFamily": "$(chip_family "$target")",
       "parts": [
         { "path": "$boot_name", "offset": $bo, "size": $boot_size, "sha256": "$(file_sha256 "$out/$boot_name")" },
         { "path": "$partition_name", "offset": 32768, "size": $partition_size, "sha256": "$(file_sha256 "$out/$partition_name")" },
-        { "path": "$app_name", "offset": 131072, "size": $app_size, "sha256": "$(file_sha256 "$out/$app_name")" },
+        { "path": "$app_name", "offset": 131072, "size": $app_size, "sha256": "$(file_sha256 "$out/$app_name")"$app_elf_field },
         { "path": "$otadata_name", "offset": 61440, "size": $otadata_size, "sha256": "$(file_sha256 "$out/$otadata_name")" }
       ]
     }

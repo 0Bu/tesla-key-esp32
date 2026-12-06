@@ -152,7 +152,8 @@ class LocalSignedSite(unittest.TestCase):
     def setUpClass(cls):
         cls.temporary=tempfile.TemporaryDirectory(prefix='preview-site-fixture-')
         cls.site=Path(cls.temporary.name)
-        cls.manifest=M.load_module('check-pages-manifest.py').make_test_site(cls.site)
+        cls.pages_manifest=M.load_module('check-pages-manifest.py')
+        cls.manifest=cls.pages_manifest.make_test_site(cls.site)
         cls.firmware=M.load_module('check-firmware-artifacts.py')
         cls.manifest['version']='1.2.3-PR-12'
         for target,suffix in M.TARGETS:
@@ -162,8 +163,11 @@ class LocalSignedSite(unittest.TestCase):
             app.write_bytes(cls.firmware.fake_sign(cls.firmware.make_image(target,'1.2.3-PR-12',app=True)))
         for build in cls.manifest['builds']:
             for part in build['parts']:
-                raw=(cls.site/part['path']).read_bytes()
+                path=cls.site/part['path']
+                raw=path.read_bytes()
                 part.update(size=len(raw),sha256=hashlib.sha256(raw).hexdigest())
+                if part['offset']==0x20000:
+                    part['elf_sha256']=cls.pages_manifest.extract_app_elf_sha256(path)
         (cls.site/'manifest.json').write_text(json.dumps(cls.manifest))
         cls.pin=cls.site/'fixture-pin.sha256'
         info=cls.firmware.parse_image((cls.site/'tesla-key-esp32.bin').read_bytes(),signed=True,expect_app_desc=True)

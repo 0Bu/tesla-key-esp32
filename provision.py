@@ -62,13 +62,17 @@ def validate_vin(value: str) -> str:
     return vin
 
 
-def validate_wifi(ssid: str, password: str) -> None:
+def validate_wifi(ssid: str, password: str, *, allow_open: bool = False) -> None:
     ssid_len = len(ssid.encode("utf-8"))
     password_len = len(password.encode("utf-8"))
     if not 1 <= ssid_len <= 32:
         raise ProvisionError("SSID must be 1-32 UTF-8 bytes")
+    if not password:
+        if allow_open:
+            return
+        raise ProvisionError("empty WiFi password is refused; pass --open-network explicitly for an open network")
     raw_psk = password_len == 64 and len(password) == 64 and re.fullmatch(r"[0-9A-Fa-f]{64}", password)
-    if password and not (8 <= password_len <= 63 or raw_psk):
+    if not (8 <= password_len <= 63 or raw_psk):
         raise ProvisionError(
             "WiFi password must be 8-63 UTF-8 bytes or exactly 64 ASCII hex characters "
             "(raw PSK); use --open-network for an empty password"
@@ -87,7 +91,10 @@ def read_password(args: argparse.Namespace) -> str:
         value = sys.stdin.readline()
         if value == "":
             raise ProvisionError("--password-stdin received no data")
-        return value.rstrip("\r\n")
+        stripped = value.rstrip("\r\n")
+        if not stripped:
+            raise ProvisionError("empty WiFi password is refused; pass --open-network explicitly for an open network")
+        return stripped
     if args.password_file:
         path = pathlib.Path(args.password_file)
         if not hasattr(os, "O_NOFOLLOW"):
@@ -109,7 +116,10 @@ def read_password(args: argparse.Namespace) -> str:
             raw = os.read(fd, 4097)
             if len(raw) > 4096:
                 raise ProvisionError(f"password file {path} exceeds 4096 bytes")
-            return raw.decode("utf-8").rstrip("\r\n")
+            stripped = raw.decode("utf-8").rstrip("\r\n")
+            if not stripped:
+                raise ProvisionError("empty WiFi password is refused; pass --open-network explicitly for an open network")
+            return stripped
         except (OSError, UnicodeDecodeError) as error:
             raise ProvisionError(f"cannot read password file {path}: {error}") from error
         finally:
@@ -119,7 +129,10 @@ def read_password(args: argparse.Namespace) -> str:
             "no interactive terminal for the password prompt; use --password-stdin, "
             "--password-file or --open-network"
         )
-    return getpass.getpass("WiFi password (not echoed): ")
+    value = getpass.getpass("WiFi password (not echoed): ")
+    if not value:
+        raise ProvisionError("empty WiFi password is refused; pass --open-network explicitly for an open network")
+    return value
 
 
 def request(
@@ -296,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.ssid:
             raise ProvisionError("--ssid is required unless --vin-only is used")
         password = read_password(args)
-        validate_wifi(args.ssid, password)
+        validate_wifi(args.ssid, password, allow_open=args.open_network)
 
         if mode == "setup":
             warning = provision_setup(base_url, args.ssid, password, vin, args.timeout)

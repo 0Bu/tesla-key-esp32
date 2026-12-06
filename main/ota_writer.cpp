@@ -44,6 +44,9 @@ Effect RawWriter::prefix(void* p,const std::uint8_t* data,std::size_t n) noexcep
         std::memcmp(descriptor + offsetof(esp_app_desc_t,project_name),"tesla-key-esp32",sizeof("tesla-key-esp32")) != 0 ||
         esp_ota_check_image_validity(ESP_PARTITION_TYPE_APP,&image,spi_description) != ESP_OK)
         return Effect::Failed;
+    Digest actual_elf{};
+    std::memcpy(actual_elf.data(), descriptor + offsetof(esp_app_desc_t, app_elf_sha256), actual_elf.size());
+    if (!tk::ota_elf_sha256_valid(actual_elf)) return Effect::Failed;
     const auto available = tk::bounded_c_string_view(version);
     const auto expected = tk::bounded_c_string_view(s.policy_.expected);
     const auto current = tk::bounded_c_string_view(s.policy_.current);
@@ -54,6 +57,7 @@ Effect RawWriter::prefix(void* p,const std::uint8_t* data,std::size_t n) noexcep
         if (!tk::canonical_ota_version(available) || !tk::canonical_ota_version(expected) ||
             !tk::canonical_ota_version(current) || available != expected ||
             !s.policy_.expected_bytes || s.policy_.expected_bytes > tk::kOtaUploadMaxBytes ||
+            (s.policy_.has_expected_elf_sha256 && actual_elf != s.policy_.expected_elf_sha256) ||
             !tk::is_ota_update_available(available,current,s.policy_.target_pr,s.policy_.channel))
             return Effect::Failed;
     }
@@ -62,6 +66,8 @@ Effect RawWriter::prefix(void* p,const std::uint8_t* data,std::size_t n) noexcep
     if (!s.partition_ || s.partition_ == running || s.partition_->type != ESP_PARTITION_TYPE_APP ||
         (s.partition_->address != 0x20000 && s.partition_->address != 0x210000) ||
         s.partition_->size != 0x1f0000) return Effect::Failed;
+    s.installed_elf_sha256_ = actual_elf;
+    s.has_installed_elf_sha256_ = true;
     return Effect::Ok;
 }
 Effect RawWriter::begin(void* p) noexcept {

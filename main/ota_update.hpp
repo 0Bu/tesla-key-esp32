@@ -26,18 +26,21 @@ struct OtaStatus {
     unsigned    target_pr{0};      // 0 for main channel, >0 if PR preview channel
     std::array<char, 25> offer_id{}; // boot nonce plus a nonwrapping check generation
     std::array<uint8_t, 32> image_sha256{};
+    std::array<uint8_t, 32> target_elf_sha256{};
     bool offer_changed{false}; // reader-only withdrawal flag; uses existing alignment padding
+    bool has_target_elf_sha256{false};
     uint32_t image_bytes{0};
 };
 
 struct OtaCheckResult {
     bool        ok{false};
     bool        update_available{false};
+    bool        has_elf_sha256{false};
     std::array<char, 32> current{};
     std::array<char, 32> available{};
     const char* reason{"update check failed"}; // static diagnostic text; no result allocation
     unsigned    target_pr{0};
-    std::array<uint8_t, 32> manifest_sha256{}, notes_sha256{}, image_sha256{};
+    std::array<uint8_t, 32> manifest_sha256{}, notes_sha256{}, image_sha256{}, elf_sha256{};
     uint32_t image_bytes{0};
 };
 

@@ -31,11 +31,16 @@ def check_enqueue_deadlines(compiler: str, env: dict) -> None:
 #include <array>
 #include <atomic>
 #include <cassert>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include "logic/command_runner.hpp"
+#include "logic/status_completion.hpp"
 static uint32_t clock_ms=1000, lock_delay=0;
 static uint32_t xTaskGetTickCount(){return clock_ms;}
 #define pdTICKS_TO_MS(x) (x)
@@ -44,8 +49,24 @@ static constexpr int VCSEC_InformationRequestType_INFORMATION_REQUEST_TYPE_GET_S
 namespace TeslaBLE {struct Client{int build_vcsec_information_request_message(int,uint8_t*,size_t*){return 0;}};}
 struct Probe{
  struct Outcome{bool success=false;std::string error;};
- struct Sem{unsigned gives=0;};
- struct Completion{uint32_t command_id=0,cmd_id=0;std::atomic<bool> completed{false};std::array<char,96> error{};Sem sem_state{};Sem* sem=&sem_state;};
+ struct Sem{
+  std::mutex mu;
+  std::condition_variable cv;
+  bool signalled=false;
+  unsigned gives=0;
+  void give(){{std::lock_guard<std::mutex> lk(mu);signalled=true;++gives;}cv.notify_one();}
+  bool take_for(std::chrono::microseconds d){
+   std::unique_lock<std::mutex> lk(mu);
+   if(!cv.wait_for(lk,d,[&]{return signalled;}))return false;
+   signalled=false;return true;
+  }
+  void take_forever(){
+   std::unique_lock<std::mutex> lk(mu);
+   cv.wait(lk,[&]{return signalled;});
+   signalled=false;
+  }
+ };
+ struct Completion{uint32_t command_id=0,cmd_id=0;tk::StatusCompletionLatch latch{};bool success{false};std::array<char,96> error{};Sem sem_state{};Sem* sem=&sem_state;};
  using Builder=std::function<int(TeslaBLE::Client*,uint8_t*,size_t*)>;
  int vehicle_mutex_=1;unsigned callback_installs=0;
  std::atomic<uint32_t> command_generation_{1};
@@ -61,7 +82,7 @@ struct Probe{
  std::function<void()> vehicle_status_callback_;
  uint32_t remaining_ms_(uint32_t d){return clock_ms>=d?0:d-clock_ms;}
  template<class... A> auto make_result_cb_(A&&...){++callback_installs;return [](bool,const std::string&,tk::CommandFailureInfo){};}
- static void xSemaphoreGive(Sem* s){if(s)++s->gives;}
+ static void xSemaphoreGive(Sem* s){if(s)s->give();}
  METHODS
 };
 int main(){
@@ -82,13 +103,28 @@ int main(){
   assert(cmd && cmd->on_complete && p.last_completion);
   const std::string long_err(200,'x');
   cmd->on_complete(false,long_err,{});
-  assert(p.last_completion->completed.load());
+  assert(p.last_completion->latch.phase.load()==tk::StatusCompletionLatch::Phase::Published);
+  assert(!p.last_completion->success);
   assert(std::strlen(p.last_completion->error.data())==95);
   assert(std::memcmp(p.last_completion->error.data(),long_err.data(),95)==0);
   assert(p.last_completion->error[95]=='\0');
   assert(p.last_completion->sem_state.gives==1);
   cmd->on_complete(false,"second",{});
   assert(p.last_completion->sem_state.gives==1);
+  assert(std::memcmp(p.last_completion->error.data(),long_err.data(),95)==0);
+ }
+ {
+  clock_ms=1000;lock_delay=10;Probe p;
+  assert(p.status());
+  auto* cmd=p.command_runner_.current_command();
+  assert(cmd && cmd->on_complete && p.last_completion);
+  bool waited=false;
+  assert(!p.last_completion->latch.await_outcome(false,[&]{waited=true;}));
+  assert(!waited);
+  assert(p.last_completion->latch.phase.load()==tk::StatusCompletionLatch::Phase::TimedOut);
+  cmd->on_complete(false,"after-timeout",{});
+  assert(p.last_completion->error[0]=='\0');
+  assert(p.last_completion->sem_state.gives==0);
  }
  {
   clock_ms=1000;lock_delay=10;Probe p;
@@ -97,7 +133,7 @@ int main(){
   assert(cmd && cmd->on_complete && p.last_completion);
   p.command_generation_.fetch_add(1);
   cmd->on_complete(false,"stale",{});
-  assert(!p.last_completion->completed.load());
+  assert(p.last_completion->latch.phase.load()==tk::StatusCompletionLatch::Phase::Pending);
   assert(p.last_completion->error[0]=='\0');
   assert(p.last_completion->sem_state.gives==0);
  }
@@ -107,9 +143,55 @@ int main(){
   auto* cmd=p.command_runner_.current_command();
   assert(cmd && cmd->on_complete && p.last_completion);
   cmd->on_complete(true,"ignored",{});
-  assert(!p.last_completion->completed.load());
+  assert(p.last_completion->latch.phase.load()==tk::StatusCompletionLatch::Phase::Pending);
   assert(p.last_completion->error[0]=='\0');
   assert(p.last_completion->sem_state.gives==0);
+ }
+ // [#516 #2] Two-thread concurrent stress: actual extracted on_complete racing waiter deadline.
+ {
+  unsigned published_count=0,timed_out_count=0;
+  for(unsigned iter=0;iter<600;++iter){
+   clock_ms=1000;lock_delay=10;Probe p;
+   assert(p.status());
+   auto* cmd=p.command_runner_.current_command();
+   assert(cmd && cmd->on_complete && p.last_completion);
+   auto comp=p.last_completion;
+   auto cb=cmd->on_complete;
+   const std::string expected_err="concurrent-failure-payload-"+std::to_string(iter);
+   std::atomic<bool> ready{false},go{false};
+   const unsigned mode=iter%3u;
+   std::thread producer([&]{
+    ready.store(true,std::memory_order_release);
+    while(!go.load(std::memory_order_acquire)){}
+    if(mode==0){
+     for(volatile unsigned spin=0;spin<2000u;++spin){}
+    }else if(mode==2){
+     for(volatile unsigned spin=0;spin<(iter&15u)*8u;++spin){}
+    }
+    cb(false,expected_err,{});
+   });
+   while(!ready.load(std::memory_order_acquire)){}
+   go.store(true,std::memory_order_release);
+   const auto wait_us=mode==0?std::chrono::microseconds(0)
+                     :mode==1?std::chrono::microseconds(50000)
+                             :std::chrono::microseconds((iter%4u)*5u);
+   const bool signalled=comp->sem->take_for(wait_us);
+   const bool published=comp->latch.await_outcome(signalled,[&]{comp->sem->take_forever();});
+   if(published){
+    ++published_count;
+    assert(!comp->success);
+    assert(std::string(comp->error.data())==expected_err);
+   }else{
+    ++timed_out_count;
+    assert(comp->latch.phase.load()==tk::StatusCompletionLatch::Phase::TimedOut);
+   }
+   producer.join();
+   if(!published){
+    assert(comp->error[0]=='\0');
+    assert(comp->sem_state.gives==0);
+   }
+  }
+  assert(published_count>0 && timed_out_count>0);
  }
 }
 '''
@@ -130,7 +212,7 @@ int main(){
             if omitted >= 0:
                 selected[omitted] = selected[omitted].replace('if (timeout_ms == 0)', 'if (false)', 1)
             cpp.write_text(facade.replace('METHODS', '\n'.join(selected)))
-            subprocess.run([compiler,'-std=c++17','-Wall','-Wextra','-Werror','-I',str(ROOT/'main'),str(cpp),'-o',str(binary)],
+            subprocess.run([compiler,'-std=c++17','-pthread','-Wall','-Wextra','-Werror','-I',str(ROOT/'main'),str(cpp),'-o',str(binary)],
                            env=env,check=True,capture_output=True,timeout=60)
             result=subprocess.run([str(binary)],cwd=temporary,env=env,capture_output=True,timeout=10)
             assert (result.returncode==0)==(omitted==-1), (omitted,result.stderr)

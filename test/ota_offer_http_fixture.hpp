@@ -85,6 +85,7 @@ void no_current_offer(const char* state,const char* source,const char* configure
  CHECK(json_text(json,"available").empty()&&json_text(json,"offer_id").empty());
  CHECK(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(json.get(),"update_available")));
  CHECK(!cJSON_GetObjectItemCaseSensitive(json.get(),"image_sha256"));
+ CHECK(!cJSON_GetObjectItemCaseSensitive(json.get(),"target_elf_sha256"));
  upload_status.clear();const auto notes=request_offer(handle_ota_changelog);
  CHECK(!notes&&upload_status=="204 No Content"&&upload_reply.empty());
 }
@@ -102,6 +103,7 @@ void current_offer(const std::string& id,const char* source,const char* version,
  constexpr char hex[]="0123456789abcdef";std::string hash;
  for(auto b:digest){hash+=hex[b>>4];hash+=hex[b&15];}
  CHECK(json_text(json,"image_sha256")==hash);
+ CHECK(json_text(json,"target_elf_sha256")==image_elf_hex());
  const cJSON* bytes=cJSON_GetObjectItemCaseSensitive(json.get(),"image_bytes");
  CHECK(cJSON_IsNumber(bytes)&&bytes->valuedouble==static_cast<double>(image.size()));
  upload_status.clear();const auto text=request_offer(handle_ota_changelog,"offer="+id);
@@ -273,6 +275,63 @@ void image_binding_checks(){
  raw_end_error=ESP_ERR_OTA_VALIDATE_FAILED;
  CHECK(start_confirmed()==tk::OtaStartResult::Started);run_selected();join_worker();
  CHECK(begins==1&&ends==0&&selectors==0&&aborts==1&&!ota_is_busy());
+ // [#516 #1] Mismatched or all-zero app_elf_sha256 is refused in RawWriter::prefix before begin().
+ for(int mutation:{4,5}){
+  reset_for_image();image_mutation=mutation;
+  raw_end_error=ESP_ERR_OTA_VALIDATE_FAILED;
+  CHECK(start_confirmed()==tk::OtaStartResult::Started);run_selected();join_worker();
+  CHECK(begins==0&&writes==0&&ends==0&&selectors==0&&!raw_handle_live&&!ota_is_busy());
+  CHECK(ota_get_status().state==OtaState::Error&&!ota_get_status().update_available);
+ }
+ // Invalid manifest elf_sha256 fails closed during manifest check.
+ reset();manifest=selected_manifest();
+ const auto elf_pos=manifest.find(image_elf_hex());CHECK(elf_pos!=std::string::npos);
+ manifest.replace(elf_pos,64,std::string(64,'0'));
+ CHECK(!ota_check().ok);join_worker();
+ // Legacy manifests without elf_sha256 still work and publish target_elf_sha256 once prefix validates.
+ reset();manifest=selected_manifest("1.6.3",false);
+ CHECK(ota_check().update_available);join_worker();
+ {
+  const auto json=request_offer(handle_ota_status);CHECK(response_status==200&&json);
+  CHECK(!cJSON_GetObjectItemCaseSensitive(json.get(),"target_elf_sha256"));
+ }
+ confirmed_offer=ota_get_status().offer_id.data();
+ raw_end_error=ESP_ERR_OTA_VALIDATE_FAILED;
+ hold_image_read=true;read_limit=512;
+ CHECK(start_confirmed()==tk::OtaStartResult::Started);
+ {
+  const auto json=request_offer(handle_ota_status);CHECK(response_status==200&&json);
+  CHECK(!cJSON_GetObjectItemCaseSensitive(json.get(),"target_elf_sha256"));
+ }
+ {
+  std::thread coordinator([]{run_selected();});
+  {
+   std::unique_lock<std::mutex> lock(connection_mutex);
+   CHECK(connection_ready.wait_for(lock,std::chrono::seconds(5),[]{return image_read_entered;}));
+  }
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+  bool observed_downloading_elf=false;
+  while(std::chrono::steady_clock::now()<deadline){
+   const auto snap=ota_get_status();
+   if(snap.state==OtaState::Downloading&&snap.has_target_elf_sha256){
+    observed_downloading_elf=true;break;
+   }
+   std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(observed_downloading_elf);
+  {
+   const auto json=request_offer(handle_ota_status);CHECK(response_status==200&&json);
+   CHECK(json_text(json,"state")=="downloading");
+   CHECK(json_text(json,"target_elf_sha256")==image_elf_hex());
+  }
+  {
+   std::lock_guard<std::mutex> lock(connection_mutex);
+   release_connect=true;
+  }
+  connection_ready.notify_all();
+  coordinator.join();join_worker();
+ }
+ CHECK(begins==1&&ends==1&&selectors==0&&!ota_is_busy());
  reset();
 }
 void exhaustion_checks(bool channel){

@@ -252,6 +252,59 @@ class ProvisionTests(unittest.TestCase):
         self.assertEqual(req.call_count, 1)
         self.assertIn("setup portal", stderr.getvalue())
 
+    def test_empty_password_requires_explicit_open_network_flag(self):
+        with self.assertRaises(provision.ProvisionError):
+            provision.validate_wifi("wifi", "")
+        provision.validate_wifi("wifi", "", allow_open=True)
+
+        for mode in ("setup", "lan"):
+            for blank in ("\n", "\r\n"):
+                stderr = io.StringIO()
+                with self.subTest(source="stdin", mode=mode, blank=blank), \
+                        mock.patch.object(provision, "request") as req, \
+                        mock.patch("sys.stdin", io.StringIO(blank)), \
+                        mock.patch("sys.stderr", stderr):
+                    rc = provision.main([
+                        "--url", "http://192.168.4.1", "--mode", mode,
+                        "--ssid", "wifi", "--password-stdin",
+                    ])
+                self.assertEqual(rc, 2)
+                self.assertIn("--open-network", stderr.getvalue())
+                req.assert_not_called()
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            for content in ("", "\n", "\r\n"):
+                path = pathlib.Path(temp_dir, "empty-pass")
+                path.write_text(content, encoding="utf-8")
+                path.chmod(0o600)
+                stderr = io.StringIO()
+                with self.subTest(source="file", content=repr(content)), \
+                        mock.patch.object(provision, "request") as req, \
+                        mock.patch("sys.stderr", stderr):
+                    rc = provision.main([
+                        "--url", "http://192.168.4.1", "--mode", "setup",
+                        "--ssid", "wifi", "--password-file", str(path),
+                    ])
+                self.assertEqual(rc, 2)
+                self.assertIn("--open-network", stderr.getvalue())
+                req.assert_not_called()
+
+        class FakeTty(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        stderr = io.StringIO()
+        with mock.patch.object(provision, "request") as req, \
+                mock.patch("sys.stdin", FakeTty()), \
+                mock.patch("getpass.getpass", return_value=""), \
+                mock.patch("sys.stderr", stderr):
+            rc = provision.main([
+                "--url", "http://192.168.4.1", "--mode", "setup", "--ssid", "wifi",
+            ])
+        self.assertEqual(rc, 2)
+        self.assertIn("--open-network", stderr.getvalue())
+        req.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

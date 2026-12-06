@@ -3,7 +3,7 @@ var $=function(id){return document.getElementById(id)};
 // Preserve DOM nodes and animation phase when polled markup is unchanged.
 function setHTML(el,html){ if(el && el.__h!==html){ el.__h=html; el.innerHTML=html; } }
 var state=null, otaTimer=null, otaAvail=null, otaOffer=null, waking=false, wakeTimeout=null, wakeToken=0, chgBusy=false, cfgBusy=false, feedOk=false;
-var otaBusy=false, otaPhase=null, otaPollState=null, otaDeadline=0, otaExpectedVersion=null, otaChannel='release', otaChannelInitialSet=false;
+var otaBusy=false, otaPhase=null, otaPollState=null, otaDeadline=0, otaExpectedVersion=null, otaExpectedElf=null, otaPrevBootId=null, otaChannel='release', otaChannelInitialSet=false;
 var otaChannelInFlight=false, otaPrompting=false;
 var otaFlowToken=null;
 // control that started the running check/channel change; refocused once the UI is idle again
@@ -355,6 +355,10 @@ function gaugeHTML(o){
   return s+'<span class="gcenter">'+center+'</span>';
 }
 
+function isChargingActive(v){
+  var st=v&&typeof v.status==='string'?v.status:'';
+  return st==='Charging'||st==='Starting';
+}
 function chargeValue(label,value,unit){
   var rounded=Math.round(value);
   return '<span class="hmetric"><span class="sr-only">'+esc(label)+' '+rounded+' '+esc(unit)+'</span>'+
@@ -362,8 +366,10 @@ function chargeValue(label,value,unit){
 }
 function chargeStats(v,charging){
   if(!v||!charging) return '';
-  return (v.amps>0?chargeValue('Charging current',v.amps,'A'):'')+
-         (v.power>0?chargeValue('Charging power',v.power,'kW'):'');
+  var actual=num(v.actual_amps);
+  var power=num(v.power);
+  return (actual!=null&&actual>0?chargeValue('Charging current',actual,'A'):'')+
+         (power!=null&&power>0?chargeValue('Charging power',power,'kW'):'');
 }
 // The snowflake summarizes the last reported climate settings. /status has no climate age.
 function climateStatus(c){
@@ -404,7 +410,7 @@ function render(s){
   state=s;
   var linked=!!(s.ble&&s.ble.connected), paired=!!s.paired||!!s.session_available;
   var hasVin=s.vin&&s.vin!=='UNKNOWN', configured=hasVin&&s.key_present;
-  var v=s.vehicle, charging=v&&/charg/i.test(v.status||'');
+  var v=s.vehicle, charging=isChargingActive(v);
   var safe=!!(s.sys&&s.sys.safe_mode);
 
   // network row. One row, two possible transports: a wired device reports an `eth` object
@@ -707,7 +713,7 @@ function renderVerLink(){
 function toggleCharge(){
   if(chgBusy) return;
   var vin=state&&state.vin; if(!vin||vin==='UNKNOWN'){ toast('No VIN configured','err'); return; }
-  var v=state&&state.vehicle, isCharging=!!(v&&/charg/i.test(v.status||''));
+  var v=state&&state.vehicle, isCharging=isChargingActive(v);
   // belt-and-suspenders: the start button is already disabled when complete, but never fire a
   // pointless charge_start at/above the charge limit even if this is reached another way.
   if(chargeComplete(v,isCharging)){ toast('Battery is already fully charged','info'); return; }
@@ -1028,7 +1034,7 @@ function editMqtt(){
     if(v==null) return;
     v=v.trim();
     if(v && v.indexOf(' ')>=0){ toast('Invalid broker — use IP:PORT', 'err', 'mqtt'); return; }
-    if(v===cur){ toast(v?'MQTT broker unchanged':'MQTT already disabled', 'info', 'mqtt'); return; }
+    if(v && v===cur){ toast('MQTT broker unchanged', 'info', 'mqtt'); return; }
     return runCfgSave(function(){
       toast(v?'Saving MQTT broker…':'Disabling MQTT…', 'load', 'mqtt');
       return requestJsonResultWithTimeout('/set_mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({broker:v})},15000)
@@ -1077,7 +1083,7 @@ function editSyslog(){
     if(v==null) return;
     v=v.trim();
     if(v && v.indexOf(' ')>=0){ toast('Invalid server — use IP:PORT', 'err', 'syslog'); return; }
-    if(v===cur){ toast(v?'Syslog server unchanged':'Syslog already disabled', 'info', 'syslog'); return; }
+    if(v && v===cur){ toast('Syslog server unchanged', 'info', 'syslog'); return; }
     return runCfgSave(function(){
       toast(v?'Saving Syslog server…':'Disabling Syslog…', 'load', 'syslog');
       return requestJsonResultWithTimeout('/set_syslog',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server:v})},10000)
@@ -1306,7 +1312,7 @@ function otaBarProgress(pct){
   if(fill&&fill.style&&pct!=null&&pct!=='indet') fill.style.width=Math.max(0,Math.min(100,pct))+'%';
 }
 function otaBegin(phase,timeout){ otaFlowToken={}; otaPhase=phase; otaDeadline=Date.now()+timeout; otaLastToastMilestone=null; renderVerLink(); }
-function otaReset(){ otaFlowToken=null; clearTimeout(otaTimer); otaBarProgress(); otaBusy=false; otaPrompting=false; otaPhase=null; otaPollState=null; otaDeadline=0; otaExpectedVersion=null; otaLastToastMilestone=null; renderVerLink(); if(typeof syncOtaUi === 'function') syncOtaUi(); fwRefocus(); }
+function otaReset(){ otaFlowToken=null; clearTimeout(otaTimer); otaBarProgress(); otaBusy=false; otaPrompting=false; otaPhase=null; otaPollState=null; otaDeadline=0; otaExpectedVersion=null; otaExpectedElf=null; otaPrevBootId=null; otaLastToastMilestone=null; renderVerLink(); if(typeof syncOtaUi === 'function') syncOtaUi(); fwRefocus(); }
 function otaAfterStatusPoll(start){
   var token=otaFlowToken;
   return (statusPoll||Promise.resolve()).then(function(){
@@ -1322,13 +1328,24 @@ function otaSchedule(fn,delay){
 }
 function otaVersion(v){return typeof v==='string'&&v.length<=31&&/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z.-]+)?$/.test(v)}
 function otaBootId(v){return typeof v==='string'&&/^[0-9a-f]{16}$/.test(v)}
+function otaSha256(v){return typeof v==='string'&&/^[0-9a-f]{64}$/.test(v)&&!/^(0{64}|f{64})$/.test(v)}
 function otaOfferSnapshot(o){
   if(!o||o.update_available!==true||!otaVersion(o.current)||!otaVersion(o.available)||
      (o.channel!=='release'&&o.channel!=='dev')||typeof o.offer_id!=='string'||
      !/^[0-9a-f]{24}$/.test(o.offer_id)||/^(00000000|ffffffff)$/.test(o.offer_id.slice(16))) return null;
+  if(o.target_elf_sha256!==undefined&&o.target_elf_sha256!==null&&!otaSha256(o.target_elf_sha256)) return null;
   var pr=o.pr==null?0:o.pr;
   if(typeof pr!=='number'||!isFinite(pr)||pr%1!==0||pr<0||pr>9999999) return null;
-  return {current:o.current,available:o.available,channel:o.channel,pr:pr,offer_id:o.offer_id,update_available:true};
+  return {
+    current:o.current,
+    available:o.available,
+    channel:o.channel,
+    pr:pr,
+    offer_id:o.offer_id,
+    boot_id:otaBootId(o.boot_id)?o.boot_id:null,
+    target_elf_sha256:otaSha256(o.target_elf_sha256)?o.target_elf_sha256:null,
+    update_available:true
+  };
 }
 
 
@@ -1338,6 +1355,9 @@ function otaStatus(){
       typeof o.update_available==='boolean'&&typeof o.progress==='number'&&isFinite(o.progress)&&o.progress>=0&&o.progress<=100&&
       typeof o.message==='string'&&typeof o.available==='string'&&typeof o.current==='string';
     if(valid&&o.upload!==undefined) valid=typeof o.upload==='boolean';
+    if(valid&&o.boot_id!==undefined) valid=otaBootId(o.boot_id);
+    if(valid&&o.elf_sha256!==undefined) valid=otaSha256(o.elf_sha256);
+    if(valid&&o.target_elf_sha256!==undefined) valid=!o.upload&&otaSha256(o.target_elf_sha256);
     if(valid&&o.offer_changed!==undefined) valid=o.offer_changed===true&&!o.update_available;
     if(valid&&o.upload===true) valid=!o.update_available&&o.available===''&&(o.pr==null||o.pr===0);
     else if(valid&&(o.update_available||o.state==='downloading'||o.state==='done')) valid=otaVersion(o.available);
@@ -1508,6 +1528,8 @@ function startOtaUpdate(approved){
   if(typeof askClose === 'function' && askResolve) askClose(null);
   syncModal();
   otaExpectedVersion = offer.available;
+  otaExpectedElf = offer.target_elf_sha256 || null;
+  otaPrevBootId = offer.boot_id || null;
   otaBusy = true;
   otaBegin('update', OTA_UPDATE_TIMEOUT_MS);
   var token=otaFlowToken;
@@ -1698,7 +1720,10 @@ function otaCheckPoll(){
     }
     if(o.state==='checking'){ otaSchedule(otaCheckPoll,1200); return; }
     if(o.state==='downloading'||o.state==='done'){
-      otaExpectedVersion=o.available||null; otaBegin('update',OTA_UPDATE_TIMEOUT_MS); otaProgress(o); return;
+      otaExpectedVersion=o.available||null;
+      otaExpectedElf=otaSha256(o.target_elf_sha256)?o.target_elf_sha256:null;
+      otaPrevBootId=otaBootId(o.boot_id)?o.boot_id:null;
+      otaBegin('update',OTA_UPDATE_TIMEOUT_MS); otaProgress(o); return;
     }
     if(o.state==='error'){ otaFail('check failed'+(o.message?' — '+o.message:'')); return; }
     if(o.state!=='idle'){ otaFail('invalid check state'); return; }
@@ -1742,7 +1767,18 @@ function otaPoll(){
 function otaProgress(o){
   var upload=o.upload===true||(otaPollState&&otaPollState.upload===true&&o.state==='idle'&&otaPhase==='update');
   var bootId=upload&&(otaPollState&&otaPollState.upload===true?otaPollState.boot_id:o.boot_id);
-  if(upload){ otaAvail=null; otaOffer=null; otaExpectedVersion=null; otaPrompting=false; renderVerLink(); }
+  if(upload){ otaAvail=null; otaOffer=null; otaExpectedVersion=null; otaExpectedElf=null; otaPrevBootId=null; otaPrompting=false; renderVerLink(); }
+  else if(o.state==='downloading'||o.state==='done'){
+    if(!otaPrevBootId&&otaBootId(o.boot_id)) otaPrevBootId=o.boot_id;
+    if(otaSha256(o.target_elf_sha256)){
+      if(otaExpectedElf&&otaExpectedElf!==o.target_elf_sha256){ otaFail('update target identity changed'); return; }
+      otaExpectedElf=o.target_elf_sha256;
+    }
+    if(otaVersion(o.available)){
+      if(otaExpectedVersion&&otaExpectedVersion!==o.available){ otaFail('update target identity changed'); return; }
+      otaExpectedVersion=o.available;
+    }
+  }
   otaBusy=true;
   otaPollState=o;
   if(typeof syncOtaUi === 'function') syncOtaUi();
@@ -1757,24 +1793,35 @@ function otaProgress(o){
     otaSchedule(otaPoll,800);
   }
   else if(o.state==='done'){
-    if(upload?!otaBootId(bootId):!otaVersion(otaExpectedVersion)){ otaFail('update target identity is missing'); return; }
+    if(upload?!otaBootId(bootId):(!otaVersion(otaExpectedVersion)||!otaBootId(otaPrevBootId)||!otaSha256(otaExpectedElf))){
+      otaFail('update target identity is missing'); return;
+    }
+    var doneVer=otaExpectedVersion, doneBoot=otaPrevBootId, doneElf=otaExpectedElf, doneToken=otaFlowToken;
     clearTimeout(otaTimer); otaPhase='reboot';
     toast('Verifying & rebooting…', 'load', 'ota');
     otaBarProgress(100);
-    setTimeout(function(){waitReboot(otaExpectedVersion,upload?bootId:null)},1200);
+    otaTimer=setTimeout(function(){
+      if(doneToken&&otaFlowToken!==doneToken) return;
+      if(upload) waitReboot(null,bootId);
+      else waitReboot(doneVer,null,{bootId:doneBoot,elfSha256:doneElf});
+    },1200);
   }
   else if(o.state==='error'){
     if(typeof closeOtaModal === 'function') closeOtaModal(false);
     otaFail('update failed'+(o.message?' — '+o.message:''));
   }
   else if(o.state==='idle'&&otaPhase==='update'){
-    // The 1.2 s "done" state can be missed in a background tab. Verify the target version instead
-    // of polling a fresh boot's idle state forever or treating idle as success.
-    if(upload?!otaBootId(bootId):!otaVersion(otaExpectedVersion)){ otaFail('update target identity is missing'); return; }
+    // The 1.2 s "done" state can be missed in a background tab. Verify the new boot, offered build
+    // identity, and firmware confirmation instead of polling idle forever or trusting version alone.
+    if(upload?!otaBootId(bootId):(!otaVersion(otaExpectedVersion)||!otaBootId(otaPrevBootId)||!otaSha256(otaExpectedElf))){
+      otaFail('update target identity is missing'); return;
+    }
+    var idleVer=otaExpectedVersion, idleBoot=otaPrevBootId, idleElf=otaExpectedElf;
     otaPhase='reboot';
     toast('Verifying & rebooting…', 'load', 'ota');
     otaBarProgress(100);
-    waitReboot(otaExpectedVersion,upload?bootId:null);
+    if(upload) waitReboot(null,bootId);
+    else waitReboot(idleVer,null,{bootId:idleBoot,elfSha256:idleElf});
   }
   else if(o.state==='checking'){ otaSchedule(otaPoll,1000); }
   else { otaFail('update entered an unexpected state'); }
@@ -1782,32 +1829,88 @@ function otaProgress(o){
 function resumeOta(){
   return otaStatus().then(function(o){
     if(o&&(o.state==='downloading'||o.state==='done')){
-      otaBusy=true; otaExpectedVersion=o.available||null; otaBegin('update',OTA_UPDATE_TIMEOUT_MS); otaProgress(o);
+      otaBusy=true;
+      otaExpectedVersion=o.available||null;
+      otaExpectedElf=otaSha256(o.target_elf_sha256)?o.target_elf_sha256:null;
+      otaPrevBootId=otaBootId(o.boot_id)?o.boot_id:null;
+      otaBegin('update',OTA_UPDATE_TIMEOUT_MS); otaProgress(o);
     }
   }).catch(function(){});
 }
-// Feed updates verify their target version. A raw upload has no advertised target;
-// observe a new boot without claiming that the uploaded image passed acceptance.
-function waitReboot(expectedVer,bootId){
+var OTA_REBOOT_TIMEOUT_MS=90000;
+var OTA_VERIFY_TIMEOUT_MS=180000;
+// Feed updates verify a new boot, the exact offered build (version + elf_sha256), and confirmed
+// verification state before reporting success. Raw uploads have no advertised target and observe
+// only a new boot without claiming acceptance.
+function waitReboot(expectedVer,bootId,expectedBuild){
   var upload=bootId!=null;
-  if(upload?!otaBootId(bootId):!otaVersion(expectedVer)){ otaFail('update target identity is missing'); return; }
+  var prevBoot=upload?bootId:(expectedBuild&&expectedBuild.bootId);
+  var expectedElf=upload?null:(expectedBuild&&expectedBuild.elfSha256);
+  if(upload?!otaBootId(prevBoot):(!otaVersion(expectedVer)||!otaBootId(prevBoot)||!otaSha256(expectedElf))){
+    otaFail('update target identity is missing'); return;
+  }
+  var token=otaFlowToken;
   var started=Date.now();
+  var verifyStarted=null;
+  var pendingShown=false;
   toast('Rebooting… waiting for device', 'load', 'ota');
   (function probe(){
-    requestJsonWithTimeout(upload?'/ota/status':'/status?ms='+Date.now(),{cache:'no-store'},3000)
+    if(token&&otaFlowToken!==token) return;
+    requestJsonWithTimeout('/ota/status',{cache:'no-store'},3000)
       .then(function(o){
-        if(!o||(upload?!otaBootId(o.boot_id):typeof o.version!=='string')) throw new Error('invalid status response');
-        if(upload?o.boot_id!==bootId:o.version===expectedVer){
-          toast(upload?'Device restarted':'Updated to v' + expectedVer, 'ok', 'ota');
-          setTimeout(function(){ location.reload(); }, 1200);
+        if(token&&otaFlowToken!==token) return;
+        if(!o||!otaBootId(o.boot_id)) throw new Error('invalid status response');
+        if(upload){
+          if(o.boot_id!==prevBoot){
+            toast('Device restarted', 'ok', 'ota');
+            otaTimer=setTimeout(function(){ if(!token||otaFlowToken===token) location.reload(); }, 1200);
+            return;
+          }
+          next();
           return;
+        }
+        if(!otaVersion(o.current)||!otaSha256(o.elf_sha256)||
+           (o.verification!=='stable'&&o.verification!=='pending_verify'&&o.verification!=='unknown')){
+          throw new Error('invalid status response');
+        }
+        if(o.boot_id===prevBoot){
+          next();
+          return;
+        }
+        if(o.current!==expectedVer||o.elf_sha256!==expectedElf){
+          otaFail('Update did not activate — device booted a different build (v' + o.current + ')');
+          return;
+        }
+        if(o.verification==='stable'){
+          toast('Updated to v' + expectedVer, 'ok', 'ota');
+          otaTimer=setTimeout(function(){ if(!token||otaFlowToken===token) location.reload(); }, 1200);
+          return;
+        }
+        if(o.verification==='unknown'){
+          otaFail('v' + expectedVer + ' booted, but firmware verification state is unavailable');
+          return;
+        }
+        if(verifyStarted==null) verifyStarted=Date.now();
+        if(!pendingShown){
+          pendingShown=true;
+          toast('v' + expectedVer + ' booted — verification pending…', 'load', 'ota');
         }
         next();
       })
       .catch(next);
     function next(){
-      if(Date.now()-started>90000){ otaFail('update restart identity was not verified'); return; }
-      setTimeout(probe,1000);
+      if(token&&otaFlowToken!==token) return;
+      var now=Date.now();
+      if(verifyStarted!=null){
+        if(now-verifyStarted>OTA_VERIFY_TIMEOUT_MS){
+          otaFail('v' + expectedVer + ' booted, but firmware verification is still pending');
+          return;
+        }
+      } else if(now-started>OTA_REBOOT_TIMEOUT_MS){
+        otaFail('update restart identity was not verified');
+        return;
+      }
+      otaTimer=setTimeout(probe,1000);
     }
   })();
 }

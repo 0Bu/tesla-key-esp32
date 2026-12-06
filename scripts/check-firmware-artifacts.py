@@ -379,6 +379,7 @@ def make_image(target: str, version: str, *, app: bool, segment_size: int = 256)
         segment[16 : 16 + len(version)] = version.encode("utf-8")
         project = b"tesla-key-esp32"
         segment[48 : 48 + len(project)] = project
+        segment[144:176] = hashlib.sha256(f"{target}:{version}".encode("utf-8")).digest()
     else:
         segment[:4] = b"BOOT"
     header = struct.pack(

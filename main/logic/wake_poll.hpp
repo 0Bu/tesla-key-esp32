@@ -234,21 +234,32 @@ struct ChargePollGateInputs {
     bool pause_probe_due = false;
 };
 
-// Decide whether the vehicle loop should fire a background charge-state poll this iteration.
-// The poll fires if the device is paired, connected, queue-idle (!cmd_in_flight), and EITHER:
+// Pure pre-enqueue check: decides whether the vehicle loop should attempt a background
+// charge-state poll this iteration WITHOUT consuming st.pending or advancing backoff timing.
+// The poll is due if the device is paired, connected, queue-idle (!cmd_in_flight), and EITHER:
 //   • poll_cadence is true (10 s periodic refresh within the active window), OR
 //   • a wake-edge or bootstrap poll request is latched in st.pending (issue #264), OR
 //   • a bounded charge-pause probe is due (issue #485).
-//
-// Crucially, st.take_pending() is ONLY called when the command channel is actually ready to
-// dispatch (ble_connected && !cmd_in_flight). If the channel is blocked — which is always the case
-// on the iteration an ASLEEP→AWAKE edge is discovered via the health probe, because the probe holds
-// cmd_in_flight_ — st.pending remains latched so the poll fires on the subsequent iteration once
-// the probe completes and cmd_in_flight_ drops.
+inline bool charge_poll_due(const ChargePollGateInputs& in, const WakePollState& st) noexcept {
+    return in.paired && (in.poll_cadence || st.pending || in.pause_probe_due) &&
+           in.ble_connected && !in.cmd_in_flight;
+}
+
+// Commit wake/bootstrap request consumption and backoff timing ONLY after queue insertion
+// actually succeeded. If a foreground command took ownership while waiting for the Vehicle mutex
+// or the command queue was full, enqueued is false and st.pending / retry timing stay intact.
+inline void charge_poll_commit(WakePollState& st, uint32_t now_s, bool enqueued) noexcept {
+    if (enqueued) {
+        st.take_pending(now_s);
+    }
+}
+
+// Single-step helper combining charge_poll_due + charge_poll_commit(true) for tests that assume
+// immediate queue acceptance. Production scheduling calls charge_poll_due() before locking and
+// charge_poll_commit(..., enqueued) after enqueue_background_poll_() returns.
 inline bool charge_poll_should_fire(const ChargePollGateInputs& in, WakePollState& st) {
-    if (in.paired && (in.poll_cadence || st.pending || in.pause_probe_due) &&
-        in.ble_connected && !in.cmd_in_flight) {
-        st.take_pending(in.now_s);
+    if (charge_poll_due(in, st)) {
+        charge_poll_commit(st, in.now_s, true);
         return true;
     }
     return false;

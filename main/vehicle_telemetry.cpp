@@ -10,6 +10,7 @@
 #include "logic/units.hpp"
 #include "logic/active_window.hpp"
 #include "logic/wake_poll.hpp"
+#include "logic/status_completion.hpp"
 #include "logic/telemetry_poll.hpp"
 #include "logic/heap_supervision.hpp"
 #include "logic/uptime.hpp"
@@ -1829,21 +1830,27 @@ void VehicleController::loop_task_fn_(void* arg) {
         const bool poll_cadence = window && (now_ticks - last_poll_ticks > pdMS_TO_TICKS(10000));
         const bool pause_probe_due = !window && charge_pause.due(sample, now_s);
         const bool wake_pending = wake_poll.pending;
-        if (tk::charge_poll_should_fire({paired, poll_cadence, self->ble_connected(),
-                                        self->cmd_in_flight_.load(), now_s, pause_probe_due}, wake_poll)) {
-            if (poll_cadence) last_poll_ticks = now_ticks;
-            if (pause_probe_due) charge_pause.begin_attempt(now_s);
-            ESP_LOGD(TAG, "background charge-state refresh…");
-            tk::SemGuard g(self->vehicle_mutex_);
-            self->enqueue_background_poll_(
-                "Charge State Poll", tk::BleDomain::Infotainment,
-                +[](TeslaBLE::Client* client, uint8_t* buff, size_t* len) {
-                    return client->build_car_server_get_vehicle_data_message(
-                        buff, len, CarServer_GetVehicleData_getChargeState_tag);
-                });
-            if (tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {
-                self->enqueue_background_poll_(
-                    "Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);
+        if (tk::charge_poll_due({paired, poll_cadence, self->ble_connected(),
+                                 self->cmd_in_flight_.load(), now_s, pause_probe_due}, wake_poll)) {
+            bool charge_enqueued = false;
+            {
+                tk::SemGuard g(self->vehicle_mutex_);
+                charge_enqueued = self->enqueue_background_poll_(
+                    "Charge State Poll", tk::BleDomain::Infotainment,
+                    +[](TeslaBLE::Client* client, uint8_t* buff, size_t* len) {
+                        return client->build_car_server_get_vehicle_data_message(
+                            buff, len, CarServer_GetVehicleData_getChargeState_tag);
+                    });
+                if (charge_enqueued && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {
+                    (void)self->enqueue_background_poll_(
+                        "Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);
+                }
+            }
+            tk::charge_poll_commit(wake_poll, now_s, charge_enqueued);
+            if (charge_enqueued) {
+                if (poll_cadence) last_poll_ticks = now_ticks;
+                if (pause_probe_due) charge_pause.begin_attempt(now_s);
+                ESP_LOGD(TAG, "background charge-state refresh…");
             }
         }
 
@@ -2032,8 +2039,8 @@ bool VehicleController::get_vehicle_status(VehicleStatusResult& out, tk::Connect
     constexpr size_t kErrorCapacity = 96;
     struct StatusCompletion {
         SemaphoreHandle_t sem{xSemaphoreCreateBinary()};
-        std::atomic<bool> completed{false};
-        std::atomic<bool> success{false};
+        tk::StatusCompletionLatch latch{};
+        bool success{false};
         std::array<char, kErrorCapacity> error{};
         uint32_t cmd_id{0};
         int32_t lock_state{0};
@@ -2057,12 +2064,13 @@ bool VehicleController::get_vehicle_status(VehicleStatusResult& out, tk::Connect
 
     auto callback = [this, completion, generation](const VCSEC_VehicleStatus& vs) {
         if (command_generation_.load() != generation) return;
+        if (!completion->latch.begin_publish()) return;
         completion->lock_state = static_cast<int32_t>(vs.vehicleLockState);
         completion->sleep_status = static_cast<int32_t>(vs.vehicleSleepStatus);
         completion->user_presence = static_cast<int32_t>(vs.userPresence);
-        completion->success.store(true);
-        completion->completed.store(true);
-        if (command_generation_.load() == generation) xSemaphoreGive(completion->sem);
+        completion->success = true;
+        completion->latch.finish_publish();
+        xSemaphoreGive(completion->sem);
     };
 
     try {
@@ -2072,22 +2080,14 @@ bool VehicleController::get_vehicle_status(VehicleStatusResult& out, tk::Connect
         if (timeout_ms == 0) return false;
         vehicle_status_callback_ = std::move(callback);
         auto on_complete = [this, completion, generation](bool ok, const std::string& err, tk::CommandFailureInfo) {
-            if (command_generation_.load() != generation) return;
-            try {
-                if (!ok && !completion->completed.exchange(true)) {
-                    const size_t n = std::min(err.size(), completion->error.size() - 1);
-                    if (n > 0) std::memcpy(completion->error.data(), err.data(), n);
-                    completion->error[n] = '\0';
-                    if (command_generation_.load() == generation && completion->sem) {
-                        xSemaphoreGive(completion->sem);
-                    }
-                }
-            } catch (...) {
-                completion->completed.store(true);
-                if (command_generation_.load() == generation && completion->sem) {
-                    xSemaphoreGive(completion->sem);
-                }
-            }
+            if (ok || command_generation_.load() != generation) return;
+            if (!completion->latch.begin_publish()) return;
+            const size_t n = std::min(err.size(), completion->error.size() - 1);
+            if (n > 0) std::memcpy(completion->error.data(), err.data(), n);
+            completion->error[n] = '\0';
+            completion->success = false;
+            completion->latch.finish_publish();
+            xSemaphoreGive(completion->sem);
         };
         completion->cmd_id = command_runner_.enqueue(
             "VCSEC Status Poll", tk::BleDomain::VehicleSecurity, tk::WakePolicy::NoWakeSkip,
@@ -2116,11 +2116,13 @@ bool VehicleController::get_vehicle_status(VehicleStatusResult& out, tk::Connect
         return false;
     }
 
-    const bool ok = (xSemaphoreTake(completion->sem, ticks_until_(deadline)) == pdTRUE) &&
-                    (command_generation_.load() == generation) &&
-                    completion->success.load();
+    const bool signalled = (xSemaphoreTake(completion->sem, ticks_until_(deadline)) == pdTRUE);
+    const bool published = completion->latch.await_outcome(signalled, [&] {
+        (void)xSemaphoreTake(completion->sem, portMAX_DELAY);
+    });
+    const bool ok = published && (command_generation_.load() == generation) && completion->success;
     if (!ok) {
-        if (!completion->completed.load()) {
+        if (!published) {
             note_completion_timeout_(
                 "VCSEC Status Poll",
                 origin == tk::ConnectOrigin::Foreground
