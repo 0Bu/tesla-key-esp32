@@ -148,7 +148,10 @@ The entries above were checked against [vehicle-command `83baa078`](https://gith
   stripped; fuzzy, inverse, unrelated and uncertain reasons are not accepted. An already-finished
   no-op does not synthesize charge telemetry or change retry, wake, session or key behavior.
 - **Command outcomes and retries**: `logic/command_fault.hpp` pins all 29 universal fault values
-  to `vehicle-command` commit `83baa078e81d08982dd997b8c8e4644e33a046a8` (`pkg/protocol/error.go`).
+  to `vehicle-command` commit `83baa078e81d08982dd997b8c8e4644e33a046a8` (`pkg/protocol/error.go`),
+  and pins the 8 VCSEC `Errors.GenericError_E` nominal error values (`0..7`, `errors.proto`),
+  surfacing authenticated error details under the `"VCSEC command rejected"` prefix while keeping
+  unknown values uncertain.
   BUSY, TIMEOUT, INVALID_SIGNATURE, INVALID_TOKEN_OR_COUNTER, INTERNAL, INCORRECT_EPOCH,
   TIME_EXPIRED and TIME_TO_LIVE_TOO_LONG are temporary. RESPONSE_MTU_EXCEEDED may have executed;
   unknown faults are conservatively uncertain. Payload submission is recorded before the BLE

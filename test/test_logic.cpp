@@ -9345,6 +9345,32 @@ static void test_command_fault() {
         CHECK(runner.current_command()->failure.outcome == O::MayHaveSucceeded);
         CHECK(runner.current_command()->error_message.find(tk::uncertain_command_reason()) == 0);
     }
+    constexpr const char* expected_vcsec_reasons[] = {
+        "VCSEC command rejected",
+        "VCSEC command rejected: unknown",
+        "VCSEC command rejected: closures open",
+        "VCSEC command rejected: already on",
+        "VCSEC command rejected: disabled for user command",
+        "VCSEC command rejected: vehicle not in park",
+        "VCSEC command rejected: unauthorized",
+        "VCSEC command rejected: not allowed over transport",
+    };
+    for (uint32_t code = 0; code <= 7; ++code) {
+        const auto decision = tk::classify_vcsec_nominal_error(code);
+        CHECK(decision.known);
+        CHECK(std::string_view(decision.reason) == expected_vcsec_reasons[code]);
+    }
+    for (uint32_t unknown : {8u, 9u, 0xFFFFFFFFu}) {
+        const auto decision = tk::classify_vcsec_nominal_error(unknown);
+        CHECK(!decision.known);
+        CHECK(std::string_view(decision.reason) == "VCSEC command rejected");
+    }
+    for (uint32_t code : {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 0xFFFFFFFFu}) {
+        const auto decision = tk::classify_vcsec_nominal_error(code);
+        CHECK(tk::classify_command_failure(decision.reason) == tk::CommandFailureOrigin::VehicleResponse);
+        CHECK(std::string_view(decision.reason).find("whitelist") == std::string_view::npos);
+        CHECK(std::string_view(decision.reason).find("authentication failed") == std::string_view::npos);
+    }
 }
 
 static void test_command_runner() {

@@ -1081,6 +1081,14 @@ static_assert(UniversalMessage_MessageFault_E_MESSAGEFAULT_ERROR_RESPONSE_MTU_EX
 static_assert(UniversalMessage_MessageFault_E_MESSAGEFAULT_ERROR_REPEATED_COUNTER == 26);
 static_assert(UniversalMessage_MessageFault_E_MESSAGEFAULT_ERROR_INVALID_KEY_HANDLE == 27);
 static_assert(UniversalMessage_MessageFault_E_MESSAGEFAULT_ERROR_REQUIRES_RESPONSE_ENCRYPTION == 28);
+static_assert(Errors_GenericError_E_GENERICERROR_NONE == 0);
+static_assert(Errors_GenericError_E_GENERICERROR_UNKNOWN == 1);
+static_assert(Errors_GenericError_E_GENERICERROR_CLOSURES_OPEN == 2);
+static_assert(Errors_GenericError_E_GENERICERROR_ALREADY_ON == 3);
+static_assert(Errors_GenericError_E_GENERICERROR_DISABLED_FOR_USER_COMMAND == 4);
+static_assert(Errors_GenericError_E_GENERICERROR_VEHICLE_NOT_IN_PARK == 5);
+static_assert(Errors_GenericError_E_GENERICERROR_UNAUTHORIZED == 6);
+static_assert(Errors_GenericError_E_GENERICERROR_NOT_ALLOWED_OVER_TRANSPORT == 7);
 #include "command_completion_fixture.hpp"
 
 static void check_native_command_faults() {
@@ -1201,9 +1209,22 @@ static void check_native_command_faults() {
         }
         send(f.controller, rejection);
         expect(f.completions == 1 && !f.success && tk::execution_uncertain(f.last_failure) == !authenticated &&
-               (!authenticated || (f.last_failure.severity == tk::CommandError::Severity::Permanent &&
-                f.last_reason == "VCSEC command rejected")),
+               (authenticated ? (f.last_failure.severity == tk::CommandError::Severity::Permanent &&
+                                 f.last_reason == "VCSEC command rejected: unauthorized")
+                              : f.last_reason.find(tk::uncertain_command_reason()) == 0),
                "only authenticated known nominal rejection is permanent and definite", "nominal rejection outcome was flattened");
+    }
+    for (unsigned code = 0; code <= 7; ++code) {
+        Fixture f; f.enqueue(); f.controller.drive_command_runner_(); const auto request = f.request();
+        VCSEC_FromVCSECMessage nominal = VCSEC_FromVCSECMessage_init_default;
+        nominal.which_sub_message = VCSEC_FromVCSECMessage_nominalError_tag;
+        nominal.sub_message.nominalError.genericError = static_cast<Errors_GenericError_E>(code);
+        send(f.controller, f.seal(payload(envelope(request, true), nominal), 0));
+        expect(f.completions == 1 && !f.success && !tk::execution_uncertain(f.last_failure) &&
+               f.last_failure.severity == tk::CommandError::Severity::Permanent &&
+               f.last_reason == tk::classify_vcsec_nominal_error(code).reason,
+               "authenticated known VCSEC nominal error preserves code-specific reason",
+               "VCSEC nominal error reason lost at native boundary");
     }
     for (bool authenticated : {false, true}) {
         Fixture f;

@@ -1268,14 +1268,16 @@ void VehicleController::handle_vcsec_frame_(const UniversalMessage_RoutableMessa
             }
             return;
         }
-        case VCSEC_FromVCSECMessage_nominalError_tag:
+        case VCSEC_FromVCSECMessage_nominalError_tag: {
             if (!vcsec_response_matches_(msg, vcsec_reply_context_.kind())) return;
-            ESP_LOGW(TAG, "VCSEC Nominal Error: %d", static_cast<int>(vcsec_msg.sub_message.nominalError.genericError));
-            (void)deliver_vcsec_response_(msg, false, "VCSEC command rejected",
+            const auto generic_error = vcsec_msg.sub_message.nominalError.genericError;
+            ESP_LOGW(TAG, "VCSEC Nominal Error: %d", static_cast<int>(generic_error));
+            const auto decision = tk::classify_vcsec_nominal_error(static_cast<uint32_t>(generic_error));
+            (void)deliver_vcsec_response_(msg, false, decision.reason,
                 sig_data && sig_data->which_sig_type == Signatures_SignatureData_AES_GCM_Response_data_tag &&
-                vcsec_msg.sub_message.nominalError.genericError >= Errors_GenericError_E_GENERICERROR_NONE &&
-                vcsec_msg.sub_message.nominalError.genericError <= Errors_GenericError_E_GENERICERROR_NOT_ALLOWED_OVER_TRANSPORT);
+                decision.known);
             return;
+        }
         default:
             // The reference accepts valid non-error, non-CommandStatus action replies. This
             // includes a decoded empty protobuf; it never satisfies a status poll or auth step.
