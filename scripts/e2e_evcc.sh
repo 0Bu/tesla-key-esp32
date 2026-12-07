@@ -353,6 +353,31 @@ print(amps, limit)
 '
 }
 
+evcc_status_ble_connected() {
+  python3 -c '
+import json, sys
+
+def reject_constant(_):
+    raise ValueError("non-finite JSON constant")
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate response key")
+    return obj
+
+try:
+    snapshot = json.load(sys.stdin, object_pairs_hook=unique_object, parse_constant=reject_constant)
+    if not isinstance(snapshot, dict):
+        sys.exit(1)
+    ble = snapshot.get("ble")
+    if not isinstance(ble, dict) or ble.get("connected") is not True:
+        sys.exit(1)
+except (ValueError, TypeError):
+    sys.exit(1)
+'
+}
+
 # evcc's own setter requests (evcc-io/evcc 79b4a8b, templates/definition/vehicle/tesla-ble.yaml).
 # chargeEnable and wakeup have no `body:` line, so evcc's HTTP plugin posts the setter value as a
 # JSON scalar; maxcurrent posts an object. The live run and the self-test call these same helpers.
@@ -805,6 +830,31 @@ PY
       exit 1
     fi
   done
+  for mock_body in \
+    '{"mqtt":{"connected":false},"ble":{"connected":true,"scanning":false}}' \
+    '{"mqtt":{"connected":true},"ble":{"connected":true}}'; do
+    if ! evcc_status_ble_connected <<< "$mock_body"; then
+      echo "self_test FAILED: valid ble.connected=true status rejected: $mock_body" >&2
+      exit 1
+    fi
+  done
+  for mock_body in \
+    '{"mqtt":{"configured":true,"connected":true},"ble":{"connected":false,"scanning":true}}' \
+    '{"mqtt":{"connected":true}}' \
+    '{"ble":{"connected":false}}' \
+    '{"ble":{"connected":1}}' \
+    '{"ble":{"connected":"true"}}' \
+    '{"ble":true}' \
+    '{"ble":{"connected":false,"connected":true}}' \
+    '{"ble":{"connected":true},"x":NaN}' \
+    '[true]' \
+    '' \
+    '{"ble":{"connected":true'; do
+    if evcc_status_ble_connected <<< "$mock_body"; then
+      echo "self_test FAILED: non-BLE or malformed connected status accepted: $mock_body" >&2
+      exit 1
+    fi
+  done
 
   # A live run must name its board and refuse before it contacts the cluster or a device. The child
   # gets an inert kubectl and no command scopes, so a regressed guard cannot reach a real cluster.
@@ -931,7 +981,11 @@ ESC_BASE="$ESP32_URL"; ESC_VIN="$VIN"
 hdr "1. GET /status + /api/proxy/1/version (device + proxy health)"
 STATUS="$(kex 'wget -qO- --timeout="$1" "$2/status" 2>/dev/null' "$TIMEOUT" "$ESC_BASE")"
 if echo "$STATUS" | grep -q '"paired":true'; then ok "device paired"; else bad "device not paired: $STATUS"; fi
-echo "$STATUS" | grep -q '"connected":true' && ok "BLE connected" || echo "  WARN  BLE not connected (reads still served from cache)"
+if evcc_status_ble_connected <<< "$STATUS"; then
+  ok "BLE connected"
+else
+  echo "  WARN  BLE not connected (reads still served from cache)"
+fi
 FW="$(echo "$STATUS" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')"; echo "  firmware: ${FW:-unknown}"
 # read-only telemetry surface (feeds the HA/MQTT bridge); present once the rotating bg poll has run
 echo "$STATUS" | grep -q '"tele"' && ok "telemetry block present (tele)" \
