@@ -435,14 +435,20 @@ struct SetupPortal {
 // keep_station: the WiFi driver already runs the station from net_start_wifi(), with its netif and
 // event handlers. The portal then joins it as APSTA, so the stored credentials can be retried in
 // the background, instead of tearing the station down for an AP-only portal.
+// When keep_station is false but the station driver is already running (e.g., an unpersisted
+// WiFi rollback handing over to the terminal portal), disarm the station and switch the running
+// driver directly to WIFI_MODE_AP instead of calling esp_wifi_init() again (ESP_ERR_INVALID_STATE).
 static SetupPortal portal_open(NvsStorageAdapter& config_store, bool keep_station) {
     g_cfg = &config_store;
     SetupPortal portal;
-
-    if (!keep_station) {
-        // Defensive teardown in case a STA connection attempt ran first.
-        esp_wifi_stop();
-        esp_wifi_deinit();
+    const bool driver_running = keep_station || tk::net_wifi_station_started();
+    const tk::PortalWifiPlan wifi_plan = tk::portal_wifi_open_plan(keep_station, driver_running);
+    if (wifi_plan == tk::PortalWifiPlan::SwitchRunningDriverToAp) {
+        tk::net_wifi_disarm_station();
+        const esp_err_t stop_err = esp_wifi_stop();
+        if (stop_err != ESP_OK && stop_err != ESP_ERR_WIFI_NOT_STARTED) {
+            provisioning_boot_require(stop_err, "setup WiFi stop");
+        }
     }
 
     const esp_err_t netif_err = esp_netif_init();
@@ -485,7 +491,7 @@ static SetupPortal portal_open(NvsStorageAdapter& config_store, bool keep_statio
         esp_netif_dhcps_start(ap_netif);
     }
 
-    if (!keep_station) {
+    if (wifi_plan == tk::PortalWifiPlan::InitAndStartAp) {
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
         provisioning_boot_require(esp_wifi_init(&cfg), "setup WiFi driver initialization");
     }
@@ -498,10 +504,15 @@ static SetupPortal portal_open(NvsStorageAdapter& config_store, bool keep_statio
     ap.ap.authmode       = WIFI_AUTH_OPEN;   // open network for easy setup
 
     // The portal is the sole WiFi setup path; with stored credentials the station stays beside it.
-    provisioning_boot_require(esp_wifi_set_mode(keep_station ? WIFI_MODE_APSTA : WIFI_MODE_AP),
-                              "setup AP mode");
+    provisioning_boot_require(
+        esp_wifi_set_mode(wifi_plan == tk::PortalWifiPlan::AddApToRunningStation
+                              ? WIFI_MODE_APSTA
+                              : WIFI_MODE_AP),
+        "setup AP mode");
     provisioning_boot_require(esp_wifi_set_config(WIFI_IF_AP, &ap), "setup AP configuration");
-    if (!keep_station) provisioning_boot_require(esp_wifi_start(), "setup AP start");
+    if (wifi_plan != tk::PortalWifiPlan::AddApToRunningStation) {
+        provisioning_boot_require(esp_wifi_start(), "setup AP start");
+    }
 
     ESP_LOGI(TAG, "Setup AP up. Join WiFi '%s' and open %s", AP_SSID, tk::CAPTIVE_PORTAL_URI);
 

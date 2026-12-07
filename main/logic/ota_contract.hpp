@@ -15,6 +15,14 @@ namespace tk {
 inline constexpr std::size_t kOtaVersionMaxBytes = 31;
 inline constexpr std::size_t kOtaManifestMaxBytes = 8192;
 
+// Round any positive pause duration up to at least one RTOS tick so sub-tick delays (e.g. 1 ms at
+// 100 Hz) block and yield the CPU to lower-priority tasks on single-core targets (C3/C6).
+inline constexpr uint32_t ota_pause_ticks(unsigned ms, uint32_t tick_hz) noexcept {
+    if (ms == 0 || tick_hz == 0) return 0;
+    const uint64_t ticks = (static_cast<uint64_t>(ms) * tick_hz + 999ULL) / 1000ULL;
+    return ticks == 0 ? 1u : (ticks > 0xffffffffULL ? 0xffffffffu : static_cast<uint32_t>(ticks));
+}
+
 // Scheme requirement only; the HTTP client still validates the complete URL and TLS peer.
 inline constexpr bool ota_https_url(std::string_view url) {
     return url.size() > 8 && url.substr(0, 8) == "https://";

@@ -1094,6 +1094,19 @@ static void test_ota_contract() {
     using Order = tk::OtaVersionOrder;
 
     CHECK(tk::ota_upload_admissible(tk::OtaChannel::Dev, 512, "application/octet-stream"));
+    // Sub-tick pauses at 100 Hz must round up to >= 1 RTOS tick so single-core tasks yield.
+    static_assert(tk::ota_pause_ticks(0, 100) == 0);
+    static_assert(tk::ota_pause_ticks(1, 100) == 1);
+    static_assert(tk::ota_pause_ticks(10, 100) == 1);
+    static_assert(tk::ota_pause_ticks(11, 100) == 2);
+    static_assert(tk::ota_pause_ticks(1, 1000) == 1);
+    static_assert(tk::ota_pause_ticks(10, 1000) == 10);
+    CHECK(tk::ota_pause_ticks(1, 100) == 1);
+    CHECK(tk::ota_pause_ticks(9, 100) == 1);
+    CHECK(tk::ota_pause_ticks(10, 100) == 1);
+    CHECK(tk::ota_pause_ticks(11, 100) == 2);
+    CHECK(tk::ota_pause_ticks(0, 100) == 0);
+    CHECK(tk::ota_pause_ticks(1, 0) == 0);
     CHECK(tk::ota_upload_admissible(tk::OtaChannel::Dev, tk::kOtaUploadMaxBytes, "application/octet-stream"));
     CHECK(!tk::ota_upload_admissible(tk::OtaChannel::Release, 1024, "application/octet-stream"));
     CHECK(!tk::ota_upload_admissible(tk::OtaChannel::Dev, 511, "application/octet-stream"));
@@ -2003,13 +2016,33 @@ static void test_heap_json_stream() {
 static void test_mcp() {
     using MM = tk::McpMethod;
 
-    // Version negotiation: echo a supported revision; anything else (or absent) answers
-    // with our latest supported version, per the MCP lifecycle spec.
+    // Version negotiation: echo our supported revision (2025-06-18 only — 2025-03-26 required
+    // JSON-RPC batching which is unsupported); any other or absent revision negotiates 2025-06-18.
     CHECK_STR(tk::mcp_negotiate_version("2025-06-18"), "2025-06-18");
-    CHECK_STR(tk::mcp_negotiate_version("2025-03-26"), "2025-03-26");
+    CHECK_STR(tk::mcp_negotiate_version("2025-03-26"), "2025-06-18");
     CHECK_STR(tk::mcp_negotiate_version("2024-11-05"), "2025-06-18");
     CHECK_STR(tk::mcp_negotiate_version("bogus"),      "2025-06-18");
     CHECK_STR(tk::mcp_negotiate_version(nullptr),      "2025-06-18");
+    // Contract required by main/mcp_server.cpp: negotiated_version MUST point to static storage,
+    // never back into the caller's request buffer (msg.reset() frees the cJSON string before
+    // handle_initialize_ reads negotiated_version).
+    {
+        std::unique_ptr<char[]> req_buf(new char[16]);
+        std::memcpy(req_buf.get(), "2025-06-18", 11);
+        const char* negotiated = tk::mcp_negotiate_version(req_buf.get());
+        CHECK(negotiated != req_buf.get());
+        std::memset(req_buf.get(), 'X', 10);
+        req_buf.reset();
+        CHECK_STR(negotiated, "2025-06-18");
+    }
+    // MCP-Protocol-Version header validator (2025-06-18 HTTP 400 on invalid/unsupported value).
+    CHECK(tk::mcp_protocol_version_supported("2025-06-18"));
+    CHECK(!tk::mcp_protocol_version_supported("2025-03-26"));
+    CHECK(!tk::mcp_protocol_version_supported("2024-11-05"));
+    CHECK(!tk::mcp_protocol_version_supported(""));
+    CHECK(!tk::mcp_protocol_version_supported("2025-06-18 "));
+    CHECK(!tk::mcp_protocol_version_supported("bogus"));
+    CHECK(!tk::mcp_protocol_version_supported(nullptr));
 
     // JSON-RPC method routing.
     CHECK(tk::mcp_method_from("initialize") == MM::Initialize);
@@ -6969,6 +7002,28 @@ static void test_wifi_rollback() {
     Cfg fresh{};
     tk::stage_wifi_change(fresh, std::string("first"), std::string("pass"));
     CHECK(!fresh.wifi_rollback_active && fresh.wifi_ssid_backup.empty() && fresh.wifi_ssid == "first");
+
+    // Late Ethernet takeover during a WiFi rollback trial pauses WiFi retries; never judge stale
+    // disconnect evidence or roll back credentials while Ethernet carries the link.
+    tk::RollbackWatch eth_watch{};
+    CHECK(tk::rollback_step_for_link(eth_watch, tk::DiscoClass::Auth, tk::kWifiBootWindowS, false)
+          == tk::RollbackAction::Wait);
+    CHECK(tk::rollback_step_for_link(eth_watch, tk::DiscoClass::Auth, tk::kWifiBootWindowS * 2, true)
+          == tk::RollbackAction::Wait);
+    CHECK(tk::rollback_step_for_link(eth_watch, tk::DiscoClass::Auth, tk::kWifiRollbackGraceS, true)
+          == tk::RollbackAction::Wait);
+    CHECK(eth_watch.auth == 0);
+    // Boot fallback ordering: working link always wins over rollback, and DeferredToEthernet never rolls back.
+    CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::DeferredToEthernet, true, true)
+          == tk::WifiBootFallback::KeepRunning);
+    CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::Failed, true, true)
+          == tk::WifiBootFallback::KeepRunning);
+    CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::DeferredToEthernet, false, true)
+          == tk::WifiBootFallback::SetupPortalWithRetry);
+    CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::Failed, false, true)
+          == tk::WifiBootFallback::RollbackAndReboot);
+    CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::Failed, false, false)
+          == tk::WifiBootFallback::SetupPortalWithRetry);
 }
 
 static void test_auto_enrollment() {
@@ -7048,6 +7103,14 @@ static void test_auto_enrollment() {
 
 static void test_setup_portal() {
     using tk::PortalAction;
+    using tk::PortalWifiPlan;
+    // WiFi driver transition plan: unpersisted rollback hands a running STA driver to the terminal
+    // AP-only portal (keep_station=false, driver_running=true), which must switch mode instead of
+    // re-calling esp_wifi_init() (ESP_ERR_INVALID_STATE).
+    CHECK(tk::portal_wifi_open_plan(false, false) == PortalWifiPlan::InitAndStartAp);
+    CHECK(tk::portal_wifi_open_plan(false, true)  == PortalWifiPlan::SwitchRunningDriverToAp);
+    CHECK(tk::portal_wifi_open_plan(true, true)   == PortalWifiPlan::AddApToRunningStation);
+    CHECK(tk::portal_wifi_open_plan(true, false)  == PortalWifiPlan::AddApToRunningStation);
     // Simulates the portal loop at one tick per second. The access point becomes reachable at
     // `router_up_s`; an attempt started at or after that time brings the network up on the next
     // tick. `client` is an [arrive, leave) window of a phone on the setup AP. Closing the AP fails

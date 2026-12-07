@@ -340,7 +340,7 @@ case "$CHIP_RAW" in
   ESP32-S3*)                   DETECTED=esp32s3 ;;
   ESP32-C3*)                   DETECTED=esp32c3 ;;
   ESP32-C6*)                   DETECTED=esp32c6 ;;
-  ESP32-D0WD*|ESP32|"ESP32 "*) DETECTED=esp32 ;;
+  ESP32-D0WD*|ESP32-D2WD*|ESP32-S0WD*|ESP32-U4WDH*|ESP32-PICO-*|ESP32|"ESP32 "*) DETECTED=esp32 ;;
   *) echo "REFUSING: could not identify connected chip (esptool said: '$CHIP_RAW')"; exit 1 ;;
 esac
 echo "Connected: $DETECTED on explicit $PORT (recovering as TARGET=$TARGET)"

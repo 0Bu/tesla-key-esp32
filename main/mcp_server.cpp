@@ -40,6 +40,12 @@ static esp_err_t send_too_large_413_(httpd_req_t* req) {
                                    "{\"code\":-32600,\"message\":\"request body too large\"}}");
 }
 
+static esp_err_t send_bad_protocol_version_400_(httpd_req_t* req) {
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_status(req, "400 Bad Request");
+    return httpd_resp_sendstr(req, "{\"error\":\"unsupported or invalid MCP-Protocol-Version header\"}");
+}
+
 struct RpcJsonTransport {
     httpd_req_t* req;
 
@@ -242,6 +248,18 @@ static esp_err_t handle_tools_call_(GuardedReq rq, const tk::mcp_json::RpcId& id
 
 esp_err_t mcp_handle_post(GuardedReq rq) {
     httpd_req_t* req = rq.req();
+
+    // MCP 2025-06-18 Streamable HTTP: an absent MCP-Protocol-Version header is tolerated for
+    // initialize and backwards compatibility, while any present invalid or unsupported value
+    // MUST return HTTP 400 Bad Request.
+    char protocol_version[32] = {};
+    const esp_err_t version_err = httpd_req_get_hdr_value_str(
+        req, "MCP-Protocol-Version", protocol_version, sizeof(protocol_version));
+    if (version_err != ESP_ERR_NOT_FOUND) {
+        if (version_err != ESP_OK || !tk::mcp_protocol_version_supported(protocol_version)) {
+            return send_bad_protocol_version_400_(req);
+        }
+    }
 
     // Preserve transport failures: a missing/failed body is a parse error, an oversized body is a
     // transport-level 413, and failure to allocate the bounded buffer is a 503. A raw nullptr used

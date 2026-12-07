@@ -202,7 +202,7 @@ function openPort(info = { usbVendorId: 0x303a, usbProductId: 0x1001 }) {
 }
 
 function fakeEsptool(chipFamily = "ESP32-S3", options = {}) {
-  const { chipRevision, flash = INSTALLED_FLASH } = options;
+  const { chipRevision, chipMajorVersion, chipMinorVersion, flash = INSTALLED_FLASH } = options;
   // An explicit undefined stands for a flash ID esptool-js cannot map to a size.
   const flashSize = Object.hasOwn(options, "flashSize") ? options.flashSize : "4MB";
   const calls = [];
@@ -219,6 +219,11 @@ function fakeEsptool(chipFamily = "ESP32-S3", options = {}) {
       if (chipRevision !== undefined) {
         this.chip.getChipRevision = async () => chipRevision;
         this.chip.getChipDescription = async () => `${chipFamily} (revision v${chipRevision}.0)`;
+      }
+      if (chipMajorVersion !== undefined && chipMinorVersion !== undefined) {
+        this.chip.getMajorChipVersion = async () => chipMajorVersion;
+        this.chip.getMinorChipVersion = async () => chipMinorVersion;
+        this.chip.getChipDescription = async () => `${chipFamily} (revision v${chipMajorVersion}.${chipMinorVersion})`;
       }
       calls.push("loader");
       loaderOptions.push(options);
@@ -447,6 +452,9 @@ test("installed firmware inspection follows the ESP-IDF partition, otadata and a
   assert.equal(boot([otadataEntry(1), otadataEntry(2)]), "ota_1");
   assert.equal(boot([otadataEntry(3), otadataEntry(2)]), "ota_0");
   assert.equal(boot([otadataEntry(1), otadataEntry(2, 2, 0)]), "ota_0", "wrong CRC");
+  assert.equal(boot([otadataEntry(1), otadataEntry(2, 0)]), "ota_1", "ESP_OTA_IMG_NEW boots on next reset");
+  assert.equal(boot([otadataEntry(1), otadataEntry(2, 1)]), "ota_0", "ESP_OTA_IMG_PENDING_VERIFY aborts on reset");
+  assert.equal(boot([otadataEntry(1, 1), otadataEntry(2, 1)]), "ota_0", "all pending-verify falls back to ota_0");
   assert.equal(boot([otadataEntry(1), otadataEntry(2, 3)]), "ota_0", "ESP_OTA_IMG_INVALID");
   assert.equal(boot([otadataEntry(1), otadataEntry(2, 4)]), "ota_0", "ESP_OTA_IMG_ABORTED");
   assert.deepEqual(parseAppDescription(appHead("tesla-key-esp32", "1.6.2")), { version: "1.6.2", project: "tesla-key-esp32" });
@@ -546,6 +554,50 @@ test("probing refuses a pre-ECO3 classic ESP32 and still releases the port", asy
     TransportCtor: accepted.Transport, ESPLoaderCtor: accepted.Loader, delay: noDelay
   });
   assert.equal(result.build.parts[0].path, "bootloader-esp32.bin");
+});
+
+test("probing and flashing refuse ESP32-C3 below v0.3 and accept v0.3+ including v1.x", async () => {
+  for (const [major, minor] of [[0, 0], [0, 1], [0, 2]]) {
+    const fake = fakeEsptool("ESP32-C3", { chipRevision: minor, chipMajorVersion: major, chipMinorVersion: minor });
+    const port = openPort();
+    await assert.rejects(probeDevice({
+      port, manifest: firmwareFixture().document, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, delay: noDelay
+    }), (error) => error.name === "UnsupportedChipRevisionError" && /v0\.3/.test(error.message));
+    assert.deepEqual(fake.calls, ["transport", "loader", "main", "flashId", "disconnect"]);
+    assert.deepEqual(port.signals, EN_PULSE);
+  }
+  // Clean flash must also refuse C3 v0.2 before any download, erase or write.
+  {
+    const fixture = firmwareFixture();
+    const offer = await fixture.load();
+    const fake = fakeEsptool("ESP32-C3", { chipRevision: 2, chipMajorVersion: 0, chipMinorVersion: 2 });
+    await assert.rejects(flashDevice({
+      port: openPort(), offer, eraseFirst: true,
+      TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, fetchImpl: fixture.fetch, delay: noDelay
+    }), { name: "UnsupportedChipRevisionError", message: /v0\.3/ });
+    assert.equal(fake.calls.includes("erase"), false);
+    assert.deepEqual(writesOf(fake.calls), []);
+    assert.equal(fixture.seen.length, 1, "nothing downloaded before revision check");
+  }
+  // v0.3, v0.4, and v1.0/v1.1 (where esptool-js getChipRevision() returns low minor bits 0/1) are accepted.
+  for (const [major, minor] of [[0, 3], [0, 4], [1, 0], [1, 1]]) {
+    const fake = fakeEsptool("ESP32-C3", { chipRevision: minor, chipMajorVersion: major, chipMinorVersion: minor });
+    const result = await probeDevice({
+      port: openPort(), manifest: firmwareFixture().document,
+      TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, delay: noDelay
+    });
+    assert.equal(result.build.parts[0].path, "bootloader-esp32c3.bin", `ESP32-C3 v${major}.${minor} accepted`);
+  }
+  // If getMajorChipVersion/getMinorChipVersion are absent on ESP32-C3, low-bit getChipRevision()
+  // cannot distinguish v1.0 from v0.0 and must fail open rather than falsely rejecting v1.0.
+  {
+    const fake = fakeEsptool("ESP32-C3", { chipRevision: 0 });
+    const result = await probeDevice({
+      port: openPort(), manifest: firmwareFixture().document,
+      TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, delay: noDelay
+    });
+    assert.equal(result.build.parts[0].path, "bootloader-esp32c3.bin", "ESP32-C3 without major/minor fails open");
+  }
 });
 
 test("probe and install refuse a detected flash below 4 MB before downloading or writing", async (t) => {

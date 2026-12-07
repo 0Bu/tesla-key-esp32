@@ -247,6 +247,7 @@ extern "C" void vTaskDelete(TaskHandle_t p){
  if(fixture::network_thread){fixture::worker_returned=true;fixture::connection_ready.notify_all();}
 }
 extern "C" void vTaskDelay(TickType_t ticks){
+ CHECK(ticks>=1);
  if(fixture::network_thread){
   if(fixture::cleanup_hook_released){fixture::worker_paused_after_cleanup=true;fixture::connection_ready.notify_all();}
   std::this_thread::yield();return;
@@ -256,14 +257,14 @@ extern "C" void vTaskDelay(TickType_t ticks){
  if(fixture::cleanup_hook_armed&&!fixture::cleanup_hook_entered){
   std::this_thread::sleep_for(std::chrono::microseconds(50));return;
  }
- if(ticks==10000&&(fixture::terminal_case=="uncertain"||fixture::terminal_case=="upload-uncertain"||fixture::terminal_case=="upload-abort-uncertain"))fixture::check_uncertain_terminal();
- fixture::now.fetch_add(ticks);
- if(ticks==10&&!fixture::hold_connect&&!fixture::hold_image_read&&fixture::worker.joinable()&&!fixture::worker_returned.load())
+ if(ticks==pdMS_TO_TICKS(10000)&&(fixture::terminal_case=="uncertain"||fixture::terminal_case=="upload-uncertain"||fixture::terminal_case=="upload-abort-uncertain"))fixture::check_uncertain_terminal();
+ fixture::now.fetch_add(pdTICKS_TO_MS(ticks));
+ if(ticks==pdMS_TO_TICKS(10)&&!fixture::hold_connect&&!fixture::hold_image_read&&fixture::worker.joinable()&&!fixture::worker_returned.load())
   std::this_thread::sleep_for(std::chrono::milliseconds(1));
  else
   std::this_thread::sleep_for(std::chrono::microseconds(50));
 }
-extern "C" TickType_t xTaskGetTickCount(){return static_cast<TickType_t>(fixture::now.load());}
+extern "C" TickType_t xTaskGetTickCount(){return pdMS_TO_TICKS(fixture::now.load());}
 extern "C" UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t p){CHECK(p==nullptr);return 2048;}
 std::int64_t esp_timer_get_time(){return static_cast<int64_t>(fixture::now.load()*1000);}
 size_t heap_caps_get_largest_free_block(unsigned caps){

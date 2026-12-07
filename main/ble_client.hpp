@@ -303,6 +303,7 @@ private:
     std::atomic<bool> disc_complete_pending_{false};
     std::atomic<int64_t> connect_started_us_{0};
     std::atomic<bool> cancel_connect_pending_{false};
+    std::atomic<bool> cancel_scan_pending_{false};
     std::atomic<uint32_t> terminate_enotconn_streak_{0};
     std::atomic<int> last_scan_err_rc_{0};
     std::atomic<int64_t> last_scan_err_log_us_{0};

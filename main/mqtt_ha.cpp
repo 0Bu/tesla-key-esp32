@@ -675,7 +675,7 @@ static bool mqtt_ha_start_impl(VehicleController& vehicle,
     // Every HA identity surface must survive replacement of the ESP32 board: discovery topic,
     // state topic, unique_id and device identifier all derive from s_node. The VIN identifies the
     // vehicle those entities describe and is already strictly validated before pairing. Using the
-    // board's eFuse MAC here created a second 55-entity device on every board replacement.
+    // board's eFuse MAC here created a second 54-entity device on every board replacement.
     const std::string& vin = vehicle.vin();
     s_node = tk::ha_node_id_from_vin(vin);
     if (s_node.empty()) {

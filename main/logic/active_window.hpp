@@ -8,16 +8,16 @@
 //   - a recent evcc/manual command (kActiveWindowMs), OR
 //   - the car is CHARGING *and we can prove it right now* — i.e. we have fresh live contact.
 //
-// Why the charging arm needs a freshness gate. `charging_state` comes from a RAM cache that is only
-// invalidated on a pairing reset — never on a link drop or on staleness. So a car that was
-// "Charging" when it last answered keeps that cached state forever. Without a freshness gate, a car
-// that unplugs and drives away (or suffers a sustained BLE dropout) while the cache still says
-// "Charging" holds the window open indefinitely, and the warm-up-connect block scans/reconnects
-// continuously — stealing WiFi/BT coexistence airtime and defeating the whole "drop the link so the
-// MCU can sleep" design. A genuinely charging, reachable car answers the ~10 s charge poll, so its
-// contact age stays well under kAwakeMaxAgeS (the same freshness link_state() calls "Awake"). Gating
-// the charging arm on `contact_age_s < kAwakeMaxAgeS` therefore holds the window open for a car that
-// is provably charging-and-awake, and lets it close ~kAwakeMaxAgeS after the car goes unreachable.
+// Why the charging arm needs a ChargeState-specific freshness gate. `charging_state` comes from a
+// RAM cache that is only invalidated on a pairing reset — never on a link drop or on staleness. So
+// a car that was "Charging" when it last answered keeps that cached state forever. Without a
+// ChargeState-specific freshness gate, a car that unplugs and drives away (or stops answering
+// ChargeState while climate/tire/drive polls still keep generic infotainment contact fresh) would
+// hold the window open indefinitely — stealing WiFi/BT coexistence airtime, preventing MCU sleep,
+// and failing evcc's 30 s freshness check. A genuinely charging, reachable car answers the ~10 s
+// charge poll, so its ChargeState age stays well under kAwakeMaxAgeS. Gating the charging arm on
+// the ChargeState timestamp (`charge_age_s < kAwakeMaxAgeS`) holds the window open only while
+// charging is freshly confirmed, and closes it ~kAwakeMaxAgeS after ChargeState stops updating.
 #include <cstdint>
 #include "logic/link_state.hpp"   // kAwakeMaxAgeS — the shared fresh-infotainment threshold
 
@@ -31,8 +31,8 @@ inline constexpr bool command_is_recent(uint32_t last_cmd, uint32_t now, uint32_
 struct WindowInputs {
     bool     recent_cmd;      // a command was sent within kActiveWindowMs
     bool     charging_state;  // cached charging_state is "Charging" or "Starting"
-    bool     have_contact;    // seconds_since_contact() returned true (we have live data at all)
-    uint32_t contact_age_s;   // seconds since the last live infotainment contact (valid iff have_contact)
+    bool     have_contact;    // a ChargeState sample has been received (charge_state_generation_ != 0)
+    uint32_t contact_age_s;   // seconds since the last ChargeState update (valid iff have_contact)
 };
 
 // True when the background infotainment poll window should be open.

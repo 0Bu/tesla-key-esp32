@@ -54,7 +54,18 @@ const MANIFEST_LAYOUT_VERSION = 2;
 const SUPPORTED_CHIPS = ["ESP32", "ESP32-S3", "ESP32-C3", "ESP32-C6"];
 // Firmware built for these targets refuses to boot on an older silicon revision. Probing the
 // revision up front turns a 100 % write that then boot-loops into an actionable message.
-const MIN_CHIP_REVISION_MAJOR = { ESP32: 3 };
+const MIN_CHIP_REVISION = Object.freeze({
+  ESP32: Object.freeze({
+    major: 3, minor: 0, label: "v3.0 (ECO3)",
+    prefix: "is pre-ECO3.",
+    advice: "Use an ECO3 ESP32 (standard since ~2020) or an esp32s3/c3/c6 board — see Requirements in the README."
+  }),
+  "ESP32-C3": Object.freeze({
+    major: 0, minor: 3, label: "v0.3",
+    prefix: "is below the minimum supported silicon revision.",
+    advice: "Use an ESP32-C3 rev. v0.3 or newer or an esp32/s3/c6 board — see Hardware in docs/USER_GUIDE.md."
+  })
+});
 // partitions.csv fills exactly 4 MB, the smallest flash across the supported boards.
 const MIN_FLASH_BYTES = 0x400000;
 // Mirrors partitions.csv; test/web_installer.test.mjs checks these values against it. Ordinary OTA
@@ -826,6 +837,7 @@ const MAX_PARTITION_TABLE_BYTES = 0xc00;
 // its middle when a pause outlasted the stub's send timeout.
 const FLASH_READ_CHUNK_BYTES = 0x100;
 const OTA_SELECT_SECTOR_BYTES = 0x1000;
+const OTA_IMG_PENDING_VERIFY = 1;
 const OTA_IMG_INVALID = 3;
 const OTA_IMG_ABORTED = 4;
 const APP_HEAD_BYTES = 0x70; // image and first segment headers (0x20), esp_app_desc_t through project_name
@@ -870,8 +882,10 @@ export function otaSequenceCrc(sequence) {
   return ~crc >>> 0;
 }
 
-// Mirrors the bootloader: the valid otadata entry with the highest sequence selects
-// ota[(seq - 1) % count]; without one it boots factory, else ota_0.
+// Mirrors the bootloader with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE: on reset, an unconfirmed
+// PENDING_VERIFY (1) entry is marked ABORTED before slot selection (bootloader_utility.c), so the
+// highest remaining valid otadata entry selects ota[(seq - 1) % count]; without one it boots
+// factory, else ota_0.
 export function selectBootPartition(partitions, otadataEntries = []) {
   const apps = partitions.filter((partition) => partition.type === 0);
   const ota = apps.filter((partition) => partition.subtype >= 0x10 && partition.subtype < 0x20)
@@ -882,7 +896,8 @@ export function selectBootPartition(partitions, otadataEntries = []) {
     const view = littleEndian(entry);
     const candidate = view.getUint32(0, true);
     const state = view.getUint32(24, true);
-    if (candidate === 0xffffffff || state === OTA_IMG_INVALID || state === OTA_IMG_ABORTED ||
+    if (candidate === 0xffffffff || state === OTA_IMG_PENDING_VERIFY ||
+        state === OTA_IMG_INVALID || state === OTA_IMG_ABORTED ||
         view.getUint32(28, true) !== otaSequenceCrc(candidate)) continue;
     if (sequence === undefined || candidate > sequence) sequence = candidate;
   }
@@ -977,26 +992,40 @@ async function requireFlashCapacity(loader) {
 // otherwise cryptic post-flash boot loop into an actionable message. Reads that cannot resolve a
 // numeric revision fail open — the normal flash path and its on-device bootloader still apply.
 async function assertChipRevisionSupported(loader, chipFamily) {
-  const required = MIN_CHIP_REVISION_MAJOR[chipFamily];
+  const required = MIN_CHIP_REVISION[chipFamily];
   const chip = loader && loader.chip;
-  if (required === undefined || !chip || typeof chip.getChipRevision !== "function") return;
-  let revision;
+  if (!required || !chip) return;
+  let major;
+  let minor;
   try {
-    revision = await chip.getChipRevision(loader);
+    if (typeof chip.getMajorChipVersion === "function" && typeof chip.getMinorChipVersion === "function") {
+      // ESP32-C3's esptool-js getChipRevision() only returns the low 3 minor bits; major/minor
+      // reads distinguish v1.0/v1.1 (supported) from v0.0-v0.2 (unsupported).
+      major = await chip.getMajorChipVersion(loader);
+      minor = await chip.getMinorChipVersion(loader);
+    } else if (chipFamily === "ESP32" && typeof chip.getChipRevision === "function") {
+      const revision = await chip.getChipRevision(loader);
+      if (typeof revision !== "number" || !Number.isFinite(revision) || revision < 0) return;
+      major = revision;
+      minor = 0;
+    } else {
+      return;
+    }
   } catch (_error) {
     return;
   }
-  if (typeof revision !== "number" || revision >= required) return;
+  if (typeof major !== "number" || !Number.isFinite(major) || major < 0 ||
+      typeof minor !== "number" || !Number.isFinite(minor) || minor < 0) return;
+  if (major > required.major || (major === required.major && minor >= required.minor)) return;
   let description;
   try {
     if (typeof chip.getChipDescription === "function") description = await chip.getChipDescription(loader);
   } catch (_error) {}
-  const label = description || `${chipFamily} (revision ${revision})`;
+  const label = description || `${chipFamily} (revision v${major}.${minor})`;
   throw errorWithName(
     "UnsupportedChipRevisionError",
-    `${label} is pre-ECO3. The ${chipFamily} firmware requires chip revision v${required}.0 (ECO3) or ` +
-    `newer, so this board would flash but then fail to boot ("chip revision check failed"). Use an ECO3 ` +
-    `ESP32 (standard since ~2020) or an esp32s3/c3/c6 board — see Requirements in the README.`
+    `${label} ${required.prefix} The ${chipFamily} firmware requires chip revision ${required.label} or ` +
+    `newer, so this board would flash but then fail to boot ("chip revision check failed"). ${required.advice}`
   );
 }
 

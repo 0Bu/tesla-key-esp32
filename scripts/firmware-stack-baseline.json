@@ -66,7 +66,7 @@
           "/COMPONENT_MAIN_DIR/mqtt_ha.cpp :: bool publish_state()": 528
         },
         "CMakeFiles/__idf_main.dir/net.cpp.su": {
-          "/COMPONENT_MAIN_DIR/net.cpp :: bool tk::net_start_wifi(const char*, const char*, bool)": 416
+          "/COMPONENT_MAIN_DIR/net.cpp :: tk::WifiStartResult tk::net_start_wifi(const char*, const char*, bool)": 416
         },
         "CMakeFiles/__idf_main.dir/nvs_storage.cpp.su": {},
         "CMakeFiles/__idf_main.dir/ota_coordinator.cpp.su": {},
@@ -181,7 +181,7 @@
         },
         "CMakeFiles/__idf_main.dir/net.cpp.su": {
           "/COMPONENT_MAIN_DIR/net.cpp :: bool tk::net_start_eth()": 272,
-          "/COMPONENT_MAIN_DIR/net.cpp :: bool tk::net_start_wifi(const char*, const char*, bool)": 416
+          "/COMPONENT_MAIN_DIR/net.cpp :: tk::WifiStartResult tk::net_start_wifi(const char*, const char*, bool)": 416
         },
         "CMakeFiles/__idf_main.dir/nvs_storage.cpp.su": {},
         "CMakeFiles/__idf_main.dir/ota_coordinator.cpp.su": {},
@@ -293,7 +293,7 @@
           "/COMPONENT_MAIN_DIR/mqtt_ha.cpp :: bool publish_state()": 496
         },
         "CMakeFiles/__idf_main.dir/net.cpp.su": {
-          "/COMPONENT_MAIN_DIR/net.cpp :: bool tk::net_start_wifi(const char*, const char*, bool)": 384
+          "/COMPONENT_MAIN_DIR/net.cpp :: tk::WifiStartResult tk::net_start_wifi(const char*, const char*, bool)": 384
         },
         "CMakeFiles/__idf_main.dir/nvs_storage.cpp.su": {},
         "CMakeFiles/__idf_main.dir/ota_coordinator.cpp.su": {},
@@ -405,7 +405,7 @@
           "/COMPONENT_MAIN_DIR/mqtt_ha.cpp :: bool publish_state()": 496
         },
         "CMakeFiles/__idf_main.dir/net.cpp.su": {
-          "/COMPONENT_MAIN_DIR/net.cpp :: bool tk::net_start_wifi(const char*, const char*, bool)": 400
+          "/COMPONENT_MAIN_DIR/net.cpp :: tk::WifiStartResult tk::net_start_wifi(const char*, const char*, bool)": 400
         },
         "CMakeFiles/__idf_main.dir/nvs_storage.cpp.su": {},
         "CMakeFiles/__idf_main.dir/ota_coordinator.cpp.su": {},

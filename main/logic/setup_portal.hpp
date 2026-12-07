@@ -98,4 +98,23 @@ inline void portal_close_failed(PortalState& s, uint32_t now_s) {
     s.close_due_s = now_s + s.close_backoff_s;
 }
 
+// How portal_open() configures the WiFi driver. When a failed unpersisted rollback hands a running
+// STA driver to the terminal setup portal (keep_station=false, driver_running=true), calling
+// esp_wifi_init() again returns ESP_ERR_INVALID_STATE (boot_fatal), and an unchecked deinit leaves
+// the station handler active and risks heap fragmentation. Disarming the station and stopping the
+// already-initialized driver before switching to WIFI_MODE_AP, configuring AP and starting avoids
+// re-initialization completely while cancelling any active STA scan/connect before AP beaconing.
+enum class PortalWifiPlan : uint8_t {
+    InitAndStartAp,           // WiFi driver not running -> init, WIFI_MODE_AP, config, start
+    SwitchRunningDriverToAp,  // WiFi driver already running STA -> disarm STA, stop, WIFI_MODE_AP, config, start
+    AddApToRunningStation,    // keep_station=true -> WIFI_MODE_APSTA, config
+};
+
+inline constexpr PortalWifiPlan portal_wifi_open_plan(bool keep_station,
+                                                      bool driver_running) noexcept {
+    if (keep_station) return PortalWifiPlan::AddApToRunningStation;
+    return driver_running ? PortalWifiPlan::SwitchRunningDriverToAp
+                          : PortalWifiPlan::InitAndStartAp;
+}
+
 }  // namespace tk

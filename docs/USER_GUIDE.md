@@ -7,7 +7,8 @@
 - **ESP32, ESP32-S3, ESP32-C3 and ESP32-C6** need at least 4 MB flash for dual OTA. WiFi uses 2.4 GHz.
 - Classic ESP32 requires rev. v3.0 (ECO3) or newer; the web installer blocks older detected revisions,
   and the bootloader rechecks at startup if detection fails.
-- ESP32-C3 requires rev. v0.3 or newer (enforced by ESP-IDF at build/boot, not by the web installer).
+- ESP32-C3 requires rev. v0.3 or newer; the web installer blocks older detected revisions, and
+  the bootloader rechecks at startup if detection fails.
   Its 10 dBm WiFi limit mitigates [reported Super Mini startup failures](https://github.com/0Bu/tesla-key-esp32/issues/415);
   if startup fails, retain the serial log and check USB power and the antenna.
 

@@ -548,6 +548,80 @@ class LocalOtaTests(unittest.TestCase):
                 ota.execute(self.case, self.case.plan["case_id"], observe_seconds=1)
         self.assertEqual(post.call_count, 1)
 
+    def test_reboot_between_status_and_ota_status_re_reads_coherently(self):
+        self.ready_fixture()
+        self.before_status["version"] = "1.6.2-dev.1"
+        calls = 0
+
+        def observations(board, path, **kwargs):
+            nonlocal calls
+            calls += 1
+            value = self.device_get(board, path)
+            # Calls 1-2: preflight (old boot).
+            # Call 3: /status from OLD boot right before reboot (version 1.6.2-dev.1).
+            # Call 4: /ota/status from NEW boot right after reboot (new boot_id + target elf).
+            # Calls 5-6: coherent re-read of /status and /ota/status both from NEW boot.
+            if calls == 4 and path == "/ota/status":
+                value["boot_id"] = "6123456789abcdef"
+            elif calls >= 5:
+                if path == "/status":
+                    value["version"] = "1.6.3"
+                else:
+                    value["boot_id"] = "6123456789abcdef"
+            return value
+
+        with patch.object(ota, "get_json", side_effect=observations), \
+             patch.object(ota, "exchange", return_value=(200, b'{"result":true}')) as post:
+            result = ota.execute(self.case, self.case.plan["case_id"], observe_seconds=1)
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(result["boot"], "new")
+        self.assertEqual(result["build"], "exact")
+        self.assertEqual(calls, 6)
+
+    def test_reboot_between_status_and_ota_status_still_catches_new_boot_retention_drift(self):
+        self.ready_fixture()
+        calls = 0
+
+        def observations(board, path, **kwargs):
+            nonlocal calls
+            calls += 1
+            value = self.device_get(board, path)
+            # Call 3 returns old /status (unchanged retention), call 4 returns new boot_id,
+            # call 5 returns new /status with changed key_fingerprint -> must reject!
+            if calls == 4 and path == "/ota/status":
+                value["boot_id"] = "7123456789abcdef"
+            elif calls >= 5:
+                if path == "/status":
+                    value["key_fingerprint"] = "drifted-after-reboot"
+                else:
+                    value["boot_id"] = "7123456789abcdef"
+            return value
+
+        with patch.object(ota, "get_json", side_effect=observations), \
+             patch.object(ota, "exchange", return_value=(200, b'{"result":true}')):
+            with self.assertRaises(ota.IdentityMismatch):
+                ota.execute(self.case, self.case.plan["case_id"], observe_seconds=1)
+
+    def test_missing_boot_id_does_not_misclassify_as_identity_mismatch(self):
+        self.ready_fixture()
+        calls = 0
+
+        def observations(board, path, **kwargs):
+            nonlocal calls
+            calls += 1
+            value = self.device_get(board, path)
+            if calls == 4 and path == "/ota/status":
+                value.pop("boot_id", None)
+            elif calls >= 5 and path == "/ota/status":
+                value["boot_id"] = "8123456789abcdef"
+            return value
+
+        with patch.object(ota, "get_json", side_effect=observations), \
+             patch.object(ota, "exchange", return_value=(200, b'{"result":true}')), \
+             patch.object(ota.time, "sleep"):
+            result = ota.execute(self.case, self.case.plan["case_id"], observe_seconds=5)
+        self.assertEqual(result["build"], "exact")
+
 
 class TransportTests(unittest.TestCase):
     def test_actual_wire_sends_one_exact_binary_without_redirect_follow(self):

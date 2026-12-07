@@ -29,7 +29,7 @@ enum class DiscoveryComponent : uint8_t { Sensor, BinarySensor };
 enum class JsonValueKind : uint8_t { Number, String, Boolean };
 
 inline constexpr size_t kStateDomainCount = static_cast<size_t>(StateDomain::Count);
-inline constexpr size_t kDiscoveryEntryCount = 55;
+inline constexpr size_t kDiscoveryEntryCount = 54;
 
 struct DiscoveryEntry {
     StateDomain domain;
@@ -168,8 +168,6 @@ inline constexpr std::array<DiscoveryEntry, kDiscoveryEntryCount> kSourceEntries
      "reset_reason", JsonValueKind::String, "", "", "", "diagnostic", false},
     {StateDomain::Device, DiscoveryComponent::Sensor, "reset_code", "Reset reason code",
      "reset_reason_code", JsonValueKind::Number, "", "", "measurement", "diagnostic", false},
-    {StateDomain::Device, DiscoveryComponent::BinarySensor, "safe_mode", "Safe mode", "safe_mode",
-     JsonValueKind::Boolean, "problem", "", "", "diagnostic", false},
     {StateDomain::Device, DiscoveryComponent::BinarySensor, "crash_dump", "Crash dump waiting",
      "crash_dump", JsonValueKind::Boolean, "problem", "", "", "diagnostic", false},
     {StateDomain::Device, DiscoveryComponent::Sensor, "largest_block", "Largest free block",
@@ -317,7 +315,7 @@ struct DiscoveryRegistry {
 inline constexpr DiscoveryRegistry kDiscoveryEntries{};
 
 static_assert(kDiscoveryEntries.size() == kDiscoveryEntryCount,
-              "Home Assistant discovery registry must contain exactly 55 entities");
+              "Home Assistant discovery registry must contain exactly 54 entities");
 
 inline constexpr size_t state_domain_index(StateDomain domain) noexcept {
     return static_cast<size_t>(domain);

@@ -1,6 +1,7 @@
 #include "ota_transport.hpp"
 #include "ota_http.hpp"
 #include "ota_recovery_memory.hpp"
+#include "logic/ota_contract.hpp"
 #include <esp_tls.h>
 #include <esp_tls_errors.h>
 #include <esp_crt_bundle.h>
@@ -216,7 +217,11 @@ std::uint64_t network_now(void*) noexcept {
 std::size_t network_largest(void*) noexcept {
     return heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 }
-void network_pause(void*,unsigned ms) noexcept { vTaskDelay(pdMS_TO_TICKS(ms)); }
+void network_pause(void*,unsigned ms) noexcept {
+    static_assert(tk::ota_pause_ticks(1, configTICK_RATE_HZ) >= 1,
+                  "positive OTA network pause must block for at least one RTOS tick");
+    vTaskDelay(static_cast<TickType_t>(tk::ota_pause_ticks(ms, configTICK_RATE_HZ)));
+}
 }
 void ota_network_task(void* argument) {
     tk::stack_watch_sample(tk::StackWatch::OtaNetwork);

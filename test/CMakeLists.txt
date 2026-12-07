@@ -191,7 +191,8 @@ endif()
 if(Python3_Interpreter_FOUND)
     add_test(NAME f137_task_host_contract
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_f137_host.py
-                --source ${CMAKE_CURRENT_SOURCE_DIR}/.. --controls --execute-controlled-host-only)
+                --source ${CMAKE_CURRENT_SOURCE_DIR}/.. --compiler ${CMAKE_CXX_COMPILER}
+                --controls --execute-controlled-host-only)
     set_tests_properties(f137_task_host_contract PROPERTIES TIMEOUT 120)
 endif()
 

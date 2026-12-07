@@ -238,8 +238,19 @@ def run(args):
     if failure:raise SystemExit(1)
 
 
+def default_compiler():
+    env_cxx = os.environ.get('CXX', '').strip()
+    if env_cxx:
+        return env_cxx
+    for candidate in ('c++', 'clang++', 'g++'):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return 'c++'
+
+
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--source',type=Path,required=True);p.add_argument('--output',type=Path);p.add_argument('--compiler',default=os.environ.get('CXX','clang++'));p.add_argument('--controls',action='store_true');p.add_argument('--sanitize',action='store_true');p.add_argument('--execute-controlled-host-only',action='store_true');run(p.parse_args())
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--source',type=Path,required=True);p.add_argument('--output',type=Path);p.add_argument('--compiler',default=default_compiler());p.add_argument('--controls',action='store_true');p.add_argument('--sanitize',action='store_true');p.add_argument('--execute-controlled-host-only',action='store_true');run(p.parse_args())
 
 
 if __name__=='__main__':main()

@@ -3,6 +3,7 @@
 #include "stack_watch.hpp"
 #include "time_sync.hpp"
 #include "logic/nvs_contract.hpp"
+#include "logic/nvs_string_load.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -22,7 +23,7 @@ static unsigned f135_hwm_queries = 0;
 extern "C" unsigned uxTaskGetStackHighWaterMark(void* task) {
     CHECK(task == nullptr); ++f135_hwm_queries; return 4096;
 }
-static bool held, busy, set_fail, set_throw, save_fail, save_throw;
+static bool held, busy, set_fail, set_throw, save_fail, save_throw, load_fail;
 static int takes, gives, sets, saves, logs, weak_notices;
 static int64_t monotonic_us, wall_seconds, save_elapsed_us;
 static int32_t wall_microseconds;
@@ -84,7 +85,16 @@ constexpr int SNTP_SYNC_MODE_IMMED=0, SNTP_SYNC_MODE_SMOOTH=1;
 constexpr int SNTP_SYNC_STATUS_RESET=0, SNTP_SYNC_STATUS_COMPLETED=1;
 struct NvsStorageAdapter {
     std::map<std::string,std::string> text;
-    bool load_str(const char* key,std::string& out) { CHECK(!held); auto it=text.find(key); if (it==text.end()) return false; out=it->second; return true; }
+    bool load_str(const char* key,std::string& out) { CHECK(!held); if (load_fail) return false; auto it=text.find(key); if (it==text.end()) return false; out=it->second; return true; }
+    tk::NvsStringLoadState load_str_state(const char* key,std::string& out) {
+        CHECK(!held);
+        out.clear();
+        if (load_fail) return tk::NvsStringLoadState::Error;
+        auto it=text.find(key);
+        if (it==text.end()) return tk::NvsStringLoadState::Missing;
+        out=it->second;
+        return tk::NvsStringLoadState::Present;
+    }
     bool save_str(const char* key,const std::string& value) {
         CHECK(!held); ++saves;
         if (save_throw) throw std::bad_alloc();
@@ -124,7 +134,7 @@ static void deliver_and_service(int64_t seconds=1800000000, int32_t micros=12300
     clock_service_ntp_checkpoint();
 }
 static void reset() {
-    held=busy=set_fail=set_throw=save_fail=save_throw=false;
+    held=busy=set_fail=set_throw=save_fail=save_throw=load_fail=false;
     takes=gives=sets=saves=logs=weak_notices=0;
     wall_seconds=1700000000; wall_microseconds=0; monotonic_us=1000000;
     before_take={}; after_time_sample={}; storage.text.clear(); save_elapsed_us=0;
@@ -256,6 +266,17 @@ int main() {
     reset(); storage.text[tk::nvs_contract::kKeyCreated]="1600000001";
     storage.text[tk::nvs_contract::kPairedAt]="1600000001";
     CHECK(vehicle.key_created_at()==1600000001 && vehicle.paired_at()==1600000001 && saves==0);
+    // Transient NVS read error with authoritative NTP clock must never overwrite an existing paired_at.
+    deliver(1800000000);
+    load_fail=true;
+    CHECK(vehicle.paired_at()==0 && saves==0);
+    CHECK(storage.text[tk::nvs_contract::kPairedAt]=="1600000001");
+    load_fail=false;
+    CHECK(vehicle.paired_at()==1600000001 && saves==0);
+    // Present-but-corrupt value with authoritative clock must also not be silently overwritten.
+    storage.text[tk::nvs_contract::kPairedAt]="not-a-timestamp";
+    CHECK(vehicle.paired_at()==0 && saves==0);
+    CHECK(storage.text[tk::nvs_contract::kPairedAt]=="not-a-timestamp");
     vehicle.key_created_untrusted_.store(true); CHECK(vehicle.key_created_at()==0);
     CHECK(f135_hwm_queries > 0);
     CHECK(tk::stack_watch_min_free_bytes(tk::StackWatch::SntpSync) == 4096u);

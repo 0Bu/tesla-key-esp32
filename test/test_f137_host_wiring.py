@@ -93,7 +93,7 @@ def validate(root):
   elif command=='return':raise ValueError('F137 host wiring: earlier CMake return')
   else:stack.append((command,args.strip()))
  require(stack==[('if','Python3_Interpreter_FOUND')],'CTest hidden behind additional scope')
- require('COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_f137_host.py\n                --source ${CMAKE_CURRENT_SOURCE_DIR}/.. --controls --execute-controlled-host-only)'in code,'exact CTest argv')
+ require('COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_f137_host.py\n                --source ${CMAKE_CURRENT_SOURCE_DIR}/.. --compiler ${CMAKE_CXX_COMPILER}\n                --controls --execute-controlled-host-only)'in code,'exact CTest argv')
  require('set_tests_properties(f137_task_host_contract PROPERTIES TIMEOUT 120)'in code,'CTest120s deadline')
  fast_flow(fast,(root/'test/f137_process.py').read_text())
 
