@@ -2,7 +2,7 @@
 var $=function(id){return document.getElementById(id)};
 // Preserve DOM nodes and animation phase when polled markup is unchanged.
 function setHTML(el,html){ if(el && el.__h!==html){ el.__h=html; el.innerHTML=html; } }
-var state=null, otaTimer=null, otaAvail=null, otaOffer=null, waking=false, wakeTimeout=null, wakeToken=0, chgBusy=false, cfgBusy=false, feedOk=false;
+var state=null, otaTimer=null, otaAvail=null, otaOffer=null, waking=false, wakeTimeout=null, wakeToken=0, chgBusy=false, cfgBusy=false, feedOk=false, feedStale=false, chargeRefreshNeeded=false, chargeRefreshEpoch=0;
 var otaBusy=false, otaPhase=null, otaPollState=null, otaDeadline=0, otaExpectedVersion=null, otaExpectedElf=null, otaPrevBootId=null, otaChannel='release', otaChannelInitialSet=false;
 var otaChannelInFlight=false, otaPrompting=false;
 var otaFlowToken=null;
@@ -154,26 +154,34 @@ function toast(msg, type, key){
    request is shared by interval and action refreshes so a stalled device cannot accumulate polls.
    waitReboot() has a separate post-OTA reboot detection path. */
 var statusPoll=null;
+function markChargeOutcomeUnknown(){ chargeRefreshNeeded=true; chargeRefreshEpoch++; }
 function poll(){
   if(statusPoll) return statusPoll;
   // OTA has its own small progress response. Avoid a second full status tree during TLS,
   // and retain the existing in-flight promise so starts can wait for its complete body.
   if(isOtaFlowBusy()) return Promise.resolve();
+  var pollEpoch=chargeRefreshEpoch;
   statusPoll=requestJsonWithTimeout('/status?ms='+Date.now(),{cache:'no-store'},8000)
     .then(function(s){
-      render(s); feedOk=true;
+      feedOk=true; feedStale=false;
+      if(pollEpoch===chargeRefreshEpoch) chargeRefreshNeeded=false;
+      render(s);
       var status=$("feedStatus"); if(status) status.classList.add('hide');
       settleWakeToast();
     })
     .catch(function(){
-      feedOk=false;
+      feedOk=false; feedStale=true;
+      if(state) render(state);
       var status=$("feedStatus");
       if(status){
         status.textContent=state?'Device unavailable. Showing last received values.':'Device unavailable. Reconnecting…';
         status.classList.remove('hide');
       }
     })
-    .then(function(){ statusPoll=null; });
+    .then(function(){
+      statusPoll=null;
+      if(chargeRefreshNeeded && feedOk && !isOtaFlowBusy()) poll();
+    });
   return statusPoll;
 }
 // render() ends `waking` once the car reports data; the sticky "waiting for the car" toast is
@@ -556,6 +564,11 @@ function render(s){
   }
   // Safe Mode stops Bluetooth and commands, so it never offers a vehicle action.
   if(safe){ act=null; busyText=null; }
+  // Stale/offline status or an unconfirmed charge command requires a fresh status before acting again.
+  if(act===toggleCharge && (feedStale || chargeRefreshNeeded)){
+    act=null;
+    busyText=feedStale?'Status offline — waiting to reconnect':'Waiting for fresh status…';
+  }
   // The gauge button's label replaces its content for screen readers, so it carries the level.
   var gm=gaugeHTML(g), levelLabel=(g.mode==='sleep'||g.mode==='waking')?' · last reported battery ':' · battery ';
   var lvl=g.pct==null?'':levelLabel+Math.round(g.pct)+' %';
@@ -712,6 +725,10 @@ function renderVerLink(){
 // tap the SOC ring to start/stop charging
 function toggleCharge(){
   if(chgBusy) return;
+  if(feedStale || chargeRefreshNeeded){
+    toast('Status is out of date — refreshing before sending a command', 'info', 'charge');
+    return poll();
+  }
   var vin=state&&state.vin; if(!vin||vin==='UNKNOWN'){ toast('No VIN configured','err'); return; }
   var v=state&&state.vehicle, isCharging=isChargingActive(v);
   // belt-and-suspenders: the start button is already disabled when complete, but never fire a
@@ -723,7 +740,7 @@ function toggleCharge(){
   return requestJsonResultWithTimeout('/api/1/vehicles/'+encodeURIComponent(vin)+'/command/'+cmd,{method:'POST'},35000)
     .then(function(res){
       var j=res.json;
-      if(showDegradedReply(j,'charge')) return;
+      if(degradedReply(j)){ markChargeOutcomeUnknown(); showDegradedReply(j,'charge'); return; }
       if(j && j.response && typeof j.response.result === 'boolean'){
         if(j.response.result && j.response.noop){
           var noop=j.response.noop;
@@ -734,18 +751,26 @@ function toggleCharge(){
           return;
         }
         if(j.response.result){ toast(isCharging?'Charging stopped':'Charging started', 'ok', 'charge'); return; }
-        var f=chargeFailMsg((j.response.reason)||'', isCharging);
+        var reason=(j.response.reason)||'';
+        if(String(reason).toLowerCase().indexOf('command outcome unknown')===0) markChargeOutcomeUnknown();
+        var f=chargeFailMsg(reason, isCharging);
         toast(f.msg, f.type, 'charge');
         return;
       }
-      if(!res.ok && res.status){
+      if(!res.ok && res.status && res.status < 500){
         toast('Command failed (HTTP '+res.status+')', 'err', 'charge');
         return;
       }
-      toast('Command failed — is the car in range?', 'err', 'charge');
+      markChargeOutcomeUnknown();
+      toast((!res.ok && res.status)
+        ? 'Command outcome unknown (HTTP '+res.status+') — waiting for fresh status'
+        : 'Command outcome unknown — waiting for fresh status', 'err', 'charge');
     })
-    .catch(function(){ toast('Command failed — is the car in range?', 'err', 'charge'); })
-    .then(function(){ chgBusy=false; poll(); });
+    .catch(function(){
+      markChargeOutcomeUnknown();
+      toast('Command outcome unknown — waiting for fresh status', 'err', 'charge');
+    })
+    .then(function(){ chgBusy=false; if(state) render(state); poll(); });
 }
 // turn the device's failure reason into a clear message; the car rejecting a command
 // (e.g. "complete") is not a connectivity problem, so don't blame the BLE range.

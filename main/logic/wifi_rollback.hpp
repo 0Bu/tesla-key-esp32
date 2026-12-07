@@ -20,6 +20,33 @@ inline constexpr bool wifi_trial_can_commit(bool wifi_proven, bool rollback_unpe
     return wifi_proven && !rollback_unpersisted;
 }
 
+// Outcome of net_start_wifi() — distinguishes a genuine credential/boot timeout from a WiFi probe
+// that paused because Ethernet obtained a lease mid-trial.
+enum class WifiStartResult : uint8_t {
+    Connected,          // WiFi station obtained a DHCP lease
+    DeferredToEthernet, // Ethernet obtained a lease while WiFi was probing (trial inconclusive)
+    Failed,             // Boot window or reason-aware rollback deadline elapsed without a lease
+};
+
+enum class WifiBootFallback : uint8_t {
+    KeepRunning,           // Ethernet carries the link; stay up and keep any armed backup
+    RollbackAndReboot,     // WiFi trial failed with no link -> restore backup and reboot
+    SetupPortalWithRetry,  // Ordinary failure or interrupted trial after Eth dropped -> retrying portal
+};
+
+// Decide app_main's action when !on_wire and WiFi did not prove its credentials. A working wired
+// link arriving during or right after net_start_wifi() takes precedence over rollback so a paused
+// trial never destroys valid new credentials or reboots a reachable board.
+inline constexpr WifiBootFallback wifi_boot_fallback(WifiStartResult start_result,
+                                                     bool link_is_up,
+                                                     bool rollback_active) noexcept {
+    if (link_is_up) return WifiBootFallback::KeepRunning;
+    if (start_result == WifiStartResult::Failed && rollback_active) {
+        return WifiBootFallback::RollbackAndReboot;
+    }
+    return WifiBootFallback::SetupPortalWithRetry;
+}
+
 // WiFi credential-ROLLBACK policy: on the boot that follows a credential change, when does
 // "still no IP" mean the NEW credentials are WRONG (restore the one-shot backup), and when does
 // it only mean the network is not back YET (keep waiting)?
@@ -187,6 +214,17 @@ inline RollbackAction rollback_step(RollbackWatch& st, DiscoClass last, int elap
     // is spent. This is the ONLY path an absent SSID can ever take to a rollback — which is the
     // point, since an absent SSID is what a rebooting router looks like.
     return elapsed_s >= kWifiRollbackGraceS ? RollbackAction::RollBack : RollbackAction::Wait;
+}
+
+// Ethernet lease suppresses WiFi retries (PauseForEthernet); never judge stale disconnect evidence
+// or spend the rollback deadline while Ethernet is carrying the link.
+inline RollbackAction rollback_step_for_link(RollbackWatch& st, DiscoClass last, int elapsed_s,
+                                             bool ethernet_lease) {
+    if (ethernet_lease) {
+        st.auth = 0;
+        return RollbackAction::Wait;
+    }
+    return rollback_step(st, last, elapsed_s);
 }
 
 // Stage a new credential pair from /set_wifi (F-015). The backup must always hold the last PROVEN

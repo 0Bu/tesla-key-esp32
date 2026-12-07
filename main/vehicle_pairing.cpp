@@ -734,8 +734,9 @@ bool VehicleController::clear_session_and_cache_() {
         last_known_tires_    = {};
         last_known_closures_ = {};
         last_contact_ticks_.store(0);    // no live data anymore → "asleep" card has nothing to show
-        last_charge_ticks_.store(0);
+        // Clear generation before ticks so lock-free readers observe generation 0 first.
         charge_state_generation_.store(0);
+        last_charge_ticks_.store(0);
         last_climate_ticks_.store(0);
         climate_state_generation_.store(0);
         charge_cache_stale_reported_.store(false);
@@ -877,9 +878,18 @@ time_t VehicleController::paired_at() {
     if (!storage_ || !has_session()) return 0;
     std::string text;
     int64_t seconds = 0;
-    if (storage_->load_str(tk::nvs_contract::kPairedAt, text) &&
-        tk::clock_parse_date(text, clock_plausibility_ceiling(), seconds))
-        return static_cast<time_t>(seconds);
+    const tk::NvsStringLoadState state =
+        storage_->load_str_state(tk::nvs_contract::kPairedAt, text);
+    if (state == tk::NvsStringLoadState::Error) {
+        // Distinguish a transient NVS read/OOM failure from an absent key so a valid stored
+        // timestamp is never overwritten with the current wall clock.
+        return 0;
+    }
+    if (state == tk::NvsStringLoadState::Present) {
+        if (tk::clock_parse_date(text, clock_plausibility_ceiling(), seconds))
+            return static_cast<time_t>(seconds);
+        return 0;
+    }
     // First status observation of a stored session at NTP time, not the Tesla pairing event.
     // Acquire authority BEFORE sampling time: the reverse ordering could persist a browser
     // sample taken just before the first NTP commit. Storage is outside the clock gate.

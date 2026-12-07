@@ -347,6 +347,7 @@ static void ota_health_gate_task(void*) {
             OtaHealthCommitGuard commit_guard;
             if (!commit_guard) continue;
             if (!ota_recovery_reference_ready(commit_guard)) continue;
+            if (s_ota_gate_link_expected && !tk::net_is_up()) continue;
             const auto commit_health = ota_runtime_health();
             if (!commit_health.healthy()) continue;
             const size_t commit_largest = commit_health.largest;
@@ -849,15 +850,20 @@ extern "C" void app_main() {
     // Connect to WiFi. With stored credentials, a failure is usually a transient
     // outage (e.g. router rebooting), but if it persists (e.g. wrong password),
     // fallback to the setup portal so the user can reconfigure it.
-    const bool wifi_proven = !on_wire &&
-        tk::net_start_wifi(ssid.c_str(), password.c_str(), cfg_blob.wifi_rollback_active);
+    const tk::WifiStartResult wifi_start = on_wire
+        ? tk::WifiStartResult::DeferredToEthernet
+        : tk::net_start_wifi(ssid.c_str(), password.c_str(), cfg_blob.wifi_rollback_active);
+    const bool wifi_proven = !on_wire && wifi_start == tk::WifiStartResult::Connected;
     bool rollback_unpersisted = false;
     if (!on_wire && !wifi_proven) {
-        if (cfg_blob.wifi_rollback_active) {
-            // The credentials from the last /set_wifi did not work and the grace window is spent.
-            // Restore the pair that DID work and reboot onto it, rather than dropping into the
-            // setup portal — which would require someone to be standing next to the device, the
-            // exact situation being able to change WiFi over the LAN exists to avoid.
+        const tk::WifiBootFallback fallback =
+            tk::wifi_boot_fallback(wifi_start, tk::net_is_up(), cfg_blob.wifi_rollback_active);
+        if (fallback == tk::WifiBootFallback::RollbackAndReboot) {
+            // The credentials from the last /set_wifi did not work and the grace window is spent,
+            // with no Ethernet link carrying the device. Restore the pair that DID work and reboot
+            // onto it, rather than dropping into the setup portal — which would require someone to
+            // be standing next to the device, the exact situation being able to change WiFi over
+            // the LAN exists to avoid.
             ESP_LOGE(TAG, "WiFi credential change failed — restoring the previous network and "
                           "rebooting (reported on /status as wifi.rolled_back)");
             {

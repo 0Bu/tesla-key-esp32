@@ -26,7 +26,8 @@ static esp_err_t delete_mac(esp_eth_mac_t*);
 static esp_err_t delete_phy(esp_eth_phy_t*);
 
 enum Resource : unsigned { Events = 1, Netif = 2, Mac = 4, Phy = 8, Driver = 16,
-                           Glue = 32, EthHandler = 64, IpHandler = 128, All = 255 };
+                           Glue = 32, EthHandler = 64, IpHandler = 128, IpLostHandler = 256,
+                           All = 511 };
 struct Model {
     FixtureEvents events;
     esp_netif_t netif;
@@ -35,7 +36,7 @@ struct Model {
     esp_eth_mac_t mac{delete_mac};
     esp_eth_phy_t phy{delete_phy};
     bool events_alive{}, netif_alive{}, mac_alive{}, phy_alive{}, driver_alive{}, glue_alive{};
-    bool eth_registered{}, ip_registered{}, spi_up{true}, activated{}, pending_rx{}, withdrawn{};
+    bool eth_registered{}, ip_registered{}, ip_lost_registered{}, spi_up{true}, activated{}, pending_rx{}, withdrawn{};
     esp_err_t stop_result{ESP_OK}, fault_result{ESP_FAIL};
     std::string fault;
     std::vector<std::string> calls;
@@ -48,7 +49,7 @@ static EventGroupHandle_t s_eth_events;
 static std::atomic<bool> s_eth_link{true};
 static std::atomic<bool> s_eth_started{false};
 enum class NetLink { Eth };
-static constexpr int IP_EVENT = 1, IP_EVENT_ETH_GOT_IP = 2, ETH_EVENT = 3, ESP_EVENT_ANY_ID = -1;
+static constexpr int IP_EVENT = 1, IP_EVENT_ETH_GOT_IP = 2, IP_EVENT_ETH_LOST_IP = 4, ETH_EVENT = 3, ESP_EVENT_ANY_ID = -1;
 static void eth_event_handler(void*, int, int, void*) {}
 
 static bool step(const char* name, bool quieting_only = false) {
@@ -67,21 +68,28 @@ static esp_err_t esp_eth_stop(esp_eth_handle_t handle) {
 }
 static esp_err_t esp_event_handler_unregister(int base, int id, decltype(eth_event_handler)* handler) {
     CHECK(handler == eth_event_handler);
+    if (base == IP_EVENT && id == IP_EVENT_ETH_LOST_IP) {
+        CHECK(model.ip_lost_registered);
+        if (step("ip_lost_unregister")) return model.fault_result;
+        model.ip_lost_registered = false;
+        return ESP_OK;
+    }
     const bool ip = base == IP_EVENT;
     CHECK(ip ? id == IP_EVENT_ETH_GOT_IP : base == ETH_EVENT && id == ESP_EVENT_ANY_ID);
+    CHECK(!model.ip_lost_registered);
     CHECK(ip ? model.ip_registered : model.eth_registered);
     if (step(ip ? "ip_unregister" : "eth_unregister")) return model.fault_result;
     (ip ? model.ip_registered : model.eth_registered) = false;
     return ESP_OK;
 }
 static void link_down(NetLink link) {
-    CHECK(link == NetLink::Eth && !model.ip_registered && !model.eth_registered);
+    CHECK(link == NetLink::Eth && !model.ip_lost_registered && !model.ip_registered && !model.eth_registered);
     (void)step("withdraw_globals");
     model.withdrawn = true;
 }
 static esp_err_t esp_eth_del_netif_glue(esp_eth_netif_glue_handle_t glue) {
     CHECK(glue == &model.glue && model.glue_alive);
-    CHECK(!model.ip_registered && !model.eth_registered);
+    CHECK(!model.ip_lost_registered && !model.ip_registered && !model.eth_registered);
     if (step("delete_glue")) return model.fault_result;
     model.glue_alive = false;
     // The SDK input binding still names netif; glue deletion does not detach that pointer.
@@ -111,14 +119,14 @@ static esp_err_t delete_phy(esp_eth_phy_t* phy) {
 static void esp_netif_destroy(esp_netif_t* netif) {
     CHECK(netif == &model.netif && model.netif_alive);
     CHECK(!model.glue_alive && !model.driver_alive && !model.mac_alive && !model.phy_alive);
-    CHECK(!model.ip_registered && !model.eth_registered);
+    CHECK(!model.ip_lost_registered && !model.ip_registered && !model.eth_registered);
     (void)step("destroy_netif");
     model.netif_alive = false;
 }
 static void vEventGroupDelete(EventGroupHandle_t events) {
     CHECK(events == &model.events && model.events_alive);
     CHECK(!model.netif_alive && !model.driver_alive && !model.mac_alive && !model.phy_alive);
-    CHECK(!model.ip_registered && !model.eth_registered);
+    CHECK(!model.ip_lost_registered && !model.ip_registered && !model.eth_registered);
     (void)step("delete_events");
     model.events_alive = false;
 }
@@ -145,6 +153,7 @@ static EthStartupResources acquire(unsigned mask, bool published = false, bool a
     model.glue_alive = (mask & Glue) != 0;
     model.eth_registered = (mask & EthHandler) != 0;
     model.ip_registered = (mask & IpHandler) != 0;
+    model.ip_lost_registered = (mask & IpLostHandler) != 0;
     model.activated = activated;
     model.pending_rx = activated;
     EthStartupResources r;
@@ -156,6 +165,7 @@ static EthStartupResources acquire(unsigned mask, bool published = false, bool a
     r.glue = model.glue_alive ? &model.glue : nullptr;
     r.eth_handler_registered = model.eth_registered;
     r.ip_handler_registered = model.ip_registered;
+    r.ip_lost_handler_registered = model.ip_lost_registered;
     r.published = published;
     r.start_attempted = activated;
     s_eth_events = published ? r.events : nullptr;
@@ -173,12 +183,14 @@ static void check_owner_matches_model(const EthStartupResources& r) {
     CHECK((r.phy != nullptr) == model.phy_alive);
     CHECK((r.handle != nullptr) == model.driver_alive);
     CHECK((r.glue != nullptr) == model.glue_alive);
+    CHECK(r.ip_lost_handler_registered == model.ip_lost_registered);
     CHECK(r.ip_handler_registered == model.ip_registered);
     CHECK(r.eth_handler_registered == model.eth_registered);
 }
 static void check_retained(const EthStartupResources& r, const EthStartupResources& before) {
     CHECK(r.events == before.events && r.netif == before.netif && r.handle == before.handle);
     CHECK(r.glue == before.glue && r.mac == before.mac && r.phy == before.phy);
+    CHECK(r.ip_lost_handler_registered == before.ip_lost_handler_registered);
     CHECK(r.ip_handler_registered == before.ip_handler_registered);
     CHECK(r.eth_handler_registered == before.eth_handler_registered);
     CHECK(r.published == before.published && r.start_attempted == before.start_attempted);
@@ -209,29 +221,32 @@ static void passive_acquisition_prefixes_unwind() {
     for (const unsigned mask : {0u, unsigned(Events), unsigned(Events | Netif),
              unsigned(Events | Netif | Mac), unsigned(Events | Netif | Phy),
              unsigned(Events | Netif | Mac | Phy), unsigned(Events | Netif | Mac | Phy | Driver),
-             unsigned(Events | Netif | Mac | Phy | Driver | Glue), unsigned(All & ~IpHandler), unsigned(All)}) {
+             unsigned(Events | Netif | Mac | Phy | Driver | Glue),
+             unsigned(All & ~(IpHandler | IpLostHandler)),
+             unsigned(All & ~IpLostHandler), unsigned(All)}) {
         auto r = acquire(mask);
         CHECK(eth_cleanup_startup(r));
         check_owner_matches_model(r);
         CHECK(!r.events && !r.netif && !r.mac && !r.phy && !r.handle && !r.glue);
-        CHECK(!r.ip_handler_registered && !r.eth_handler_registered && !model.spi_up);
+        CHECK(!r.ip_lost_handler_registered && !r.ip_handler_registered && !r.eth_handler_registered && !model.spi_up);
         CHECK(!s_eth_started.load());
     }
     auto r = acquire(All, true);
     CHECK(eth_cleanup_startup(r));
-    const std::vector<std::string> expected{"ip_unregister", "eth_unregister", "withdraw_globals",
-        "delete_glue", "uninstall_driver", "delete_mac", "delete_phy", "destroy_netif",
-        "delete_events", "free_spi"};
+    const std::vector<std::string> expected{"ip_lost_unregister", "ip_unregister", "eth_unregister",
+        "withdraw_globals", "delete_glue", "uninstall_driver", "delete_mac", "delete_phy",
+        "destroy_netif", "delete_events", "free_spi"};
     CHECK(model.calls == expected);
     CHECK(!r.published && !s_eth_handle && !s_eth_glue && !s_eth_netif && !s_eth_events);
     CHECK(!s_eth_link.load());
 }
 static void passive_failures_retain_the_dependent_tail() {
-    const std::vector<std::string> stages{"ip_unregister", "eth_unregister", "withdraw_globals",
-        "delete_glue", "uninstall_driver", "delete_mac", "delete_phy", "destroy_netif",
-        "delete_events", "free_spi"};
-    for (const char* failure : {"ip_unregister", "eth_unregister", "delete_glue", "uninstall_driver",
-                                "delete_mac", "delete_phy", "free_spi"}) {
+    const std::vector<std::string> stages{"ip_lost_unregister", "ip_unregister", "eth_unregister",
+        "withdraw_globals", "delete_glue", "uninstall_driver", "delete_mac", "delete_phy",
+        "destroy_netif", "delete_events", "free_spi"};
+    for (const char* failure : {"ip_lost_unregister", "ip_unregister", "eth_unregister",
+                                "delete_glue", "uninstall_driver", "delete_mac", "delete_phy",
+                                "free_spi"}) {
         for (const auto result : {ESP_FAIL, ESP_ERR_INVALID_STATE}) {
             auto r = acquire(All, true);
             model.fault = failure;

@@ -516,7 +516,7 @@ void test_discovery_registry() {
     }};
     for (const auto& payload : payloads) CHECK(payload != nullptr);
 
-    CHECK(tk::mqtt::kDiscoveryEntries.size() == 55);
+    CHECK(tk::mqtt::kDiscoveryEntries.size() == 54);
     CHECK(tk::mqtt::discovery_detail::kPackedCatalog.valid());
     for (size_t i = 0; i < tk::mqtt::kDiscoveryEntryCount; ++i) {
         const auto decoded = tk::mqtt::kDiscoveryEntries[i];
@@ -536,7 +536,7 @@ void test_discovery_registry() {
             CHECK(actual[field].data()[actual[field].size()] == '\0');
         }
     }
-    CHECK(tk::mqtt::kDiscoveryEntries[55].object_id.empty());
+    CHECK(tk::mqtt::kDiscoveryEntries[54].object_id.empty());
     CHECK(tk::mqtt::kDiscoveryEntries[SIZE_MAX].object_id.empty());
     CHECK(tk::mqtt::discovery_detail::kPackedCatalog.string(256).empty());
     const auto invalid = static_cast<tk::mqtt::DiscoveryTextField>(255);
@@ -553,7 +553,7 @@ void test_discovery_registry() {
     CHECK(registry_matches_full_payloads(tk::mqtt::kDiscoveryEntries, payloads));
 
     const std::array<size_t, tk::mqtt::kStateDomainCount> expected_domain_counts{{
-        14, 12, 2, 5, 6, 1, 15,
+        14, 12, 2, 5, 6, 1, 14,
     }};
     std::array<size_t, tk::mqtt::kStateDomainCount> domain_counts{};
     size_t sensors = 0;
@@ -648,9 +648,11 @@ void test_discovery_registry() {
         }
     }
     CHECK(domain_counts == expected_domain_counts);
-    CHECK(sensors == 39 && binary_sensors == 16);
-    CHECK(numbers == 28 && strings == 11 && booleans == 16);
+    CHECK(sensors == 39 && binary_sensors == 15);
+    CHECK(numbers == 28 && strings == 11 && booleans == 15);
     CHECK(inverted == 1);
+    // Safe Mode skips MQTT intentionally, so no unreachable "safe_mode" HA binary sensor is advertised.
+    CHECK(discovery_entry_index("safe_mode") == tk::mqtt::kDiscoveryEntries.size());
 
     const auto& locked = discovery_entry("locked");
     CHECK(locked.invert && locked.device_class == "lock");
@@ -670,18 +672,18 @@ void test_discovery_registry() {
     }
 
     // Full metadata fingerprint: component, JSON kind, inversion, names, fields, classes, units,
-    // state classes and entity categories for all 55 production rows.
+    // state classes and entity categories for all 54 production rows.
     const uint64_t fingerprint = discovery_registry_fingerprint(tk::mqtt::kDiscoveryEntries);
     std::cout << "  MQTT discovery registry fingerprint: " << fingerprint << '\n';
-    CHECK(fingerprint == UINT64_C(1819931022505965666));
+    CHECK(fingerprint == UINT64_C(83409745715512796));
 
     // Mutation canaries: an add/remove, duplicate identifier, domain miswire, field drift,
     // domain-topic swap, boolean/string mismatch or metadata change must make the gate red.
-    std::array<tk::mqtt::DiscoveryEntry, 54> removed{};
+    std::array<tk::mqtt::DiscoveryEntry, 53> removed{};
     for (size_t i = 0; i < removed.size(); ++i) removed[i] = tk::mqtt::kDiscoveryEntries[i];
     CHECK(!tk::mqtt::discovery_registry_shape_valid(removed));
 
-    std::array<tk::mqtt::DiscoveryEntry, 56> added{};
+    std::array<tk::mqtt::DiscoveryEntry, 55> added{};
     for (size_t i = 0; i < tk::mqtt::kDiscoveryEntries.size(); ++i) {
         added[i] = tk::mqtt::kDiscoveryEntries[i];
     }
@@ -706,9 +708,9 @@ void test_discovery_registry() {
     CHECK(topic_drift != expected_topic_suffixes);
 
     auto boolean_drift = discovery_registry_copy();
-    const size_t safe_mode = discovery_entry_index("safe_mode");
-    CHECK(safe_mode < boolean_drift.size());
-    boolean_drift[safe_mode].value_kind = JsonValueKind::String;
+    const size_t crash_dump_idx = discovery_entry_index("crash_dump");
+    CHECK(crash_dump_idx < boolean_drift.size());
+    boolean_drift[crash_dump_idx].value_kind = JsonValueKind::String;
     CHECK(!tk::mqtt::discovery_registry_shape_valid(boolean_drift));
     CHECK(!registry_matches_full_payloads(boolean_drift, payloads));
 

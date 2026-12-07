@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / 'main/ble_client.cpp').read_text()
 methods = []
 for name in ('ensure_scanning_', 'ensure_scanning_locked_', 'start_scan_locked_', 'cancel_scan_locked_',
-             'cancel_connect_locked_', 'stop_connecting', 'start_discovery', 'service_pending',
+             'cancel_connect_locked_', 'stop_connecting', 'start_discovery', 'on_scan_timeout', 'service_pending',
              'terminate_published_link_', 'has_gap_link_',
              'target_connectable', 'target_connectable_since'):
     match = re.search(r'^(?:void|bool|int) BleClient::' + re.escape(name) + r'\(', source, re.M)
@@ -110,6 +110,7 @@ struct BleClient {
     std::atomic<bool> disconnecting_{true},scan_pending_{false},disc_complete_pending_{false},want_connect_{false},connecting_{false},scanning_{false},host_synced_{true};
     std::atomic<int64_t> connect_started_us_{0};
     std::atomic<bool> cancel_connect_pending_{false};
+    std::atomic<bool> cancel_scan_pending_{false};
     std::atomic<uint32_t> terminate_enotconn_streak_{0};
     std::atomic<int> last_scan_err_rc_{0};
     std::atomic<int64_t> last_scan_err_log_us_{0};
@@ -131,6 +132,7 @@ struct BleClient {
     bool cancel_connect_locked_();
     void stop_connecting();
     bool start_discovery(int ms);
+    void on_scan_timeout();
     void service_pending();
     void terminate_published_link_(uint32_t expected_generation);
     bool has_gap_link_()const;
@@ -441,6 +443,67 @@ int main(){
         assert(c.start_discovery(12000)==false&&scan_attempts==0);
         lock_available=true;c.scan_timer_=0;
         assert(c.start_discovery(12000)==false&&scan_attempts==0);
+    }
+    // Discovery scan stop failure reschedules the timer AND arms service_pending() retry.
+    {
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        assert(c.start_discovery(12000)==true);
+        assert(c.scanning_&&!c.cancel_scan_pending_&&timer_starts==1);
+        scan_cancel_result=-1;
+        c.on_scan_timeout();
+        assert(c.scanning_&&c.cancel_scan_pending_&&scan_cancels==1&&timer_starts==2&&last_timer_us==100000);
+        // Recovery via retried timer callback.
+        scan_cancel_result=0;
+        c.on_scan_timeout();
+        assert(!c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==2&&timer_starts==2);
+    }
+    {
+        // Even if timer re-arm fails, service_pending() completes deferred scan cancellation.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        assert(c.start_discovery(12000)==true);
+        scan_cancel_result=-1;
+        timer_start_result=ESP_FAIL;
+        c.on_scan_timeout();
+        assert(c.scanning_&&c.cancel_scan_pending_);
+        scan_cancel_result=0;
+        c.service_pending();
+        assert(!c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==2);
+    }
+    {
+        // A new connect intent arriving while cancel_scan_pending_ is set clears the stale cancel without stopping the connect scan.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        assert(c.start_discovery(12000)==true);
+        scan_cancel_result=-1;
+        c.on_scan_timeout();
+        assert(c.scanning_&&c.cancel_scan_pending_);
+        c.want_connect_=true;
+        scan_cancel_result=0;
+        c.service_pending();
+        assert(c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==1);
+    }
+    {
+        // Failed scan cancel during failed timer arm in start_discovery() also retries via service_pending().
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        timer_start_result=ESP_FAIL;
+        scan_cancel_result=-1;
+        assert(c.start_discovery(12000)==false&&c.scanning_&&c.cancel_scan_pending_);
+        scan_cancel_result=0;
+        c.service_pending();
+        assert(!c.scanning_&&!c.cancel_scan_pending_);
+    }
+    {
+        // Contended stale on_scan_timeout() racing a fresh start_discovery() (where esp_timer_start_once
+        // returns ESP_ERR_INVALID_STATE because the timer is already armed for the new window) must NOT
+        // set cancel_scan_pending_ or kill the new discovery scan on service_pending().
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        assert(c.start_discovery(12000)==true);
+        lock_available=false;
+        timer_start_result=ESP_ERR_INVALID_STATE;
+        c.on_scan_timeout();
+        assert(c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==0);
+        lock_available=true;
+        c.service_pending();
+        assert(c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==0);
     }
 }
 '''.replace('DEFINITIONS', definitions).replace('FAILED', failed).replace('CONNECT_CONTESTED', connect_contested).replace('DISCONNECT', disconnect_body).replace('__DISC_COMPLETE_BODY__', disc_complete_body)

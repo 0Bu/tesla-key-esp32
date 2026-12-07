@@ -627,11 +627,13 @@ private:
     // could never finish its idle→sleep transition. See loop_task_fn_.)
     std::atomic<uint32_t> last_cmd_ticks_{0};  // ticks of the last real command (0 = never)
     static constexpr uint32_t kActiveWindowMs = 300000;  // 5 min command-recency window
-    // The ONE active-window decision (command recency OR charging with FRESH contact, see
-    // logic/active_window.hpp). The background poll and get_charge_state() must both use it: if the
-    // getter kept a window open that the poll had already closed, it would demand a fresh
-    // ChargeState nothing refreshes any more and answer evcc with a permanent 503.
+    // The ONE active-window decision (command recency OR charging with a FRESH ChargeState sample,
+    // see logic/active_window.hpp). The background poll, get_charge_state() and get_vehicle_climate()
+    // all call this member so non-charge infotainment traffic (climate/drive/tires/closures) can
+    // never hold a stale "Charging" window open.
     bool active_window_now_(bool charging_state) const;
+    // Lock-free coherent read of ChargeState age from charge_state_generation_ + last_charge_ticks_.
+    bool seconds_since_charge_state_(uint32_t& out) const;
 
     // Set when an unexpected error occurs during BLE rx framing or processing.
     // Exceptions are caught at our boundary and set this; loop_task then drops the BLE link once to

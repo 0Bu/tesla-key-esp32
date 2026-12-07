@@ -224,7 +224,7 @@ CHIP_RAW=$(esptool -p "$PORT" ${RESET_ARGS[@]+"${RESET_ARGS[@]}"} "$CHIP_CMD" 2>
   | grep -m1 -oE '(Chip is|Chip type:)[[:space:]]*[A-Za-z0-9()+/. -]+' \
   | sed -E 's/^(Chip is|Chip type:)[[:space:]]*//' || true)
 case "$CHIP_RAW" in ESP32-S3*) DETECTED=esp32s3 ;; ESP32-C3*) DETECTED=esp32c3 ;;
-  ESP32-C6*) DETECTED=esp32c6 ;; ESP32-D0WD*|ESP32|"ESP32 "*) DETECTED=esp32 ;;
+  ESP32-C6*) DETECTED=esp32c6 ;; ESP32-D0WD*|ESP32-D2WD*|ESP32-S0WD*|ESP32-U4WDH*|ESP32-PICO-*|ESP32|"ESP32 "*) DETECTED=esp32 ;;
   *) echo "REFUSING: could not identify chip on $PORT" >&2; exit 1 ;; esac
 [ "$DETECTED" = "$TARGET" ] || {
   echo "REFUSING: selected port is $DETECTED, requested target is $TARGET" >&2; exit 1;

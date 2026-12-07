@@ -209,9 +209,12 @@ bool BleClient::start_discovery(int ms) {
     const esp_err_t start_err = esp_timer_start_once(scan_timer_, static_cast<int64_t>(ms) * 1000);
     if (start_err != ESP_OK) {
         ESP_LOGD(TAG, "discovery scan timer start failed (%d) — canceling scan", (int)start_err);
-        (void)cancel_scan_locked_();
+        if (!cancel_scan_locked_()) {
+            cancel_scan_pending_.store(true);
+        }
         return false;
     }
+    cancel_scan_pending_.store(false);
     ESP_LOGD(TAG, "discovery scan started for %d ms", ms);
     return true;
 }
@@ -220,17 +223,31 @@ void BleClient::on_scan_timeout() {
     if (!intent_mutex_) return;
     tk::SemGuard intent(intent_mutex_, 0);
     if (!intent) {
-        // The timer-service callback must not wait behind a task. Retry shortly instead of
-        // orphaning a manual discovery scan with no remaining deadline.
-        if (scan_timer_) (void)esp_timer_start_once(scan_timer_, 10 * 1000);
+        // The timer-service callback must not wait behind a task. Retry via the timer without
+        // mutating cancel_scan_pending_ outside intent_mutex_: if start_discovery() won the lock
+        // and re-armed scan_timer_, esp_timer_start_once returns ESP_ERR_INVALID_STATE and the
+        // new discovery window stays intact.
+        const esp_err_t retry_err = scan_timer_ ? esp_timer_start_once(scan_timer_, 10 * 1000)
+                                                : ESP_ERR_INVALID_STATE;
+        if (retry_err != ESP_OK && retry_err != ESP_ERR_INVALID_STATE) {
+            cancel_scan_pending_.store(true);
+        }
         return;
     }
     // Only end a pure discovery scan — never abort an in-flight connect attempt.
     if (tk::ble::manual_discovery_timeout_may_cancel(
             scanning_.load(), want_connect_.load(), connecting_.load(), has_gap_link_())) {
         if (cancel_scan_locked_()) {
+            cancel_scan_pending_.store(false);
             ESP_LOGD(TAG, "discovery scan window ended");
+        } else {
+            // Transient cancel error leaves the BLE_HS_FOREVER scan active; keep retrying via
+            // both the timer (covers no-VIN / idle boards) and service_pending().
+            cancel_scan_pending_.store(true);
+            if (scan_timer_) (void)esp_timer_start_once(scan_timer_, 100 * 1000);
         }
+    } else {
+        cancel_scan_pending_.store(false);
     }
 }
 
@@ -343,6 +360,7 @@ void BleClient::on_reset() {
         connecting_.store(lifecycle.connecting);
         connect_started_us_.store(0);
         cancel_connect_pending_.store(false);
+        cancel_scan_pending_.store(false);
         terminate_enotconn_streak_.store(0);
         last_scan_err_rc_.store(0);
         last_scan_err_log_us_.store(0);
@@ -404,11 +422,13 @@ bool BleClient::start_scan_locked_() {
             ESP_LOGD(TAG, "scan start failed: %d", rc);
         }
     } else if (result == tk::ble::ScanStartResult::Started) {
+        cancel_scan_pending_.store(false);
         last_scan_err_rc_.store(0);
         ESP_LOGD(TAG, "scanning for Tesla BLE...");
     } else {
         // EALREADY is not a failure: NimBLE returns it only when discovery is already active.
         // Publishing true repairs a stale local snapshot instead of orphaning the live scan.
+        cancel_scan_pending_.store(false);
         last_scan_err_rc_.store(0);
         ESP_LOGD(TAG, "Tesla BLE scan already active");
     }
@@ -498,6 +518,7 @@ void BleClient::service_pending() {
                     connecting_.store(false);
                     connect_started_us_.store(0);
                     cancel_connect_pending_.store(false);
+                    cancel_scan_pending_.store(false);
                     scanning_.store(false);
                     conn_rssi_valid_.store(false);
                     disconnecting_.store(false);
@@ -536,6 +557,19 @@ void BleClient::service_pending() {
                     cancel_connect_pending_.store(false);
                 }
                 if (want_connect_.load()) ensure_scanning_locked_();
+            }
+        }
+    }
+    if (cancel_scan_pending_.load()) {
+        tk::SemGuard intent(intent_mutex_, 0);
+        if (intent && cancel_scan_pending_.load()) {
+            if (!tk::ble::manual_discovery_timeout_may_cancel(
+                    scanning_.load(), want_connect_.load(), connecting_.load(), has_gap_link_())) {
+                cancel_scan_pending_.store(false);
+            } else if (cancel_scan_locked_()) {
+                cancel_scan_pending_.store(false);
+                if (scan_timer_) (void)esp_timer_stop(scan_timer_);
+                ESP_LOGD(TAG, "deferred discovery scan cancel completed");
             }
         }
     }
@@ -839,6 +873,7 @@ void BleClient::connect(const std::string& address) {
         tk::SemGuard intent(intent_mutex_);
         if (!intent || is_connected()) return;
         want_connect_.store(true);
+        cancel_scan_pending_.store(false);
         has_gap_link = has_gap_link_();
     }
     if (has_gap_link) return;
@@ -865,7 +900,11 @@ void BleClient::stop_connecting() {
             (void)cancel_connect_locked_();
         } else if (scanning_.load()) {
             // No idle scanning: cancel the connect scan if it is still running.
-            cancel_scan_locked_();
+            if (!cancel_scan_locked_()) {
+                cancel_scan_pending_.store(true);
+            } else {
+                cancel_scan_pending_.store(false);
+            }
         }
     }
     if (drop_gap_link) terminate_published_link_(generation);

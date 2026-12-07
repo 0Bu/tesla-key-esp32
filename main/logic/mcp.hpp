@@ -21,11 +21,18 @@ inline constexpr int kJsonRpcMethodNotFound = -32601;
 inline constexpr int kJsonRpcInvalidParams  = -32602;
 inline constexpr int kJsonRpcInternalError  = -32603;
 
-// MCP protocol revisions this server speaks (Streamable HTTP transport, stateless,
-// JSON responses only — no SSE, no sessions). Newest first: index 0 is the answer when
-// the client requests an unknown revision (the spec has the server reply with its own
-// latest supported version; the client disconnects if it can't live with it).
-inline constexpr const char* kMcpSupportedVersions[] = { "2025-06-18", "2025-03-26" };
+// MCP protocol revision this server speaks (Streamable HTTP transport, stateless,
+// JSON responses only — no SSE, no sessions, no JSON-RPC batching). Newest first: index 0 is the
+// answer when the client requests an unknown or older revision (2025-03-26 required JSON-RPC
+// batching, which 2025-06-18 removed and which conflicts with bounded single-effect ESP32 replies).
+inline constexpr const char* kMcpSupportedVersions[] = { "2025-06-18" };
+
+inline bool mcp_protocol_version_supported(const char* value) {
+    if (!value) return false;
+    for (const char* v : kMcpSupportedVersions)
+        if (std::strcmp(value, v) == 0) return true;
+    return false;
+}
 
 inline const char* mcp_negotiate_version(const char* requested) {
     if (requested) {

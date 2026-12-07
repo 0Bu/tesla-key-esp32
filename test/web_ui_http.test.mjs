@@ -3141,17 +3141,27 @@ test("config saves preserve server firmware-verification reasons without retry",
 });
 
 
-test("failed and stalled status polls label cached values and recover without overlapping requests", async () => {
+test("failed and stalled status polls label cached values, disable stale charge control and recover without overlapping requests", async () => {
   const { context, element } = loadUi();
   const frame = {paired: true, key_present: true, vin: "5YJ3E1EB8NF123456", vehicle: {status: "Idle", soc: 64}};
   context.render(frame);
-  const oldGauge = element("hicon").innerHTML;
-  context.fetch = async () => { throw new TypeError("offline"); };
+  assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
+  const commandCalls = [];
+  context.fetch = async (url) => {
+    if (url.includes("/command/")) commandCalls.push(url);
+    throw new TypeError("offline");
+  };
   await context.poll();
   assert.equal(context.feedOk, false);
   assert.equal(element("feedStatus").classList.contains("hide"), false);
   assert.match(element("feedStatus").textContent, /unavailable.*last received/i);
-  assert.equal(element("hicon").innerHTML, oldGauge);
+  // Last received SOC stays visible, while the charge action is disabled and cannot fire from stale state.
+  assert.match(element("hicon").innerHTML, />64<small>%<\/small>/);
+  assert.match(element("hicon").innerHTML, /\bdisabled\b/);
+  assert.doesNotMatch(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
+  await context.heroTap();
+  await context.toggleCharge();
+  assert.deepEqual(commandCalls, [], "offline/stale status must never dispatch charge_start");
   let requests = 0, deadline;
   context.setTimeout = fn => { deadline = fn; return 1; };
   context.fetch = async () => { requests++; return new Promise(() => {}); };
@@ -3166,6 +3176,78 @@ test("failed and stalled status polls label cached values and recover without ov
   await context.poll();
   assert.equal(context.feedOk, true);
   assert.equal(element("feedStatus").classList.contains("hide"), true);
+  assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/, "fresh status re-enables charge control");
+});
+
+test("lost charge command reply reports unknown outcome and requires a fresh status poll before retrying", async () => {
+  const { context, element } = loadUi();
+  const frame = {paired: true, key_present: true, vin: "5YJ3E1EB8NF123456", vehicle: {status: "Stopped", soc: 50}};
+  context.render(frame);
+  const calls = [];
+  context.fetch = async (url) => {
+    calls.push(url);
+    throw new TypeError("connection reset");
+  };
+  await context.toggleCharge();
+  assert.equal(calls.filter((u) => u.includes("/command/")).length, 1);
+  const chargeToast = element("toasts").children.find((el) => el.dataset.key === "charge");
+  assert.ok(chargeToast);
+  assert.match(chargeToast.innerHTML, /Command outcome unknown/);
+  assert.doesNotMatch(chargeToast.innerHTML, /Command failed/);
+  assert.match(element("hicon").innerHTML, /\bdisabled\b/);
+  // Another click before fresh status arrives must only refresh /status, never re-send the command.
+  await context.toggleCharge();
+  assert.equal(calls.filter((u) => u.includes("/command/")).length, 1);
+  // Once a fresh /status succeeds, the charge button reflects fresh state and is active again.
+  context.fetch = async () => ({ok: true, status: 200, async json() { return frame; }});
+  await context.poll();
+  assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
+});
+
+test("5xx non-JSON charge reply marks outcome unknown and pre-command in-flight poll cannot clear it", async () => {
+  const { context, element } = loadUi();
+  const frame = {paired: true, key_present: true, vin: "5YJ3E1EB8NF123456", vehicle: {status: "Stopped", soc: 50}};
+  context.render(frame);
+  let resolveOldPoll;
+  const oldPollPromise = new Promise((resolve) => { resolveOldPoll = resolve; });
+  let statusCalls = 0;
+  let commandCalls = 0;
+  context.fetch = async (url) => {
+    if (url.startsWith("/status")) {
+      statusCalls++;
+      if (statusCalls === 1) return oldPollPromise;
+      return {ok: true, status: 200, async json() { return frame; }};
+    }
+    commandCalls++;
+    return {ok: false, status: 502, async json() { throw new SyntaxError("HTML gateway error"); }};
+  };
+  // Start a periodic status poll BEFORE the command completes.
+  const inflightPoll = context.poll();
+  assert.equal(statusCalls, 1);
+  // Command receives non-JSON HTTP 502 from a proxy / gateway -> outcome is unknown.
+  await context.toggleCharge();
+  assert.equal(commandCalls, 1);
+  const chargeToast = element("toasts").children.find((el) => el.dataset.key === "charge");
+  assert.ok(chargeToast);
+  assert.match(chargeToast.innerHTML, /Command outcome unknown \(HTTP 502\)/);
+  assert.equal(context.chargeRefreshNeeded, true);
+  // Resolve the STALE pre-command poll: it must NOT re-enable charging with stale data, and must trigger a fresh poll.
+  resolveOldPoll({ok: true, status: 200, async json() { return frame; }});
+  await inflightPoll;
+  await Promise.resolve();
+  assert.equal(statusCalls, 2, "stale pre-command poll triggers a fresh post-command status fetch");
+  await context.statusPoll;
+  assert.equal(context.chargeRefreshNeeded, false);
+  assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
+
+  // A 4xx non-JSON refusal (never executed) reports Command failed without locking behind refresh.
+  context.fetch = async (url) => {
+    if (url.startsWith("/status")) return {ok: true, status: 200, async json() { return frame; }};
+    return {ok: false, status: 400, async json() { throw new SyntaxError("plain text"); }};
+  };
+  await context.toggleCharge();
+  const errToast = element("toasts").children.find((el) => el.dataset.key === "charge");
+  assert.match(errToast.innerHTML, /Command failed \(HTTP 400\)/);
 });
 
 test("cached gauge SOC rejects nonnumeric values, falls back and preserves zero", () => {
@@ -3435,7 +3517,7 @@ test("degraded config replies in editVin, editMqtt, and editSyslog replace the a
 
 test("all six mutating UI actions enforce per-action fetch deadlines and release busy state on timeout", async () => {
   const actions = [
-    { name: "toggleCharge", timeoutMs: 35000, busyFlag: "chgBusy", key: "charge", errPattern: /Command failed/ },
+    { name: "toggleCharge", timeoutMs: 35000, busyFlag: "chgBusy", key: "charge", errPattern: /Command outcome unknown/ },
     { name: "wakeCar", timeoutMs: 35000, busyFlag: "waking", key: "wake", errPattern: /Wake failed/ },
     { name: "editVin", timeoutMs: 15000, busyFlag: "cfgBusy", key: "vin", errPattern: /Failed to save VIN/ },
     { name: "editMqtt", timeoutMs: 15000, busyFlag: "cfgBusy", key: "mqtt", errPattern: /Failed to save MQTT broker/ },

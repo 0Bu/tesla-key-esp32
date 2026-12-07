@@ -264,11 +264,11 @@ if [ "${IDF_FAST_BUILD:-0}" = "1" ] && [ "${1:-}" = "idf.py" ]; then
   # Inject -B /build_cache if not explicitly provided
   has_b=0
   for arg in "$@"; do
-    if [ "$arg" = "-B" ] || [[ "$arg" == --build-dir* ]]; then has_b=1; break; fi
+    if [ "$arg" = "-B" ] || [[ "$arg" == -B* ]] || [[ "$arg" == --build-dir* ]]; then has_b=1; break; fi
   done
   if [ "$has_b" -eq 0 ]; then
     shift
-    sync_script='mkdir -p /project/build/bootloader /project/build/partition_table && cp -f /build_cache/*.bin /build_cache/*flash* /build_cache/*.elf /build_cache/*.map /build_cache/project_description.json /project/build/ 2>/dev/null || true; cp -f /build_cache/bootloader/*.bin /project/build/bootloader/ 2>/dev/null || true; cp -f /build_cache/partition_table/*.bin /project/build/partition_table/ 2>/dev/null || true'
+    sync_script='set -euo pipefail; shopt -s nullglob; mkdir -p /project/build/bootloader /project/build/partition_table; for f in /project/build/*.bin /project/build/*flash* /project/build/*.elf /project/build/*.map /project/build/project_description.json /project/build/bootloader/*.bin /project/build/partition_table/*.bin; do if [ -f "$f" ] || [ -L "$f" ]; then rm -f "$f"; fi; done; for f in /build_cache/*.bin /build_cache/*flash* /build_cache/*.elf /build_cache/*.map /build_cache/project_description.json; do if [ -f "$f" ]; then cp -f "$f" /project/build/; fi; done; for f in /build_cache/bootloader/*.bin; do if [ -f "$f" ]; then cp -f "$f" /project/build/bootloader/; fi; done; for f in /build_cache/partition_table/*.bin; do if [ -f "$f" ]; then cp -f "$f" /project/build/partition_table/; fi; done; for a in "$@"; do case "$a" in build|all) [ -f /project/build/project_description.json ] && [ -f /project/build/bootloader/bootloader.bin ] && [ -f /project/build/partition_table/partition-table.bin ] && compgen -G "/project/build/*.bin" >/dev/null && compgen -G "/project/build/*.elf" >/dev/null || { echo "idf-docker: fast-build sync missing expected build artifacts" >&2; exit 1; } ;; app) [ -f /project/build/project_description.json ] && compgen -G "/project/build/*.bin" >/dev/null && compgen -G "/project/build/*.elf" >/dev/null || { echo "idf-docker: fast-build sync missing expected app artifacts" >&2; exit 1; } ;; bootloader) [ -f /project/build/bootloader/bootloader.bin ] || { echo "idf-docker: fast-build sync missing bootloader.bin" >&2; exit 1; } ;; partition-table) [ -f /project/build/partition_table/partition-table.bin ] || { echo "idf-docker: fast-build sync missing partition-table.bin" >&2; exit 1; } ;; esac; done'
     run_cmd=(bash -c "idf.py -B /build_cache \"\$@\" && ($sync_script)" -- "$@")
   fi
 fi

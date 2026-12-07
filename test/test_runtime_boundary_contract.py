@@ -597,8 +597,9 @@ def _callback_inventory(text: str) -> frozenset[str]:
         "set_rx_data_cb",
         # The actual function is carried by httpd_uri_t.handler and inventoried below.
         "httpd_register_uri_handler",
-        # Cleanup names the already-inventoried handler but does not register a new callback.
+        # Cleanup names the already-inventoried handler (or its instance handle) and does not register a new callback.
         "esp_event_handler_unregister",
+        "esp_event_handler_instance_unregister",
     }
     unsupported = sorted(callback_like - known_callback_calls)
     if unsupported:
@@ -1700,7 +1701,7 @@ CACHE_READ_ALLOWED_CALLS = {
         "g", "load", "vehicle_climate_data", "xTaskGetTickCount", "active_window_now_",
         "climate_cache_usable",
     },
-    "active_window_now_": {"load", "xTaskGetTickCount", "command_is_recent", "pdMS_TO_TICKS", "seconds_since_contact", "active_window_open"},
+    "active_window_now_": {"load", "xTaskGetTickCount", "command_is_recent", "pdMS_TO_TICKS", "seconds_since_charge_state_", "active_window_open"},
 }
 CACHE_READ_FORBIDDEN_CALLS = (
     "{ VehicleStatusResult vs; (void)get_vehicle_status(vs, tk::ConnectOrigin::Foreground, 1000); }",
@@ -1841,12 +1842,12 @@ ACTIVE_WINDOW_SEAMS = (
     "const uint32_t lc = last_cmd_ticks_.load();",
     "const uint32_t now_ticks = xTaskGetTickCount();",
     "const bool recent_cmd = tk::command_is_recent(lc, now_ticks, pdMS_TO_TICKS(kActiveWindowMs));",
-    "const bool have_contact = seconds_since_contact(contact_age);",
-    "return tk::active_window_open({recent_cmd, charging_state, have_contact, contact_age});",
+    "const bool have_charge = seconds_since_charge_state_(charge_age);",
+    "return tk::active_window_open({recent_cmd, charging_state, have_charge, charge_age});",
 )
-# The contact age also has a reference write in seconds_since_contact(), which cpp_writes does
+# The charge age also has a reference write in seconds_since_charge_state_(), which cpp_writes does
 # not count. These are the initializers; a later assignment must not bypass a pinned input.
-ACTIVE_WINDOW_WRITES = {"lc": 1, "now_ticks": 1, "recent_cmd": 1, "contact_age": 1, "have_contact": 1}
+ACTIVE_WINDOW_WRITES = {"lc": 1, "now_ticks": 1, "recent_cmd": 1, "charge_age": 1, "have_charge": 1}
 CACHE_SEAM_WIRING = (
     "require_vehicle_data_production_seams", "require_evcc_error_reply_seam",
     "require_vehicle_drive_getter_seam", "require_vehicle_climate_getter_seam",
@@ -3843,10 +3844,11 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
 
     wifi = function_body_in(net_source, "net_start_wifi")
     for token in (
-        'if (!s_wifi_events) boot_fatal("WiFi event group");',
+        'if (!s_wifi_events.load()) boot_fatal("WiFi event group");',
         'if (!s_sta_netif) boot_fatal("WiFi station netif");',
         'net_boot_require(esp_wifi_init(&cfg), "WiFi driver initialization");',
         "net_boot_require(esp_event_handler_instance_register(",
+        "IP_EVENT_STA_LOST_IP",
         'net_boot_require(esp_wifi_set_mode(WIFI_MODE_STA), "WiFi station mode");',
         'net_boot_require(esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg), "WiFi station configuration");',
         'net_boot_require(esp_wifi_start(), "WiFi station start");',
@@ -3867,10 +3869,14 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
         'provisioning_boot_require(netif_err, "setup network interface substrate")',
         'provisioning_boot_require(loop_err, "setup network event loop")',
         'if (!ap_netif) boot_fatal("setup AP network interface");',
+        'const tk::PortalWifiPlan wifi_plan = tk::portal_wifi_open_plan(keep_station, driver_running);',
+        'tk::net_wifi_disarm_station();',
+        'const esp_err_t stop_err = esp_wifi_stop();',
+        'provisioning_boot_require(stop_err, "setup WiFi stop");',
         'provisioning_boot_require(esp_wifi_init(&cfg), "setup WiFi driver initialization");',
-        'provisioning_boot_require(esp_wifi_set_mode(keep_station ? WIFI_MODE_APSTA : WIFI_MODE_AP), "setup AP mode");',
+        'esp_wifi_set_mode(wifi_plan == tk::PortalWifiPlan::AddApToRunningStation ? WIFI_MODE_APSTA : WIFI_MODE_AP), "setup AP mode");',
         'provisioning_boot_require(esp_wifi_set_config(WIFI_IF_AP, &ap), "setup AP configuration");',
-        'if (!keep_station) provisioning_boot_require(esp_wifi_start(), "setup AP start");',
+        'if (wifi_plan != tk::PortalWifiPlan::AddApToRunningStation) { provisioning_boot_require(esp_wifi_start(), "setup AP start"); }',
         'if (httpd_start(&portal.server, &hcfg) != ESP_OK)',
         'boot_fatal("setup HTTP server");',
         "httpd_register_uri_handler(portal.server, &save) != ESP_OK",
@@ -3902,11 +3908,13 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
         raise AssertionError("review the shared station/portal retry ownership after an event-policy change")
     require_before("Ethernet pause precedes retry exhaustion", event, "if (retry == tk::WifiRetryAction::PauseForEthernet)", "if (retry == tk::WifiRetryAction::Exhausted)")
     if "if (retry == tk::WifiRetryAction::PauseForEthernet) { return; }" not in event or \
-            "if (retry == tk::WifiRetryAction::Exhausted) { xEventGroupSetBits(s_wifi_events, WIFI_FAIL_BIT); }" not in event:
+            "if (retry == tk::WifiRetryAction::Exhausted) { if (EventGroupHandle_t ev = s_wifi_events.load()) xEventGroupSetBits(ev, WIFI_FAIL_BIT); }" not in event:
         raise AssertionError("Ethernet pause and WiFi retry exhaustion must remain distinct")
+    eth_ev = function_body_in(net_source, "eth_event_handler")
     if "if (kind == NetLink::Wifi) s_wifi_ever_up.store(true);" not in function_body_in(net_source, "link_up") or \
-            "if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();" not in function_body_in(net_source, "eth_event_handler"):
-        raise AssertionError("WiFi proof and Ethernet-disconnect fallback must remain transport-specific")
+            "IP_EVENT_ETH_LOST_IP" not in eth_ev or \
+            eth_ev.count("if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();") != 2:
+        raise AssertionError("WiFi proof and Ethernet-disconnect/lost-IP fallback must remain transport-specific")
     if not re.search(r"else \{ esp_wifi_connect\(\); s_retry_num\+\+;", event):
         raise AssertionError("remaining boot retries must be accounted for independently of portal scheduling")
     # First-time setup stays terminal; the stored-credential portal returns only through the
@@ -3953,7 +3961,7 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
     if boot.count("provisioning_run_with_retry(config_store);") != 2:
         raise AssertionError("the boot must recover both missing-WiFi Ethernet and stored-WiFi failures")
     wired_start = boot.find("if (!on_wire && ssid.empty()) {")
-    wifi_start = boot.find("const bool wifi_proven = !on_wire && tk::net_start_wifi(ssid.c_str(), password.c_str(), cfg_blob.wifi_rollback_active);")
+    wifi_start = boot.find("const tk::WifiStartResult wifi_start = on_wire ? tk::WifiStartResult::DeferredToEthernet : tk::net_start_wifi(ssid.c_str(), password.c_str(), cfg_blob.wifi_rollback_active);")
     wired_recovery = boot[wired_start:wifi_start]
     for token in ("provisioning_run_with_retry(config_store);", "on_wire = tk::net_kind() == tk::NetLink::Eth;"):
         if wired_start < 0 or token not in wired_recovery:
@@ -3962,6 +3970,9 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
     require_before("stored-credential WiFi failure takes the retrying portal", wifi_boot,
                    "if (!on_wire && !wifi_proven) {",
                    "provisioning_run_with_retry(config_store);")
+    require_before("WiFi rollback checks Ethernet deferral before rolling back", wifi_boot,
+                   "tk::wifi_boot_fallback(wifi_start, tk::net_is_up(), cfg_blob.wifi_rollback_active)",
+                   "if (fallback == tk::WifiBootFallback::RollbackAndReboot)")
     if "if (tk::wifi_trial_can_commit(wifi_proven, rollback_unpersisted) && cfg_blob.wifi_rollback_active) {" not in wifi_boot:
         raise AssertionError("trial backup commit must require proven WiFi and persisted rollback state")
     unpersisted = wifi_boot.find("} else if (rollback_unpersisted) {")
@@ -4299,7 +4310,7 @@ def require_ble_callback_lock_contract(ble_source: str) -> None:
         },
         "on_scan_timeout": {
             "ESP_LOGD", "cancel_scan_locked_", "esp_timer_start_once", "has_gap_link_", "intent",
-            "load", "manual_discovery_timeout_may_cancel",
+            "load", "manual_discovery_timeout_may_cancel", "store",
         },
         "on_subscribe_write": {
             "ESP_LOGD", "ESP_LOGE", "ble_gattc_exchange_mtu", "connect_attempt_may_advance",
@@ -4344,12 +4355,12 @@ def require_ble_callback_lock_contract(ble_source: str) -> None:
         "on_dsc_disc": "b4514854d228e2cef2eddd18559c7fe7b566720fdcc8eb817a57bb3b0b1d7545",
         "on_gap_event": "5c1528cb23992c9e22e353cab91b0540ebf91d4b213198cae72ad5440c065340",
         "on_mtu_exchange": "28a7ad2c78f9efd5f6f9a53b31c53ec7a51c79b0c6e2431837c79f752c4dc520",
-        "on_reset": "3f02e13ba5fa83ab0b03536e060f2d87f35cb85e86ea2a9c6b8d1c1c4c5c8ca8",
-        "on_scan_timeout": "7611bc6220fd5cc504a1f6b3b0503645a304f5ee97d32c47b91b22486f1fce95",
+        "on_reset": "9d032b826877d00bb7815cfbd5a737e46a58e72846593e5078f273aa817da42c",
+        "on_scan_timeout": "e3f217f415b330542b8a52b1f0810a126fb04b9670fbdfd612ee9c23ea1696b7",
         "on_subscribe_write": "f84fe37b173118e86bdc581d914408b15d6bd19c567a786cf29358f622596e07",
         "on_svc_disc": "67043775eeefab3a0243b939b4eb34cb44ddea7b9f6513f56fa3ae30965cd606",
         "on_sync": "7c8b104bd654a1ac3a460c0764aa100d2ef356eead442851ae6729ad4b9266bc",
-        "start_scan_locked_": "dc77ea2efcace7cab37dac8b6db12eef2035190ccad8c9bd09c8b4293d049ce9",
+        "start_scan_locked_": "bc76302335fe8b6455baf2859b97c872cb6d4bf36c20ca889551994276babfeb",
         "subscribe_notify_": "315c4be89167ac13b5f5edd5c845b9da41f255498fb81e9512d7377db0fa26d2",
         "terminate_published_link_": "a1b9d947120794b86530945ee1f998942c35ff436ef9e8f1871aa0c26694ff62",
     }
@@ -6426,8 +6437,10 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         ("forced closed", "    const uint32_t lc", "    return false;\n    const uint32_t lc"),
         ("charging arm dropped", "{recent_cmd, charging_state,", "{recent_cmd, false,"),
         ("command arm dropped", "{recent_cmd, charging_state,", "{false, charging_state,"),
-        ("contact age reset before the decision",
-         "    return tk::active_window_open(", "    contact_age = 0;\n    return tk::active_window_open("),
+        ("charge age reset before the decision",
+         "    return tk::active_window_open(", "    charge_age = 0;\n    return tk::active_window_open("),
+        ("generic contact clock substituted for ChargeState clock",
+         "seconds_since_charge_state_(charge_age)", "seconds_since_contact(charge_age)"),
     ):
         if old not in window_body:
             raise AssertionError(f"active window semantic mutation did not apply: {old}")

@@ -614,7 +614,14 @@ def execute(case: Case, approved_case: str, *, observe_seconds: float = 180) -> 
     while time.monotonic() < until:
         try:
             status, ota = read_device(board, deadline=until)
-            if ota.get("boot_id") != old_ota["boot_id"]:
+            if isinstance(ota.get("boot_id"), str) and ota["boot_id"] != old_ota["boot_id"]:
+                # A reboot between /status and /ota/status can combine the old boot's /status
+                # with the new boot's /ota/status. Re-read both after observing the new boot_id
+                # and require boot_id stability across the pair before checking build or retention.
+                status, ota_confirm = read_device(board, deadline=until)
+                require(isinstance(ota_confirm.get("boot_id"), str) and ota_confirm["boot_id"] == ota["boot_id"],
+                        "boot_id changed while reading post-reboot status")
+                ota = ota_confirm
                 if ota.get("elf_sha256") != image["elf_sha256"] or status.get("version") != image["version"]:
                     raise IdentityMismatch("new boot is not the selected build; rollback or installation mismatch")
             validate_device(board, status, ota)

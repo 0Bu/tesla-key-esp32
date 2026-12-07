@@ -518,7 +518,8 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
         cfg.credentials.username = CONFIG_TESLA_MQTT_USERNAME;
     if (CONFIG_TESLA_MQTT_PASSWORD[0] != '\0')
         cfg.credentials.authentication.password = CONFIG_TESLA_MQTT_PASSWORD;
-    cfg.credentials.client_id = "teslakey_probe";
+    // Leave credentials.client_id unset so esp-mqtt derives the exact same deterministic
+    // MAC-based client ID as mqtt_ha.cpp's steady-state connection (important for per-client ACLs).
     cfg.session.keepalive     = 15;
     // One attempt, not a retry loop: this is a question, and esp-mqtt's default reconnect would
     // keep dialling a wrong broker in the background after the answer was already reported.

@@ -9,8 +9,8 @@ a trusted LAN. Use the board's IP when multiple boards share `tesla-key-esp32.lo
 | Property | Contract |
 |---|---|
 | Request | `POST /mcp`, `Content-Type: application/json`, one JSON-RPC 2.0 object, max 2 KiB |
-| Transport | Stateless, JSON replies, no SSE or session ID. `GET` returns `405` with `Allow: POST`. The `MCP-Protocol-Version` header is ignored. |
-| Revisions | `2025-06-18` and `2025-03-26`. An unsupported revision negotiates `2025-06-18`. |
+| Transport | Stateless, JSON replies, no SSE or session ID. `GET` returns `405` with `Allow: POST`. If present, `MCP-Protocol-Version` must be `2025-06-18`; invalid or unsupported values return HTTP `400`. |
+| Revisions | `2025-06-18` only (no JSON-RPC batching). Any other requested revision negotiates `2025-06-18`. |
 | Envelope | `jsonrpc` must be exactly `"2.0"`. A valid message with a string method and no ID returns `202` with an empty body and no dispatch, including id-less `tools/call`. |
 | ID | String up to 64 bytes or canonical decimal JSON integer from `-9007199254740991` to `9007199254740991`. Echoes exact decimal. Fractions, exponents, negative zero, null and other types are invalid. |
 | JSON bounds | Depth ≤16 and ≤64 values, counting root, containers and scalars. Batches, decoded duplicate keys and escaped U+0000 are invalid. |
@@ -66,7 +66,7 @@ Set the target URL before running the read-only lifecycle example.
 
 ```bash
 mcp_url='http://<ESP32-IP>/mcp'
-mcp_post() { curl -sS "$mcp_url" -H 'Content-Type: application/json' -d "$1"; }
+mcp_post() { curl -sS "$mcp_url" -H 'Content-Type: application/json' -H 'MCP-Protocol-Version: 2025-06-18' -d "$1"; }
 
 mcp_post '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{
   "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'

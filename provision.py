@@ -35,10 +35,18 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 
 DEFAULT_TIMEOUT = 15.0
+MAX_RESPONSE_BYTES = 262144
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
+SETUP_PORTAL_MARKERS = (
+    "<title>tesla-key-esp32 · setup</title>",
+    'action="/save"',
+    'name="ssid"',
+    'name="pass"',
+)
 
 
 class ProvisionError(RuntimeError):
@@ -135,6 +143,29 @@ def read_password(args: argparse.Namespace) -> str:
     return value
 
 
+def decode_response_body(raw: bytes, encoding: str, path: str) -> str:
+    norm = encoding.strip().lower()
+    if norm in ("", "identity"):
+        if len(raw) > MAX_RESPONSE_BYTES:
+            raise ProvisionError(f"{path} response exceeds {MAX_RESPONSE_BYTES} bytes")
+        return raw.decode("utf-8", "replace")
+    if norm == "gzip":
+        try:
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            decoded = decompressor.decompress(raw, MAX_RESPONSE_BYTES + 1)
+            if len(decoded) > MAX_RESPONSE_BYTES or decompressor.unconsumed_tail:
+                raise ProvisionError(f"{path} decompressed response exceeds {MAX_RESPONSE_BYTES} bytes")
+            tail = decompressor.flush()
+            if len(decoded) + len(tail) > MAX_RESPONSE_BYTES:
+                raise ProvisionError(f"{path} decompressed response exceeds {MAX_RESPONSE_BYTES} bytes")
+            if not decompressor.eof:
+                raise ProvisionError(f"{path} returned a truncated gzip response")
+            return (decoded + tail).decode("utf-8", "replace")
+        except zlib.error as error:
+            raise ProvisionError(f"{path} returned invalid gzip content: {error}") from error
+    raise ProvisionError(f"{path} returned unsupported Content-Encoding: {encoding}")
+
+
 def request(
     base_url: str,
     path: str,
@@ -157,12 +188,31 @@ def request(
     req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            return response.read().decode("utf-8", "replace"), response.headers.get_content_type()
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise ProvisionError(f"{path} response exceeds {MAX_RESPONSE_BYTES} bytes")
+            encoding = response.headers.get("Content-Encoding", "")
+            return decode_response_body(raw, encoding, path), response.headers.get_content_type()
     except urllib.error.HTTPError as error:
-        body = error.read().decode("utf-8", "replace")
+        body = error.read(4096).decode("utf-8", "replace")
         raise ProvisionError(f"{path} returned HTTP {error.code}: {body[:300]}") from error
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise ProvisionError(f"cannot reach {base_url}{path}: {error}") from error
+
+
+def is_setup_portal_html(body: str) -> bool:
+    return all(marker in body for marker in SETUP_PORTAL_MARKERS)
+
+
+def is_lan_device_status(status_body: object) -> bool:
+    return (
+        isinstance(status_body, dict)
+        and isinstance(status_body.get("version"), str)
+        and bool(status_body["version"].strip())
+        and isinstance(status_body.get("vin"), str)
+        and isinstance(status_body.get("key_present"), bool)
+        and isinstance(status_body.get("paired"), bool)
+    )
 
 
 def detect_mode(base_url: str, timeout: float) -> tuple[str, dict[str, object] | None]:
@@ -173,10 +223,18 @@ def detect_mode(base_url: str, timeout: float) -> tuple[str, dict[str, object] |
             status_body = json.loads(body)
         except json.JSONDecodeError as error:
             raise ProvisionError(f"{base_url}/status returned malformed JSON") from error
-        if isinstance(status_body, dict) and "version" in status_body:
+        if is_lan_device_status(status_body):
             return "lan", status_body
-    # In setup mode the captive handler redirects unknown paths to the HTML form.
-    return "setup", None
+        raise ProvisionError(
+            f"{base_url}/status returned unexpected JSON (not a tesla-key-esp32 device or setup portal)"
+        )
+    # In setup mode the captive handler redirects /status to the setup HTML form.
+    if content_type == "text/html" and is_setup_portal_html(body):
+        return "setup", None
+    raise ProvisionError(
+        f"{base_url}/status did not identify a tesla-key-esp32 device or setup portal "
+        "(refusing to send WiFi credentials to an unrecognized endpoint)"
+    )
 
 
 def provision_setup(base_url: str, ssid: str, password: str, vin: str, timeout: float) -> str:

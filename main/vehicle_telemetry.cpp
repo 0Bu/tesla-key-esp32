@@ -1702,11 +1702,12 @@ void VehicleController::loop_task_fn_(void* arg) {
         uint32_t now_ticks = xTaskGetTickCount();
         const uint32_t now_s = tk::uptime_seconds(static_cast<uint64_t>(esp_timer_get_time()));
         bool charging_state = false;
+        bool have_charge = false;
+        uint32_t charge_ticks = 0;
         tk::WakeSample sample = tk::WakeSample::Unknown;
         if (paired) {
             const bool conn = self->ble_connected();
             bool stopped = false;
-            uint32_t charge_ticks = 0;
             {
                 // Classify and timestamp the same sample without copying its strings.
                 tk::MutexGuard g(self->cache_mutex_);
@@ -1716,6 +1717,7 @@ void VehicleController::loop_task_fn_(void* arg) {
                                                   cs.charging_state == "Starting");
                     stopped = cs.valid && cs.charging_state == "Stopped";
                     charge_ticks = self->last_charge_ticks_.load();
+                    have_charge = self->charge_state_generation_.load() != 0;
                 }
             }
 
@@ -1739,7 +1741,6 @@ void VehicleController::loop_task_fn_(void* arg) {
             //      SOC on the wire indefinitely. Use the ChargeState-specific clock —
             //      seconds_since_contact also advances for climate/drive/tyres/closures and so
             //      cannot prove the SOC itself is current.
-            const bool have_charge = charge_ticks != 0;
             const uint32_t charge_age = have_charge ? (xTaskGetTickCount() - charge_ticks) / configTICK_RATE_HZ : 0;
             const bool stably_asleep = self->vcsec_stably_asleep_(tk::kAsleepDebounceS);
             tk::wake_poll_update(wake_poll,
@@ -1913,13 +1914,27 @@ void VehicleController::loop_task_fn_(void* arg) {
 
 // ─── Data queries ─────────────────────────────────────────────────────────────
 
+bool VehicleController::seconds_since_charge_state_(uint32_t& out) const {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const uint32_t gen1 = charge_state_generation_.load();
+        if (gen1 == 0) return false;
+        const uint32_t ticks = last_charge_ticks_.load();
+        const uint32_t gen2 = charge_state_generation_.load();
+        if (gen1 == gen2) {
+            out = (xTaskGetTickCount() - ticks) / configTICK_RATE_HZ;
+            return true;
+        }
+    }
+    return false;
+}
+
 bool VehicleController::active_window_now_(bool charging_state) const {
     const uint32_t lc = last_cmd_ticks_.load();
     const uint32_t now_ticks = xTaskGetTickCount();
     const bool recent_cmd = tk::command_is_recent(lc, now_ticks, pdMS_TO_TICKS(kActiveWindowMs));
-    uint32_t contact_age = 0;
-    const bool have_contact = seconds_since_contact(contact_age);
-    return tk::active_window_open({recent_cmd, charging_state, have_contact, contact_age});
+    uint32_t charge_age = 0;
+    const bool have_charge = seconds_since_charge_state_(charge_age);
+    return tk::active_window_open({recent_cmd, charging_state, have_charge, charge_age});
 }
 
 bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_ms*/) {
@@ -1951,10 +1966,10 @@ bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_m
     const bool charging = cached.charging_state == "Charging" ||
                           cached.charging_state == "Starting";
     const bool active_window = active_window_now_(charging);
-
     // generation is the "have sample" bit so a legitimate callback at FreeRTOS tick 0
     // is not mistaken for "never received".
-    bool have_sample_age = generation != 0;
+    const bool have_sample_age = generation != 0;
+
     uint32_t sample_age_s = have_sample_age
         ? (now - sample) / configTICK_RATE_HZ
         : 0;

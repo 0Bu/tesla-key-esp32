@@ -192,14 +192,18 @@ void net_init() {
 
 // ── WiFi station ──────────────────────────────────────────────────────────────
 
-static EventGroupHandle_t s_wifi_events;
+static std::atomic<EventGroupHandle_t> s_wifi_events{nullptr};
 static const int WIFI_CONNECTED_BIT = BIT0;
 static const int WIFI_FAIL_BIT      = BIT1;
+static const int WIFI_ETH_UP_BIT    = BIT2;
 static int s_retry_num              = 0;
 static const int MAX_RETRY          = 10;
 
 static esp_netif_t* s_sta_netif = nullptr;
 static esp_netif_t* s_sta_netif_ptr() { return s_sta_netif; }
+static esp_event_handler_instance_t s_wifi_ev_handle = nullptr;
+static esp_event_handler_instance_t s_ip_got_handle  = nullptr;
+static esp_event_handler_instance_t s_ip_lost_handle = nullptr;
 
 // The reason code of the most recent WIFI_EVENT_STA_DISCONNECTED. Written on the event task,
 // read by the boot window below — atomic, because the credential-rollback decision reads it
@@ -209,11 +213,15 @@ static std::atomic<bool> s_rollback_active{false};
 // Set once net_start_wifi() has the station running. Rejected credentials return before the
 // driver exists, and the retrying setup portal (provisioning.cpp) can only join a running one.
 static std::atomic<bool> s_sta_started{false};
+// Set when the terminal setup portal takes over the already-running WiFi driver in AP-only mode,
+// preventing late STA disconnect events from triggering esp_wifi_connect().
+static std::atomic<bool> s_sta_disarmed{false};
 
 static void wifi_event_handler(void*, esp_event_base_t base, int32_t event_id, void* data) {
     tk::StackWatchScope f135_callback_exit(tk::StackWatch::WifiEvent);
 
     try {
+      if (s_sta_disarmed.load()) return;
       if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_CONNECTED) {
@@ -222,6 +230,8 @@ static void wifi_event_handler(void*, esp_event_base_t base, int32_t event_id, v
         s_last_disco_reason.store(0);
     } else if (base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         link_down(NetLink::Wifi);
+        if (EventGroupHandle_t ev = s_wifi_events.load())
+            xEventGroupClearBits(ev, WIFI_CONNECTED_BIT);
         // Keep the reason: it is the only evidence available about WHY the association failed,
         // and the credential-rollback decision turns on the difference between "the AP refused
         // these credentials" and "the AP was not there". Stored, never acted on here — this runs
@@ -237,7 +247,8 @@ static void wifi_event_handler(void*, esp_event_base_t base, int32_t event_id, v
             // Never been online AND not in rollback grace AND the boot retry budget is spent →
             // credentials are almost certainly wrong. Stop so net_start_wifi() times out and main.cpp
             // falls back to the setup portal.
-            xEventGroupSetBits(s_wifi_events, WIFI_FAIL_BIT);
+            if (EventGroupHandle_t ev = s_wifi_events.load())
+                xEventGroupSetBits(ev, WIFI_FAIL_BIT);
         } else {
             // Still within the boot budget, OR in rollback grace period, OR we have been online before
             // (a runtime drop: router reboot, roaming, a delivered deauth). Credentials are known-good
@@ -258,27 +269,34 @@ static void wifi_event_handler(void*, esp_event_base_t base, int32_t event_id, v
         // (logic/wifi_rollback.hpp states this as the caller's obligation).
         s_last_disco_reason.store(0);
         link_up(NetLink::Wifi);
-        xEventGroupSetBits(s_wifi_events, WIFI_CONNECTED_BIT);
+        if (EventGroupHandle_t wev = s_wifi_events.load())
+            xEventGroupSetBits(wev, WIFI_CONNECTED_BIT);
+    } else if (base == IP_EVENT && event_id == IP_EVENT_STA_LOST_IP) {
+        ESP_LOGW(TAG, "WiFi DHCP lease lost");
+        link_down(NetLink::Wifi);
+        if (EventGroupHandle_t wev = s_wifi_events.load())
+            xEventGroupClearBits(wev, WIFI_CONNECTED_BIT);
       }
     } catch (...) {
         ESP_LOGE(TAG, "WiFi event callback threw; event dropped");
     }
 }
 
-bool net_start_wifi(const char* ssid, const char* password, bool rollback_pending) {
+WifiStartResult net_start_wifi(const char* ssid, const char* password, bool rollback_pending) {
     if (!ssid || !password) {
         ESP_LOGE(TAG, "WiFi credentials missing");
-        return false;
+        return WifiStartResult::Failed;
     }
     const tk::WifiCredentialError credential_error =
         tk::wifi_credentials_error(ssid, password);
     if (credential_error != tk::WifiCredentialError::None) {
         ESP_LOGE(TAG, "stored WiFi credentials rejected: %s",
                  tk::wifi_credentials_reason(credential_error));
-        return false;
+        return WifiStartResult::Failed;
     }
-    s_wifi_events = xEventGroupCreate();
-    if (!s_wifi_events) boot_fatal("WiFi event group");
+    s_wifi_events.store(xEventGroupCreate());
+    if (!s_wifi_events.load()) boot_fatal("WiFi event group");
+    s_sta_disarmed.store(false);
 
     net_init();
     s_sta_netif = esp_netif_create_default_wifi_sta();
@@ -293,13 +311,15 @@ bool net_start_wifi(const char* ssid, const char* password, bool rollback_pendin
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     net_boot_require(esp_wifi_init(&cfg), "WiFi driver initialization");
 
-    esp_event_handler_instance_t h1, h2;
     net_boot_require(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, nullptr, &h1),
+        WIFI_EVENT, ESP_EVENT_ANY_ID, wifi_event_handler, nullptr, &s_wifi_ev_handle),
         "WiFi event handler registration");
     net_boot_require(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, nullptr, &h2),
+        IP_EVENT, IP_EVENT_STA_GOT_IP, wifi_event_handler, nullptr, &s_ip_got_handle),
         "WiFi IP handler registration");
+    net_boot_require(esp_event_handler_instance_register(
+        IP_EVENT, IP_EVENT_STA_LOST_IP, wifi_event_handler, nullptr, &s_ip_lost_handle),
+        "WiFi IP-lost handler registration");
 
     wifi_config_t wifi_cfg{};
     const size_t ssid_len = strlen(ssid);
@@ -343,19 +363,28 @@ bool net_start_wifi(const char* ssid, const char* password, bool rollback_pendin
     // 41 KB) and the TCP window is enlarged (sdkconfig.defaults), clearing it in ~1-2 RTTs.
     net_boot_require(esp_wifi_set_ps(WIFI_PS_MIN_MODEM), "WiFi/BLE coexistence power mode");
 
+    if (s_eth_lease.load()) {
+        ESP_LOGI(TAG, "Ethernet lease arrived during WiFi startup — deferring to Ethernet");
+        return WifiStartResult::DeferredToEthernet;
+    }
+
     // Without a pending credential change this is the long-standing behaviour: one 30 s budget,
     // then fall back to the setup portal.
     if (!rollback_pending) {
-        EventBits_t bits = xEventGroupWaitBits(s_wifi_events,
-            WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdFALSE, pdFALSE,
+        EventBits_t bits = xEventGroupWaitBits(s_wifi_events.load(),
+            WIFI_CONNECTED_BIT | WIFI_FAIL_BIT | WIFI_ETH_UP_BIT, pdFALSE, pdFALSE,
             pdMS_TO_TICKS(tk::kWifiBootWindowS * 1000));
 
         if (bits & WIFI_CONNECTED_BIT) {
             ESP_LOGI(TAG, "WiFi connected to '%s'", ssid);
-            return true;
+            return WifiStartResult::Connected;
+        }
+        if (s_eth_lease.load()) {
+            ESP_LOGI(TAG, "Ethernet came up during WiFi boot window — deferring to Ethernet");
+            return WifiStartResult::DeferredToEthernet;
         }
         ESP_LOGE(TAG, "WiFi connection failed");
-        return false;
+        return WifiStartResult::Failed;
     }
 
     // A /set_wifi change is on trial. The deadline is REASON-AWARE, because rolling back is
@@ -370,21 +399,35 @@ bool net_start_wifi(const char* ssid, const char* password, bool rollback_pendin
     } rollback_guard;
 
     tk::RollbackWatch watch{};
-    for (int elapsed = 0;; elapsed += (int)tk::kWifiBootWindowS) {
-        EventBits_t bits = xEventGroupWaitBits(s_wifi_events,
-            WIFI_CONNECTED_BIT, pdFALSE, pdFALSE,
+    for (int elapsed = 0;;) {
+        EventBits_t bits = xEventGroupWaitBits(s_wifi_events.load(),
+            WIFI_CONNECTED_BIT | WIFI_ETH_UP_BIT, pdFALSE, pdFALSE,
             pdMS_TO_TICKS(tk::kWifiBootWindowS * 1000));
         if (bits & WIFI_CONNECTED_BIT) {
             ESP_LOGI(TAG, "WiFi connected to '%s'", ssid);
-            return true;
+            return WifiStartResult::Connected;
         }
-        const int checked = elapsed + (int)tk::kWifiBootWindowS;
+        if (s_eth_lease.load()) {
+            // WiFi retries pause once Ethernet holds a lease (PauseForEthernet); never judge
+            // stale disconnect reasons or roll back credentials while Ethernet carries the link.
+            ESP_LOGW(TAG, "Ethernet came up during WiFi credential trial — deferring trial and keeping backup");
+            return WifiStartResult::DeferredToEthernet;
+        }
+        if (bits & WIFI_ETH_UP_BIT) {
+            // Transient Ethernet flap woke this wait early and already dropped before checking;
+            // reset the auth streak and re-wait without charging a full checkpoint window.
+            watch.auth = 0;
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+        elapsed += (int)tk::kWifiBootWindowS;
+        const int checked = elapsed;
         const tk::DiscoClass cls = tk::disco_class(s_last_disco_reason.load());
-        if (tk::rollback_step(watch, cls, checked) == tk::RollbackAction::RollBack) {
+        if (tk::rollback_step_for_link(watch, cls, checked, s_eth_lease.load()) == tk::RollbackAction::RollBack) {
             ESP_LOGE(TAG, "WiFi still not up %d s after a credential change (last disconnect "
                           "reason %d) — rolling back to the previous network",
                      checked, s_last_disco_reason.load());
-            return false;
+            return WifiStartResult::Failed;
         }
         ESP_LOGW(TAG, "WiFi not up yet %d s after a credential change (last disconnect reason "
                       "%d) — still waiting before rolling back", checked,
@@ -398,6 +441,24 @@ void net_wifi_retry_station() {
 }
 
 bool net_wifi_station_started() { return s_sta_started.load(); }
+
+void net_wifi_disarm_station() {
+    s_sta_disarmed.store(true);
+    s_sta_started.store(false);
+    link_down(NetLink::Wifi);
+    if (s_ip_lost_handle) {
+        (void)esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_LOST_IP, s_ip_lost_handle);
+        s_ip_lost_handle = nullptr;
+    }
+    if (s_ip_got_handle) {
+        (void)esp_event_handler_instance_unregister(IP_EVENT, IP_EVENT_STA_GOT_IP, s_ip_got_handle);
+        s_ip_got_handle = nullptr;
+    }
+    if (s_wifi_ev_handle) {
+        (void)esp_event_handler_instance_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, s_wifi_ev_handle);
+        s_wifi_ev_handle = nullptr;
+    }
+}
 
 // ── WiFi-only readings ────────────────────────────────────────────────────────
 // Both readers require a WiFi lease, even when Ethernet carries the default route. A generic
@@ -517,6 +578,7 @@ struct EthStartupResources {
     esp_eth_netif_glue_handle_t glue = nullptr;
     bool eth_handler_registered = false;
     bool ip_handler_registered = false;
+    bool ip_lost_handler_registered = false;
     bool start_attempted = false;
     bool published = false;
 };
@@ -540,6 +602,15 @@ static bool eth_cleanup_startup(EthStartupResources& r) {
 
     // Before activation, polling/RX was never enabled. Only a confirmed teardown step permits
     // the next dependent resource to be released; any failure leaves the remaining tail intact.
+    if (r.ip_lost_handler_registered) {
+        const esp_err_t err = esp_event_handler_unregister(
+            IP_EVENT, IP_EVENT_ETH_LOST_IP, eth_event_handler);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "W5500 IP-lost handler unregister failed: %s", esp_err_to_name(err));
+            return false;
+        }
+        r.ip_lost_handler_registered = false;
+    }
     if (r.ip_handler_registered) {
         const esp_err_t err = esp_event_handler_unregister(
             IP_EVENT, IP_EVENT_ETH_GOT_IP, eth_event_handler);
@@ -768,12 +839,24 @@ static void eth_event_handler(void*, esp_event_base_t base, int32_t event_id, vo
         ESP_LOGW(TAG, "Ethernet link down");
         s_eth_link.store(false);
         link_down(NetLink::Eth);
+        if (s_eth_events) xEventGroupClearBits(s_eth_events, ETH_GOT_IP_BIT);
+        if (EventGroupHandle_t wev = s_wifi_events.load())
+            xEventGroupClearBits(wev, WIFI_ETH_UP_BIT);
         if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();
     } else if (base == IP_EVENT && event_id == IP_EVENT_ETH_GOT_IP) {
         ip_event_got_ip_t* ev = (ip_event_got_ip_t*)data;
         ESP_LOGI(TAG, "IP: " IPSTR " (eth)", IP2STR(&ev->ip_info.ip));
         link_up(NetLink::Eth);
-        xEventGroupSetBits(s_eth_events, ETH_GOT_IP_BIT);
+        if (s_eth_events) xEventGroupSetBits(s_eth_events, ETH_GOT_IP_BIT);
+        if (EventGroupHandle_t wev = s_wifi_events.load())
+            xEventGroupSetBits(wev, WIFI_ETH_UP_BIT);
+    } else if (base == IP_EVENT && event_id == IP_EVENT_ETH_LOST_IP) {
+        ESP_LOGW(TAG, "Ethernet DHCP lease lost");
+        link_down(NetLink::Eth);
+        if (s_eth_events) xEventGroupClearBits(s_eth_events, ETH_GOT_IP_BIT);
+        if (EventGroupHandle_t wev = s_wifi_events.load())
+            xEventGroupClearBits(wev, WIFI_ETH_UP_BIT);
+        if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();
       }
     } catch (...) {
         ESP_LOGE(TAG, "Ethernet event callback threw; event dropped");
@@ -885,6 +968,14 @@ bool net_start_eth() {
         eth_startup_fatal(r, "Ethernet IP handler registration");
     }
     r.ip_handler_registered = true;
+
+    err = esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_LOST_IP,
+                                     eth_event_handler, nullptr);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Ethernet IP-lost handler registration failed: %s", esp_err_to_name(err));
+        eth_startup_fatal(r, "Ethernet IP-lost handler registration");
+    }
+    r.ip_lost_handler_registered = true;
 
     // Construction is complete.  Publish one coherent set immediately before activation: the
     // event-loop task may run a link/IP callback before esp_eth_start() returns, and that callback

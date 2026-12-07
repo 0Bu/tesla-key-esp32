@@ -2,6 +2,7 @@
 
 #include "esp_netif.h"
 #include "logic/net_link.hpp"
+#include "logic/wifi_rollback.hpp"
 
 #include <optional>
 
@@ -55,9 +56,14 @@ bool net_eth_started();
 // changes how long we wait and why (logic/wifi_rollback.hpp owns the policy), hence a
 // parameter rather than a second function.
 //
-// Returns true once an IP arrived; false when the boot window (or the reason-aware rollback
-// deadline) is spent.
-bool net_start_wifi(const char* ssid, const char* password, bool rollback_pending);
+// Returns Connected once a WiFi IP arrived, DeferredToEthernet if Ethernet took the link during
+// the probe (trial inconclusive; keep any rollback backup), or Failed when the boot window (or
+// reason-aware rollback deadline) elapsed without a lease.
+WifiStartResult net_start_wifi(const char* ssid, const char* password, bool rollback_pending);
+
+// Disarm the running WiFi station's automatic reconnect callbacks before switching the already-
+// initialized WiFi driver to the terminal AP-only setup portal (unpersisted rollback fallback).
+void net_wifi_disarm_station();
 
 // Start a station association attempt with the stored credentials, after net_start_wifi() spent
 // its boot window. The setup portal's background retry (logic/setup_portal.hpp) drives these. Once

@@ -172,6 +172,10 @@ console.error = function() {
     const feedStatus = document.getElementById("feedStatus");
     check(feedStatus && !feedStatus.classList.contains("hide") && feedStatus.textContent.includes("Device unavailable"),
           "failed status feed has a visible accessible notice");
+    render({paired: true, last_seen_s: 0, vehicle: {status: "Stopped", soc: 40}});
+    const offlineButton = document.querySelector("#hicon button");
+    check(offlineButton && offlineButton.disabled, "failed status feed disables the charging button");
+    feedOk = true; feedStale = false; chargeRefreshNeeded = false;
 
 
     toast('<img src=x onerror="console.error(1)">', "err");
@@ -477,6 +481,7 @@ console.error = function() {
       for (const cause of ["vehicle not reachable", "response timed out", "already_set"]) {
         const requests = [];
         const reason = "command outcome unknown; command may have executed; " + cause;
+        feedOk = true; feedStale = false; chargeRefreshNeeded = false;
         state = {vin: "TESTVIN0000000001", vehicle: {status, soc: 40}};
         window.fetch = async function(url, options) {
           requests.push({url, options});
@@ -492,8 +497,12 @@ console.error = function() {
         check(requests.length === 1 && requests[0].options.method === "POST",
               "uncertain charge sends exactly one command request");
         check(!chgBusy, "uncertain charge releases its UI busy state");
+        check(chargeRefreshNeeded === true, "uncertain charge requires fresh status before retrying");
+        await toggleCharge();
+        check(requests.length === 1, "uncertain charge blocks duplicate POST before fresh status");
       }
     }
+    chargeRefreshNeeded = false;
     window.fetch = offlineFetch;
     poll = originalPoll;
 
@@ -551,7 +560,7 @@ KEYBOARD_SETUP = r'''(()=>{
   }
   if(document.querySelector("[data-ui-focus],[data-ui-focus-visible],[data-ui-hover]"))
     throw Error("emulated state attribute remains");
-  feedOk=true; document.getElementById("feedStatus").classList.add("hide");
+  feedOk=true; feedStale=false; chargeRefreshNeeded=false; document.getElementById("feedStatus").classList.add("hide");
   render({paired:true,last_seen_s:0,vehicle:{status:"Charging",soc:42,power:11,amps:16},
     tele:{climate:{cop:"FanOnly",front_defrost:true,rear_defrost:true,defrost_mode:"Max"}}});
   const button=document.querySelector("#hicon button");

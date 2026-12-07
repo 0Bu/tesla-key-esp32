@@ -305,6 +305,109 @@ class ProvisionTests(unittest.TestCase):
         self.assertIn("--open-network", stderr.getvalue())
         req.assert_not_called()
 
+    def test_auto_mode_identifies_actual_setup_portal_and_refuses_foreign_endpoints(self):
+        import gzip
+
+        setup_html = (pathlib.Path(__file__).resolve().parents[1] / "main/www/setup.html").read_text(encoding="utf-8")
+
+        class FakeHeaders:
+            def __init__(self, content_type, encoding=""):
+                self._ct = content_type
+                self._enc = encoding
+
+            def get_content_type(self):
+                return self._ct
+
+            def get(self, key, default=""):
+                if key.lower() == "content-encoding":
+                    return self._enc
+                return default
+
+        class FakeResponse:
+            def __init__(self, payload, content_type, encoding=""):
+                self._stream = io.BytesIO(payload)
+                self.headers = FakeHeaders(content_type, encoding)
+
+            def read(self, n=-1):
+                return self._stream.read(n)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        # Actual gzip-encoded setup.html (exact firmware Content-Encoding) is recognized as setup mode.
+        gz_setup = gzip.compress(setup_html.encode("utf-8"))
+        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(gz_setup, "text/html", "gzip")):
+            mode, status = provision.detect_mode("http://192.168.4.1", 15.0)
+        self.assertEqual((mode, status), ("setup", None))
+
+        # Plain setup.html is also accepted, and --mode lan --vin refuses it as a setup portal.
+        stderr = io.StringIO()
+        with mock.patch.object(provision, "request", return_value=(setup_html, "text/html")) as req, \
+                mock.patch("sys.stderr", stderr):
+            rc = provision.main(
+                ["--url", "http://192.168.4.1", "--mode", "lan", "--ssid", "wifi", "--open-network",
+                 "--vin", "5YJ3E1EA1JF000001"]
+            )
+        self.assertEqual(rc, 2)
+        self.assertEqual(req.call_count, 1)
+        self.assertIn("responded as a setup portal", stderr.getvalue())
+
+        # Foreign LAN JSON containing only "version" (not a tesla-key-esp32 /status) must also be refused.
+        foreign = [
+            ("<html><body><h1>Maintenance</h1></body></html>", "text/html"),
+            ("<html>Setup</html>", "text/html"),
+            ("{}", "application/json"),
+            ('{"status":"ok"}', "application/json"),
+            ('{"version":"2.3.1"}', "application/json"),
+            ('{"version":"1.6.15","vin":"5YJ3E1EA1JF000001"}', "application/json"),
+            ('{"version":123}', "application/json"),
+            ('{"version":""}', "application/json"),
+            ("[]", "application/json"),
+            ("OK", "text/plain"),
+            (setup_html, "text/plain"),
+        ]
+        # Valid tesla-key-esp32 LAN /status JSON is recognized as lan mode.
+        lan_status = json.dumps({
+            "version": "1.6.15",
+            "vin": "5YJ3E1EA1JF000001",
+            "key_present": True,
+            "paired": True,
+        })
+        with mock.patch.object(provision, "request", return_value=(lan_status, "application/json")):
+            mode, status = provision.detect_mode("http://192.0.2.10", 15.0)
+        self.assertEqual(mode, "lan")
+        self.assertEqual(status["version"], "1.6.15")
+        for body, content_type in foreign:
+            calls = []
+
+            def fake_request(base, path, **kwargs):
+                calls.append((path, kwargs))
+                return body, content_type
+
+            stderr = io.StringIO()
+            with self.subTest(content_type=content_type, body=body[:40]), \
+                    mock.patch.object(provision, "request", side_effect=fake_request), \
+                    mock.patch("sys.stdin", io.StringIO("supersecret123\n")), \
+                    mock.patch("sys.stderr", stderr):
+                rc = provision.main(
+                    ["--url", "http://192.0.2.10", "--mode", "auto", "--ssid", "HomeNet", "--password-stdin"]
+                )
+            self.assertEqual(rc, 2)
+            self.assertEqual([path for path, _ in calls], ["/status"])
+            self.assertNotIn("supersecret123", stderr.getvalue())
+
+        # Corrupted or oversized gzip responses fail closed.
+        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(b"not-gzip", "text/html", "gzip")):
+            with self.assertRaises(provision.ProvisionError):
+                provision.detect_mode("http://192.168.4.1", 15.0)
+        bomb = gzip.compress(b"A" * (provision.MAX_RESPONSE_BYTES + 1024))
+        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(bomb, "text/html", "gzip")):
+            with self.assertRaises(provision.ProvisionError):
+                provision.detect_mode("http://192.168.4.1", 15.0)
+
 
 if __name__ == "__main__":
     unittest.main()
