@@ -7,7 +7,8 @@
 - **ESP32, ESP32-S3, ESP32-C3 and ESP32-C6** need at least 4 MB flash for dual OTA. WiFi uses 2.4 GHz.
 - Classic ESP32 requires rev. v3.0 (ECO3) or newer; the web installer blocks older detected revisions,
   and the bootloader rechecks at startup if detection fails.
-- ESP32-C3 requires rev. v0.3 or newer (enforced by ESP-IDF at build/boot, not by the web installer).
+- ESP32-C3 requires rev. v0.3 or newer; the web installer blocks older detected revisions, and
+  the bootloader rechecks at startup if detection fails.
   Its 10 dBm WiFi limit mitigates [reported Super Mini startup failures](https://github.com/0Bu/tesla-key-esp32/issues/415);
   if startup fails, retain the serial log and check USB power and the antenna.
 
@@ -29,7 +30,7 @@ the setup portal. Late Ethernet can coexist with station WiFi. See
 
 ## Provision without rebuilding
 
-Use `provision.py` over HTTP to preserve NVS. A partial NVS image replaces the entire partition,
+Use `provision.py` over HTTP to preserve non-volatile storage (NVS). A partial NVS image replaces the entire partition,
 including private keys and sessions. On first boot, join `tesla-key-esp32-setup` and run the command below.
 
 ```bash
@@ -60,8 +61,9 @@ console reader and watch for the prompt. A failed storage read or active OTA pau
 Changing VIN or regenerating the key clears the old pairing. Re-saving the same VIN is a no-op.
 Connection recovery reuses the existing key. [Pairing lifecycle](ARCHITECTURE.md#pairing-lifecycle--invalidation)
 
-If identity recovery is pending (`409`) or unreadable (`503`), leave VIN blank to save network
-settings. Finish identity recovery before setting the VIN.
+If setup reports that VIN recovery is pending or unreadable, leave the VIN blank to save network
+settings first, then boot into normal firmware so automatic recovery can finish (or inspect the
+web UI and diagnostics if recovery stays paused) before setting the VIN.
 
 ## evcc
 
@@ -99,9 +101,10 @@ Never flash an unsigned local build: it cannot boot. [Verified delivery procedur
 A reviewed same-repository PR with the `signed-preview` label may offer a signed installer at
 `https://0bu.github.io/tesla-key-esp32/PR/<N>/`. Its version is `<stable>-PR-<N>` and it remains on
 the selected update channel. The preview disappears when closed, force-pushed or unlabelled.
-Preview OTA and Dev uploads still enforce numeric-core downgrade protection. A preview based on
-an older stable core cannot replace a newer Development core; use its signed USB installer for
-that case. Equal or newer preview cores can pass the version gate, subject to the normal OTA checks.
+Preview OTA updates and direct Dev uploads still block downgrading the `major.minor.patch` base
+version. A preview built on an older Release version cannot replace a newer Development version
+over OTA—use the preview's signed USB installer instead. Previews on an equal or newer base
+version follow the normal update checks.
 
 ### Update memory recovery
 
@@ -143,7 +146,7 @@ overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
 ## Troubleshooting
 
 Inspect the web UI first, then `/status`, `/diag` and `/heap` as needed. Device requests require
-access to your trusted LAN. Commands, pairing, update checks, verbose logging and artifact deletion
+access to your trusted LAN. Commands, pairing, update checks, verbose logging and clearing a crash dump
 change state; distinguish them from reading an existing log or cached status.
 
 | Symptom | Check | Next step |
@@ -158,7 +161,7 @@ change state; distinguish them from reading an existing log or cached status.
 | Command times out | BLE availability and vehicle state | Check whether the command took effect before retrying. [Command results](API.md#commands) |
 | evcc shows the car as disconnected while it is plugged in | BLE range, `link` in `/status` | Bring the device back into Bluetooth range. An unreachable car reports `charging_state: Unknown`, which evcc maps to status A until the car answers again. With a charger that reports its own status, only the vehicle card and vehicle detection change; [other chargers](API.md#evcc-integration) end the session. |
 | evcc has no SOC/current | `port: 80`, VIN, cache freshness | Inspect `.response.response.charge_state` from `vehicle_data`; active stale telemetry returns `503`. |
-| Key needs attention | `reauth`, stored session and BLE availability | Reconnection and same-key pairing run automatically. Place the NFC card on the reader and confirm a pairing prompt on the touchscreen. No firmware erase is required. |
+| Key needs attention | `/status.reauth`, stored session and BLE availability | Reconnection and same-key pairing run automatically. Place the NFC card on the reader and confirm a pairing prompt on the touchscreen. No firmware erase is required. |
 | MQTT save fails | `mqtt.error`; HTTP `400`, `502` or `503` | Check credentials, reachability or contiguous heap respectively. A failed probe saves nothing. |
 | Syslog says unreachable | Collector DNS and UDP delivery | ICMP is only advisory; a collector blocking ping may still receive logs. |
 | Restart or crash | `sys.reset_reason`, `last_crash`, `last_reboot`, heap trend | Retain evidence and match a dump to the same build's ELF before clearing it. |
@@ -175,6 +178,7 @@ while parked, asleep or waking.
 saved-key cleanup retry automatically. If an automatic first-time key save cannot be immediately
 confirmed, the device restarts once to reload the saved identity cleanly. Other mismatches stay
 paused—inspect diagnostics instead of regenerating the key. Normal pairing has no extra key-send button or notice.
+
 **Device recovery required** names the subsystem that failed during startup and indicates that vehicle services are stopped.
 Use HTTP diagnostics when available, or serial logs on early boot failures, and retain
 evidence before recovery.

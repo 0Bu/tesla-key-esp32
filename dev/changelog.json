@@ -1,1 +1,1 @@
-{"version":"1.6.15-dev.1","changelog":"v1.6.15-dev.1 — Preserve VCSEC NominalError reason and align E2E refusal checks"}
+{"version":"1.6.16-dev.3","changelog":"v1.6.16-dev.3 — Resolve 18 audit findings across provisioning, WiFi recovery, installer, BLE, OTA, MCP, and tooling\nv1.6.16-dev.3 — Verify ble.connected strictly in /status check"}
