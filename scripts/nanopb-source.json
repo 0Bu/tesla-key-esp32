@@ -1,15 +1,15 @@
 {
   "schema": 1,
-  "version": "0.4.9.1",
-  "commit": "cad3c18ef15a663e30e3e43e3a752b66378adec1",
+  "version": "0.4.9.3",
+  "commit": "93550bb52a6216a7396d0a168a42b3a88223d811",
   "repository": "https://github.com/nanopb/nanopb.git",
   "files": {
-    "pb.h": "a2ecdca9fdaeef5f4972ed983540c0d6fb0a5c402a2e0b0349d7e1bc5e188d29",
+    "pb.h": "2ad8e2f29a6a81af74a583b7fc073085cda6804c90eb17c7623aa283b52a7c65",
     "pb_common.c": "8d2ec28baaaf2b7a5e90e4cb2fa9700d21cef7f826f051a637c30b7a1e6a0516",
     "pb_common.h": "6495a691aca68d6973f2274b5dd54b74fbb57f6b019c45fff255a857fe1abcfd",
-    "pb_decode.c": "6c2fc2f357bffdb774c1d329b533e981498d58405c0b1ef066f5a87fd46b5a17",
-    "pb_decode.h": "1747746e5961de5789bcf0795588da0790cd18b2e4e706ad9c7099a0fa1cc83f",
-    "pb_encode.c": "d8dff2a1acc58683095a41b0dc3103ba46248e4a8d8c4e20f5810be04127b650",
+    "pb_decode.c": "62ef986398369f6c8b7919c199d9595cef196c58216223ef870663240acf872c",
+    "pb_decode.h": "fcac5f7680fe6e870157e4bcf34d5162bdd4fff0d7db3cad1122f2ad24a6da87",
+    "pb_encode.c": "debb0714dff8d1515b9724eae45531cad912f12028a0311fc3e2c694689e1fed",
     "pb_encode.h": "9aa00fee4ff08adf0da16e33a55be08810ea657800a648dc78f82e89c60c10cf"
   }
 }
