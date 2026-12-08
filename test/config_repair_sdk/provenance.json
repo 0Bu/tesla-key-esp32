@@ -8,8 +8,8 @@
     },
     {
       "sdkPath": "components/nvs_flash/include/nvs.h",
-      "sha256": "bc1548e1ea0c12a29b72186f4110e1d19db9073611742ef40a7f4189c9aacab1",
-      "size": 42334
+      "sha256": "0e1573b8ac7f08708b10035f1d9af26ebd4c6573b1a5efc9edd00ebefe76fe6d",
+      "size": 44029
     },
     {
       "sdkPath": "components/mbedtls/mbedtls/tf-psa-crypto/include/mbedtls/pk.h",
@@ -42,5 +42,5 @@
     "test/config_repair_sdk/driver/usb_serial_jtag.h"
   ],
   "facadeLimits": "NVS public declarations are exact. PSA/PK functions match the retained public parameter/return signatures, but fixture structures/attributes/hash are NOT SDK layouts or cryptography. UART/FreeRTOS/LL opaque data/layout/clock are passive; only the used call contracts and zero-wait arguments are exercised.",
-  "authority": "Existing esp-idf-toolchain.txt v6.1 immutable image; retained public source receipts are bound in the private author handoff, not project-local secret/device evidence."
+  "authority": "Existing esp-idf-toolchain.txt v6.1.1 immutable image; retained public source receipts are bound in the private author handoff, not project-local secret/device evidence."
 }

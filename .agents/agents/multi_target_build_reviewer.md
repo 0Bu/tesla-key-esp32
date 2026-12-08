@@ -15,7 +15,7 @@ supplied diff (or worktree diff), the relevant scripts/configuration, and existi
 
 Protect these exact contracts:
 
-- One source tree builds exactly esp32, esp32s3, esp32c3, and esp32c6 with pinned ESP-IDF v6.1.
+- One source tree builds exactly esp32, esp32s3, esp32c3, and esp32c6 with pinned ESP-IDF v6.1.1.
 - The pinned Docker wrapper retains explicit 1.5-CPU and 1800-MiB limits so a build cannot starve
   co-resident k3s/Docker services; do not treat daemon or shim defaults as the contract.
 - yoziru/tesla-ble remains v6.4.0 and the ordered repository patch series remains hash-checked and

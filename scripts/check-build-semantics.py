@@ -67,7 +67,7 @@ NANOPB_GENERATED_SOURCES = {
     "_deps/nanopb-src/" + name: digest
     for name, digest in NANOPB_PROVENANCE["files"].items() if name.endswith(".c")
 }
-# Closed ESP-IDF v6.1 C/C++ optimisation exceptions. Each filename is relative to
+# Closed ESP-IDF v6.1.1 C/C++ optimisation exceptions. Each filename is relative to
 # components/mbedtls and is bound to its exact SDK CMake object owner. These are
 # application objects, not bootloader policy. Unknown SDK crypto sources fail closed.
 SDK_CRYPTO_SIZE_RELATIVE_OBJECTS = {
@@ -295,7 +295,7 @@ SDK_CRYPTO_SIZE_ABSOLUTE_OWNERS = {
         )
     },
 }
-# PQCP is absent from IDF v6.1 mbedtls_compile_targets and retains the global -Og.
+# PQCP is absent from IDF v6.1.1 mbedtls_compile_targets and retains the global -Og.
 SDK_CRYPTO_DEBUG_RELATIVE_OBJECTS = {
     "mbedtls/tf-psa-crypto/drivers/pqcp/src/" + name:
         "esp-idf/mbedtls/mbedtls/tf-psa-crypto/drivers/pqcp/"
@@ -308,8 +308,8 @@ SDK_RISCV_LIBC_PERFORMANCE_SOURCES = {
     "src/string/strncmp.c", "src/string/strncpy.c",
 }
 
-# ESP-IDF v6.1 default full bundle: gen_crt_bundle.py over its cacrt_all.pem + cacrt_local.pem.
-X509_BUNDLE_SHA256 = "b3e27ad072b398df1404c73493e6441ef4929e523f944cc37423e0e4b86c6fb0"
+# ESP-IDF v6.1.1 default full bundle: gen_crt_bundle.py over its cacrt_all.pem (CROSS_SIGNED_VERIFY=y).
+X509_BUNDLE_SHA256 = "33e29155538b0f416f693bafca95a7f3d3dcdbfa3bb5941c71906ff097facd50"
 FORBIDDEN_FIRMWARE_FLAG_PREFIXES = (
     "-include",
     "-imacros",
@@ -1383,6 +1383,7 @@ def validate_embedded_binary_assembly(source: Path, payload: Path, symbol: str) 
         f".global _binary_{symbol}_end",
         f"_binary_{symbol}_end: /* for objcopy compatibility */",
         "",
+        ".balign 4",
         "",
         f".global {symbol}_length",
         f"{symbol}_length:",
@@ -1681,7 +1682,7 @@ def validate_generated_producer_commands(
     ca_root = idf_root / "components/mbedtls/esp_crt_bundle"
     exact("esp-idf/mbedtls/x509_crt_bundle", (
         "cd", mbedtls_build, "&&", python, str(generator), "--input",
-        str(ca_root / "cacrt_all.pem"), str(ca_root / "cacrt_local.pem"),
+        str(ca_root / "cacrt_all.pem"),
         "-q", "--max-certs", "200",
     ))
 
@@ -1748,7 +1749,7 @@ def validate_linker_script(path: Path, build_root: Path, idf_root: Path) -> None
 
 
 def validate_wl_option(token: str, build_root: Path, target: str, project_name: str = "tesla-key-esp32") -> None:
-    """Allow only the literal, non-input-bearing GNU-ld options emitted by pinned IDF 6.1."""
+    """Allow only the literal, non-input-bearing GNU-ld options emitted by pinned IDF 6.1.1."""
     # ESP-IDF 6 turns orphan sections into link errors and wraps Picolibc's stdio buffer setup;
     # the longjmp wrap is emitted for the Xtensa targets only.
     allowed = {
@@ -2064,7 +2065,7 @@ def validate_app_binary_producer(
     if min_revision_full < 0 or max_revision_full < min_revision_full:
         raise SemanticsError("target revision bounds are invalid")
 
-    # ESP-IDF 6.1 retains the legacy image-header --min-rev only for ESP32 (major revision)
+    # ESP-IDF 6.1.1 retains the legacy image-header --min-rev only for ESP32 (major revision)
     # and ESP32-C3 (minor revision), deriving both from the canonical full revision. Other
     # supported targets carry only the full min/max pair. Mirror that exact pinned producer.
     legacy_min_revision = 0
@@ -2538,6 +2539,7 @@ def self_test_build_graph_contract(repository_root: Path) -> None:
             f".global _binary_{symbol}_end",
             f"_binary_{symbol}_end: /* for objcopy compatibility */",
             "",
+            ".balign 4",
             "",
             f".global {symbol}_length",
             f"{symbol}_length:",
@@ -2554,6 +2556,12 @@ def self_test_build_graph_contract(repository_root: Path) -> None:
         rejected(
             "generated .S byte-overwrite canary",
             "bytes differ from payload",
+            lambda: validate_embedded_binary_assembly(assembly, payload, symbol),
+        )
+        assembly.write_text(assembly_text.replace(".balign 4", ".balign 4\nnop", 1), encoding="utf-8")
+        rejected(
+            "generated .S extra-assembly canary",
+            "executable/extra assembly",
             lambda: validate_embedded_binary_assembly(assembly, payload, symbol),
         )
         assembly.write_text(assembly_text, encoding="utf-8")

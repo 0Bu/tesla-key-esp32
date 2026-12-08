@@ -18,10 +18,10 @@ from collections.abc import Callable
 
 TARGETS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
 TOOLCHAIN = (
-    "v6.1@sha256:"
-    "81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c\n"
+    "v6.1.1@sha256:"
+    "2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91\n"
 )
-IDF_VERSION = "6.1.0"
+IDF_VERSION = "6.1.1"
 TESLA_GIT = "https://github.com/yoziru/tesla-ble.git"
 TESLA_VERSION = "v6.4.0"
 TESLA_RESOLVED_COMMIT = "67ec5c7ff8cf14664d76810d9f8e3fb4b499387a"
@@ -31,7 +31,7 @@ LOCK_MANIFEST_HASH = "0e8d78f655968d12e68fb85d537db7097895c05267c1fa93148a1c7e7b
 # links (the host builds its builtin software drivers; the firmware sends AES-GCM through the ESP PSA
 # driver). Its literal must equal this pin, and inside the pinned image (--idf-path) so must ESP-IDF's
 # mbedtls submodule, so an IDF bump cannot leave that proof running on stale crypto.
-MBEDTLS_COMMIT = "a2b32072ea898afc1ed5b6caf6931e36028c91d6"
+MBEDTLS_COMMIT = "ce3f3485a121c100f58f36d700cb35b060f6e866"
 HARNESS_SCRIPT = "scripts/test-tesla-ble-harness.sh"
 IDF_MBEDTLS_SUBMODULE = "components/mbedtls/mbedtls"
 
@@ -41,12 +41,12 @@ IDF_MBEDTLS_SUBMODULE = "components/mbedtls/mbedtls"
 FILE_DIGESTS = {
     "scripts/nanopb-source.json": "9796c1535651f23ad95022b28781903ab38316b436b8a16188085db48a836123",
     "scripts/tesla-ble-patch-state.json": "a3122f023a5d43136248341617a8721b3009c76948cdf607ebf2194b863d89ae",
-    "esp-idf-toolchain.txt": "6ef2f1d9c15bb269430cbb4530d689022d914b12ac8610b539d4ac00d148d84f",
+    "esp-idf-toolchain.txt": "af38d16f1d3fb2acb3e3e7dc02bc158a4b2ca69c26ed0c926aff3389dc8546c9",
     "main/idf_component.yml": "fbc1dea4cc05e43e7092587d764d37029d51ab1e615c1c010d17b699794648e8",
-    "dependencies.lock.esp32": "17b234355d87f6c1a159ad1f324f91c4c65ba2bec01e01bfa5677338af7e43f0",
-    "dependencies.lock.esp32s3": "4845e25d99ae8bcfa9d09251c20eebb7b96321a77709dfdb7578dab6159ed5b1",
-    "dependencies.lock.esp32c3": "4e62cbf3c5ae844699bd7021bc0946a495a0c2c91be1ff2c20bcc03c3e032021",
-    "dependencies.lock.esp32c6": "bea15972b0b43531f76a4cc9590c3c94cef2169237263b89bded7d10be78405e",
+    "dependencies.lock.esp32": "5ff8fd42e6992e710cc2f8ea0441910ff00b0aab577bd7e795f3ecf08ebc12b1",
+    "dependencies.lock.esp32s3": "acb6e58ceb4d16b14d99cfa8c875563df9b06aa8b3bf5af2d50a9e326af741b9",
+    "dependencies.lock.esp32c3": "8efaa13da3638f561b6286805ab2a4f53d55bdfc8929c340fb7ee11bbe568532",
+    "dependencies.lock.esp32c6": "9c3a5cdb97e008597d64858f55762a77cedb59fc9b8aaab613afdca1d59c50be",
 }
 PATCH_INVENTORY = (
     (
@@ -249,7 +249,7 @@ def validate(root: Path) -> None:
 
     toolchain_data = read_regular(root / "esp-idf-toolchain.txt")
     require(decode(toolchain_data, "esp-idf-toolchain.txt") == TOOLCHAIN,
-            "esp-idf-toolchain.txt must pin exact ESP-IDF v6.1 and image digest")
+            "esp-idf-toolchain.txt must pin exact ESP-IDF v6.1.1 and image digest")
 
     manifest_data = read_regular(root / "main/idf_component.yml")
     manifest_text = decode(manifest_data, "main/idf_component.yml")
@@ -511,10 +511,10 @@ def self_test(root: Path) -> None:
         return lambda fixture: mutate_text(fixture / relative, old, new)
 
     mutations: tuple[tuple[str, Callable[[Path], None], str], ...] = (
-        ("toolchain-version", text("esp-idf-toolchain.txt", "v6.1", "v6.0"),
-         "exact ESP-IDF v6.1"),
-        ("toolchain-image", text("esp-idf-toolchain.txt", "81893", "91893"),
-         "exact ESP-IDF v6.1"),
+        ("toolchain-version", text("esp-idf-toolchain.txt", "v6.1.1", "v6.0"),
+         "exact ESP-IDF v6.1.1"),
+        ("toolchain-image", text("esp-idf-toolchain.txt", "2b4f9", "3b4f9"),
+         "exact ESP-IDF v6.1.1"),
         ("manifest-version", text("main/idf_component.yml", f'version: "{TESLA_VERSION}"',
                                   'version: "v6.3.0"'), f"{TESLA_VERSION} Git contract"),
         ("manifest-git", text("main/idf_component.yml", TESLA_GIT,
@@ -532,7 +532,7 @@ def self_test(root: Path) -> None:
         ("lock-target", text("dependencies.lock.esp32c6", "target: esp32c6",
                              "target: esp32c5"), "lock target must be exactly"),
         ("lock-idf", text("dependencies.lock.esp32s3", f"version: {IDF_VERSION}\n",
-                          "version: 6.1.1\n"), "resolved ESP-IDF version"),
+                          "version: 6.1.0\n"), "resolved ESP-IDF version"),
         ("component-commit", text("dependencies.lock.esp32c3",
                                   "d61a590e07e0df4c66e7ac43feeceb0f1e0866f9", "1" * 40),
          "espressif/mdns resolved commit"),
@@ -642,7 +642,7 @@ def main() -> int:
         return 1
     print(
         "dependency-contract: PASS "
-        f"(ESP-IDF v6.1, {len(TARGETS)} locks, tesla-ble {TESLA_VERSION}, "
+        f"(ESP-IDF v6.1.1, {len(TARGETS)} locks, tesla-ble {TESLA_VERSION}, "
         f"{len(ESPRESSIF_COMPONENTS)} Espressif Git + "
         f"{len(ESPRESSIF_REGISTRY_COMPONENTS)} registry components, "
         f"{len(PATCH_INVENTORY)} patches"

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Extract the complete shipped Ethernet cleanup and caller bodies for passive host tests.
 
-The doubles model reviewed IDF v6.1/W5500 failure ordering, not SDK ABI or RTOS quiescence.
+The doubles model reviewed IDF v6.1.1/W5500 failure ordering, not SDK ABI or RTOS quiescence.
 Changing either pinned source requires reviewing that model before updating these admissions.
 """
 
@@ -13,7 +13,7 @@ import re
 import runpy
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOLCHAIN = "v6.1@sha256:81893c71bb5e570088901f21def8684c25cd2a9020281bd01b843a7655edb18c"
+TOOLCHAIN = "v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91"
 W5500 = "1f19456ec90b60424583a4138c075a78e1ab2297"
 
 

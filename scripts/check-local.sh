@@ -78,7 +78,7 @@ check_protocol_and_policy() {
   scripts/test-tesla-ble-harness.sh --require-all
   scripts/ci-build-all.sh --self-test
   python3 scripts/check-sdkconfig-defaults.py --self-test
-  test "$(scripts/idf-version.sh)" = v6.1
+  test "$(scripts/idf-version.sh)" = v6.1.1
   scripts/test-pr-gates.sh
 }
 

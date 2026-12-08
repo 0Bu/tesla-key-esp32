@@ -1,7 +1,7 @@
 {
   "scope": "Unmodified pinned public SDK CRC/query bodies against explicit passive host type/I/O bridge. Not a bootloader, scheduler, SDK flash-write or device test.",
-  "toolchainFileSha256": "6ef2f1d9c15bb269430cbb4530d689022d914b12ac8610b539d4ac00d148d84f",
-  "fixtureSha256": "2f609fdaa860f336a1fe5d658be877b0d1307e605d356fde8225d3f6a3d54897",
+  "toolchainFileSha256": "af38d16f1d3fb2acb3e3e7dc02bc158a4b2ca69c26ed0c926aff3389dc8546c9",
+  "fixtureSha256": "1c3ea2c572eb6db840b839ac9d0bbc9ba2ad065e592401bd778d7da94c48d2b2",
   "sourceFiles": {
     "components/esp_rom/patches/esp_rom_crc.c": "e2c882fb507b8ba1d646235efcc7a5944524a3066e9d0a9bb282cc31354d7ff6",
     "components/bootloader_support/src/bootloader_common_loader.c": "c8042255ded92f8b756ad211a2b1a5b3096921e877f7fc3f9ddaa1169b0c7453",

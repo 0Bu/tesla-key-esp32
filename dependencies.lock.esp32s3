@@ -42,7 +42,7 @@ dependencies:
   idf:
     source:
       type: idf
-    version: 6.1.0
+    version: 6.1.1
   yoziru/tesla-ble:
     component_hash: 31703ec6157614d0af85b799f5be7b40cc9cbeaa4e0194735add90f48da2c6a8
     dependencies:

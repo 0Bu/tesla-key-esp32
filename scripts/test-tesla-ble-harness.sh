@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Host-side integration harness test against the real yoziru/tesla-ble v6.4.0 library (with the
 # repository patch series, including the PSA port), Nanopb, and the exact Espressif Mbed TLS 4.1 /
-# TF-PSA-Crypto commit that the pinned ESP-IDF v6.1 builds into the firmware.
+# TF-PSA-Crypto commit that the pinned ESP-IDF v6.1.1 builds into the firmware.
 #
 # Runs the production helpers from main/logic/ (not copies) against the real library:
 # - B1: tk::build_ble_tx_frame / tk::is_well_formed_ble_frame (the drive_command_runner_() TX path)
@@ -62,7 +62,7 @@ fetch_commit_or_fail() {
 
 # Exact repository-owned sources are admitted before any compiler or dependency configure effect.
 # Keep the existing Mbed TLS source/helper policy separate from Tesla/nanopb admission.
-MBEDTLS_REF="a2b32072ea898afc1ed5b6caf6931e36028c91d6"
+MBEDTLS_REF="ce3f3485a121c100f58f36d700cb35b060f6e866"
 CC="${CC:-clang}"
 CXX="${CXX:-clang++}"
 if ! command -v "$CC" >/dev/null 2>&1; then CC=gcc; fi
