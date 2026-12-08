@@ -9407,6 +9407,59 @@ def self_test_config_encode_lease_contract(parts: dict[str, str]) -> None:
         require_mutation_rejected(label, lambda mutated=mutated: require_config_encode_lease_contract(mutated))
 
 
+def require_crypto_warmup_contract(parts: dict[str, str]) -> None:
+    def body(key: str, name: str) -> str:
+        code = re.sub(r"__attribute__\(\(noinline\)\)\s*", "", normalize_preprocessor_text(parts[key]))
+        return re.sub(r"\s+", " ", function_body_in(code, name))
+    startup = body("boot", "app_main")
+    require_before("syslog before warmup", startup, "syslog_start(", "warm_crypto_runtime_();")
+    require_before("warmup before preinit heap log", startup, "warm_crypto_runtime_();", 'log_heap("preinit");')
+    require_before("warmup before safe-mode branch", startup, "warm_crypto_runtime_();", "if (safe_mode)")
+    require_before("warmup before HTTP", startup, "warm_crypto_runtime_();", "http_server_start(")
+    require_before("warmup before MQTT", startup, "warm_crypto_runtime_();", "mqtt_ha_start(")
+    require_before("warmup before BLE start", startup, "warm_crypto_runtime_();", "ble_client.start(")
+    helper = body("boot", "warm_crypto_runtime_")
+    if "tk::warm_crypto_runtime()" not in helper:
+        raise AssertionError("warm_crypto_runtime_ must delegate to tk::warm_crypto_runtime()")
+    adapter = re.sub(r"\s+", " ", normalize_preprocessor_text(parts["adapter"]))
+    for token in (
+        "PSA_KEY_ID_NULL == 0",
+        "PSA_SUCCESS == kCryptoWarmupPsaSuccess",
+        "PSA_ERROR_INVALID_SIGNATURE == kCryptoWarmupPsaInvalidSignature",
+        "heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)",
+        "heap_caps_free(ptr)",
+        "run_crypto_warmup(ops)",
+    ):
+        if token not in adapter:
+            raise AssertionError("crypto_warmup.hpp drifted from DMA-internal scratch + shared logic contract: " + token)
+
+
+def self_test_crypto_warmup_contract(parts: dict[str, str]) -> None:
+    variants = (
+        ("warmupremoved", "boot", "    warm_crypto_runtime_();", "    ;"),
+        ("warmupbeforesyslog", "boot", "    warm_crypto_runtime_();", "    ;"),
+        ("warmupaftersafemode", "boot", "    warm_crypto_runtime_();", "    ;"),
+        ("warmuphelperbypassed", "boot", "tk::warm_crypto_runtime()", "tk::CryptoWarmupResult{}"),
+        ("warmupdmaflagdropped", "adapter", "MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL", "MALLOC_CAP_8BIT"),
+        ("warmupstatusassertdropped", "adapter", "PSA_ERROR_INVALID_SIGNATURE == kCryptoWarmupPsaInvalidSignature", "true"),
+    )
+    for label, key, before, after in variants:
+        mutated = dict(parts)
+        if before not in mutated[key]:
+            raise AssertionError("crypto warmup canary did not apply: " + label)
+        if label == "warmupbeforesyslog":
+            mutated[key] = mutated[key].replace(before, after, 1).replace(
+                "    if (!syslog_start(", "    warm_crypto_runtime_();\n    if (!syslog_start(", 1
+            )
+        elif label == "warmupaftersafemode":
+            mutated[key] = mutated[key].replace(before, after, 1).replace(
+                "    if (safe_mode) {", "    if (safe_mode) { warm_crypto_runtime_();", 1
+            )
+        else:
+            mutated[key] = mutated[key].replace(before, after, 1) + "\n// decoy: " + before + "\n"
+        require_mutation_rejected(label, lambda mutated=mutated: require_crypto_warmup_contract(mutated))
+
+
 def require_long_uptime_clocks(telemetry: str, trend: str, supervisor: str) -> None:
     """PKG-13: long-lived clocks stay at their actual migrated consumers."""
     loop = scrub_cpp(function_body_in(telemetry, "loop_task_fn_"))
@@ -9722,6 +9775,9 @@ def main() -> int:
     encode_parts = {"blob": SOURCES["config_blob.cpp"], "http": SOURCES["http_config.cpp"]}
     require_config_encode_lease_contract(encode_parts)
     self_test_config_encode_lease_contract(encode_parts)
+    warmup_parts = {"boot": SOURCES["main.cpp"], "adapter": (MAIN / "crypto_warmup.hpp").read_text()}
+    require_crypto_warmup_contract(warmup_parts)
+    self_test_crypto_warmup_contract(warmup_parts)
     print(f"OK runtime C-boundary inventory ({len(tasks)} tasks, {len(callbacks)} callbacks)")
     return 0
 
