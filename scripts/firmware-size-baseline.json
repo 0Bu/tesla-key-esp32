@@ -1,51 +1,51 @@
 {
   "schemaVersion": 2,
   "baselineKind": "reviewed-maxima",
-  "toolchain": "ESP-IDF v6.1",
+  "toolchain": "ESP-IDF v6.1.1",
   "targets": {
     "esp32": {
       "memoryModel": "split",
       "staticCapacity": 124580,
-      "maxStaticUsed": 71008,
-      "maxBss": 46920,
+      "maxStaticUsed": 71248,
+      "maxBss": 47160,
       "iramCapacity": 131072,
-      "maxIramUsed": 115559,
+      "maxIramUsed": 116287,
       "maxUnsignedApp": 1638400,
-      "maxElfTotal": 1588977,
-      "maxFlashCodeAndRodata": 1450470
+      "maxElfTotal": 1594565,
+      "maxFlashCodeAndRodata": 1455330
     },
     "esp32s3": {
       "memoryModel": "unified",
       "staticCapacity": 341760,
-      "maxStaticUsed": 126551,
-      "maxBss": 34344,
+      "maxStaticUsed": 127683,
+      "maxBss": 34600,
       "iramCapacity": 16384,
       "maxIramUsed": 16384,
       "maxUnsignedApp": 1703936,
-      "maxElfTotal": 1646817,
-      "maxFlashCodeAndRodata": 1539370
+      "maxElfTotal": 1650833,
+      "maxFlashCodeAndRodata": 1542510
     },
     "esp32c3": {
       "memoryModel": "unified",
       "staticCapacity": 321296,
-      "maxStaticUsed": 133636,
-      "maxBss": 52296,
+      "maxStaticUsed": 134592,
+      "maxBss": 52536,
       "iramCapacity": 0,
       "maxIramUsed": 0,
       "maxUnsignedApp": 1769472,
-      "maxElfTotal": 1722636,
-      "maxFlashCodeAndRodata": 1642720
+      "maxElfTotal": 1727184,
+      "maxFlashCodeAndRodata": 1646548
     },
     "esp32c6": {
       "memoryModel": "unified",
       "staticCapacity": 452112,
-      "maxStaticUsed": 195182,
-      "maxBss": 56456,
+      "maxStaticUsed": 196122,
+      "maxBss": 56712,
       "iramCapacity": 0,
       "maxIramUsed": 0,
       "maxUnsignedApp": 1966080,
-      "maxElfTotal": 1951732,
-      "maxFlashCodeAndRodata": 1814466
+      "maxElfTotal": 1955994,
+      "maxFlashCodeAndRodata": 1818040
     }
   }
 }

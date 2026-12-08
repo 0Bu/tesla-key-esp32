@@ -48,7 +48,7 @@ Read task-specific contracts through the [documentation index](docs/README.md).
 
 - Targets: exactly `esp32`, `esp32s3`, `esp32c3`, `esp32c6`; never add, omit or silently skip one.
   `scripts/ci-build-all.sh` is the CI entry point.
-- `esp-idf-toolchain.txt` pins ESP-IDF **v6.1** and its container digest. Use
+- `esp-idf-toolchain.txt` pins ESP-IDF **v6.1.1** and its container digest. Use
   `scripts/idf-docker.sh`; preserve its **1.5 CPU / 1800 MiB** limits. Do not substitute host IDF.
 - `main/idf_component.yml` pins `yoziru/tesla-ble` **v6.4.0**. The ordered, hash-checked series in
   `patches/tesla-ble/` is fail-closed. Pins, patches, locks, trims, wire behavior and key compatibility

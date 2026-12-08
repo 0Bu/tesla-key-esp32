@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "baselineKind": "reviewed-large-frames",
-  "toolchain": "ESP-IDF v6.1",
+  "toolchain": "ESP-IDF v6.1.1",
   "absoluteMaxBytes": 4096,
   "reviewThresholdBytes": 256,
   "targets": {

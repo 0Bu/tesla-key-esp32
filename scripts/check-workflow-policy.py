@@ -759,7 +759,7 @@ def validate(root: Path) -> None:
     require(len(unique_contract_steps) == 1 and unique_contract_steps[0].get("run", "").strip() ==
             './scripts/ci-build-all.sh --self-test\n'
             'python3 scripts/check-sdkconfig-defaults.py --self-test\n'
-            'test "$(./scripts/idf-version.sh)" = v6.1',
+            'test "$(./scripts/idf-version.sh)" = v6.1.1',
             "build.yml:logic-harness must retain exactly the unique ESP-IDF contract checks")
     for name in ("select-release-version.sh", "report-firmware-size.py", "check-dev-pages.py",
                  "wait-pages-build.py", "generate-ota-changelog.py", "check-build-gate-contract.py"):

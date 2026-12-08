@@ -39,7 +39,7 @@ TABLE_HEADERS = {
     "sdkconfig": ["Setting", "Value", "File", "Feature ID"],
 }
 # Headers that need no matrix row: the C standard library and every sys/ header (C library,
-# esp_libc in ESP-IDF 6.1, plus lwIP's POSIX compatibility headers). C++ standard headers have
+# esp_libc in ESP-IDF 6.1.1, plus lwIP's POSIX compatibility headers). C++ standard headers have
 # neither an extension nor a directory (<array>, <cstdint>). Everything else that is not a project
 # header must be listed, so an unfamiliar ESP-IDF header cannot slip past a prefix.
 C_STANDARD = {
@@ -231,7 +231,8 @@ def validate(root: Path) -> tuple[list[str], dict[str, int]]:
     floor, managed = manifest(root)
     if floor != meta.get("idf_floor"):
         findings.append(f"main/idf_component.yml idf floor {floor!r}, matrix says {meta.get('idf_floor')!r}")
-    channel = "v" + ".".join(version.split(".")[:2])
+    parts = version.split(".")
+    channel = "v" + (".".join(parts[:2]) if len(parts) == 3 and parts[2] == "0" else version)
     if not read(root, "esp-idf-toolchain.txt").startswith(channel + "@"):
         findings.append(f"esp-idf-toolchain.txt does not pin {channel}")
     for link_version, link_target in DOCS_LINK.findall(text):
@@ -389,12 +390,12 @@ def mutations(root: Path) -> list[tuple[str | None, Mutation]]:
 
     return [
         ("metadata targets", lambda r: edit(r, doc, '"targets":["esp32",', '"targets":["esp32h2","esp32",')),
-        ("resolves ESP-IDF 6.1.1", lambda r: edit(r, "dependencies.lock.esp32c6", "    version: 6.1.0", "    version: 6.1.1")),
+        ("resolves ESP-IDF 6.1.0", lambda r: edit(r, "dependencies.lock.esp32c6", "    version: 6.1.1", "    version: 6.1.0")),
         ("idf floor", lambda r: edit(r, "main/idf_component.yml", 'idf: ">=6.1,<7.0"', 'idf: ">=6.0,<7.0"')),
-        ("does not pin v6.1", lambda r: edit(r, "esp-idf-toolchain.txt", "v6.1@", "v6.2@")),
-        ("documentation link uses v6.0", lambda r: edit(r, doc, "/en/v6.1/esp32/", "/en/v6.0/esp32/")),
-        ("unsupported target esp32h2", lambda r: edit(r, doc, "/en/v6.1/esp32s3/", "/en/v6.1/esp32h2/")),
-        ("source link uses v6.0", lambda r: edit(r, doc, "esp-idf/blob/v6.1/", "esp-idf/blob/v6.0/")),
+        ("does not pin v6.1.1", lambda r: edit(r, "esp-idf-toolchain.txt", "v6.1.1@", "v6.2@")),
+        ("documentation link uses v6.0", lambda r: edit(r, doc, "/en/v6.1.1/esp32/", "/en/v6.0/esp32/")),
+        ("unsupported target esp32h2", lambda r: edit(r, doc, "/en/v6.1.1/esp32s3/", "/en/v6.1.1/esp32h2/")),
+        ("source link uses v6.0", lambda r: edit(r, doc, "esp-idf/blob/v6.1.1/", "esp-idf/blob/v6.0/")),
         ("source link uses master", lambda r: append(r, doc, "\n[raw](https://raw.githubusercontent.com/espressif/esp-idf/master/README.md)\n")),
         ("commit link is not pinned", lambda r: append(r, doc, "\n[c](https://github.com/espressif/esp-idf/commit/0123456)\n")),
         (f"duplicate feature id {first[0]}", lambda r: edit(r, doc, f"| {second[0]} |", f"| {first[0]} |")),

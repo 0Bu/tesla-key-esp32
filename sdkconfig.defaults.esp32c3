@@ -27,3 +27,5 @@ CONFIG_BT_CTRL_BLE_MAX_ACT=3
 CONFIG_BT_NIMBLE_MSYS_2_BLOCK_COUNT=12
 # Static WiFi RX buffers (~1.6 KB each, allocated at esp_wifi_init) kept at the RX BA window. ~6 KB.
 CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+# Client-only TLS with no client certificates or eFuse DS keys; also omits DS RSA driver code.
+CONFIG_ESP_TLS_USE_DS_PERIPHERAL=n

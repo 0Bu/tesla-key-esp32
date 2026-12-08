@@ -18,7 +18,7 @@ equivalent PSA support.
 
 ## Execution
 
-Patch 0006 ports tesla-ble (v5.2.0–v6.4.0) to PSA on ESP-IDF v6.1. PSA owns P-256 key
+Patch 0006 ports tesla-ble (v5.2.0–v6.4.0) to PSA on ESP-IDF v6.1 (currently pinned at v6.1.1 / Mbed TLS 4.1.1). PSA owns P-256 key
 generation/agreement, AES-128-GCM, HMAC-SHA256, hashes, and RNG. `mbedtls_pk` still imports/exports
 legacy SEC1 PEM, preserving enrolled keys and NVS. Failed nonce generation aborts `Peer::encrypt`.
 First-boot key load and generation run with SAR-ADC entropy before the radios start.
@@ -36,7 +36,7 @@ tampered-tag refusal, VIN BLE name, legacy PEM export/reload, and the mirrored k
 not run Mbed TLS 3.6, hardware PSA drivers, or the firmware fingerprint helper. See the
 [protocol harness](../../test/README.md#logic-ble-protocol-and-presentation).
 
-The pinned v6.1 build uses registry archives for cJSON and MQTT (Git resolution of their submodules
+The pinned v6.1.1 build uses registry archives for cJSON and MQTT (Git resolution of their submodules
 hashes cache-dependent gitlink paths) and keeps IDF's component-private Mbed TLS `-Os` (historical `-Og`
 exceeded slot/policy limits on C6). [Current build inputs and flags](../DEVELOPMENT.md#build-and-evidence-contracts)
 

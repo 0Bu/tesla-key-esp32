@@ -1,6 +1,6 @@
 // Host integration harness against the real yoziru/tesla-ble v6.4.0 (with the repository patch
 // series, including the PSA port), Nanopb, and the Mbed TLS 4.1 / TF-PSA-Crypto commit that the
-// pinned ESP-IDF v6.1 builds into the firmware.
+// pinned ESP-IDF v6.1.1 builds into the firmware.
 //
 // It runs the PRODUCTION helpers from main/logic/ that the firmware itself calls, so a regression
 // in them fails here (not a copy of them):
