@@ -77,6 +77,7 @@
 #include "logic/charge_control.hpp"
 #include "logic/reset_reason.hpp"
 #include "logic/crashinfo.hpp"
+#include "logic/crypto_warmup.hpp"
 #include "logic/coredump_image.hpp"
 #include "coredump_fixture.hpp"
 #include "logic/bootlog.hpp"
@@ -12136,12 +12137,284 @@ static void test_ota_control_rmw() {
     }
 }
 
+static void test_crypto_warmup() {
+    // 1. RSA-512 DER public key & signature builders and boundary checks.
+    {
+        uint8_t der[tk::kCryptoWarmupRsaPubkeyDerBytes]{};
+        CHECK(tk::fill_crypto_warmup_rsa_pubkey_der(nullptr, sizeof(der)) == 0);
+        CHECK(tk::fill_crypto_warmup_rsa_pubkey_der(der, 0) == 0);
+        CHECK(tk::fill_crypto_warmup_rsa_pubkey_der(der, tk::kCryptoWarmupRsaPubkeyDerBytes - 1) == 0);
+        CHECK(tk::fill_crypto_warmup_rsa_pubkey_der(der, sizeof(der)) == tk::kCryptoWarmupRsaPubkeyDerBytes);
+        CHECK(der[0] == 0x30 && der[1] == 0x48); // SEQUENCE of 72 B
+        CHECK(der[2] == 0x02 && der[3] == 0x41 && der[4] == 0x00); // unsigned 64 B INTEGER
+        CHECK(der[5] == 0x80 && der[68] == 0x01); // 512-bit odd modulus (MSB & LSB set)
+        bool middle_zero = true;
+        for (size_t i = 6; i < 68; ++i) middle_zero = middle_zero && der[i] == 0x00;
+        CHECK(middle_zero);
+        CHECK(der[69] == 0x02 && der[70] == 0x03 && der[71] == 0x01 && der[72] == 0x00 && der[73] == 0x01);
+
+        uint8_t sig[tk::kCryptoWarmupRsaModulusBytes]{};
+        CHECK(tk::fill_crypto_warmup_rsa_signature(nullptr, sizeof(sig)) == 0);
+        CHECK(tk::fill_crypto_warmup_rsa_signature(sig, 0) == 0);
+        CHECK(tk::fill_crypto_warmup_rsa_signature(sig, tk::kCryptoWarmupRsaModulusBytes - 1) == 0);
+        CHECK(tk::fill_crypto_warmup_rsa_signature(sig, sizeof(sig)) == tk::kCryptoWarmupRsaModulusBytes);
+        bool prefix_zero = true;
+        for (size_t i = 0; i + 1 < sizeof(sig); ++i) prefix_zero = prefix_zero && sig[i] == 0x00;
+        CHECK(prefix_zero && sig[sizeof(sig) - 1] == 0x02);
+    }
+
+    // 2. P-256 generator constant & RSA verify status classification.
+    {
+        static constexpr uint8_t kExpectedP256G[tk::kCryptoWarmupP256PubkeyBytes] = {
+            0x04,
+            0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47,
+            0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4, 0x40, 0xf2,
+            0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0,
+            0xf4, 0xa1, 0x39, 0x45, 0xd8, 0x98, 0xc2, 0x96,
+            0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b,
+            0x8e, 0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16,
+            0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce,
+            0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+        };
+        CHECK(tk::kCryptoWarmupP256Pubkey.size() == sizeof(kExpectedP256G));
+        CHECK(std::memcmp(tk::kCryptoWarmupP256Pubkey.data(), kExpectedP256G, sizeof(kExpectedP256G)) == 0);
+    }
+    CHECK(tk::crypto_warmup_rsa_verify_exercised(tk::kCryptoWarmupPsaInvalidSignature));
+    CHECK(tk::crypto_warmup_rsa_verify_exercised(tk::kCryptoWarmupPsaSuccess));
+    for (int32_t bad : {int32_t(-1), int32_t(-134), int32_t(-135), int32_t(-141), int32_t(-147)}) {
+        CHECK(!tk::crypto_warmup_rsa_verify_exercised(bad));
+    }
+
+    // 3. Orchestration, ordering, fail-closed cleanup and failure-isolation matrix.
+    enum class FailAt {
+        None, Init, InitThrow, AllocNull, AllocThrow,
+        Sha256Err, Sha256Short, Sha256Throw,
+        Sha384Err, Sha384Short, Sha384Throw,
+        Sha1Err, Sha1Short, Sha1Throw,
+        AesImportErr, AesImportErrWithHandle, AesImportZeroId,
+        AesEncryptErr, AesEncryptShort, AesEncryptThrow, AesDestroyErr,
+        RsaImportErr, RsaImportZeroId, RsaVerifySuccess, RsaVerifyArgErr, RsaVerifyOom,
+        RsaVerifyThrow, RsaDestroyErr,
+        EccImportErr, EccImportZeroId, EccImportThrow, EccDestroyErr,
+        DestroyThrow, FreeThrow,
+    };
+    struct FakeCryptoOps {
+        FailAt fail{FailAt::None};
+        uint8_t dma_buf[tk::kCryptoWarmupShaDmaBytes]{};
+        std::string events;
+        int active_allocs{0};
+        int active_keys{0};
+        int destroy_calls{0};
+        int free_calls{0};
+        uint32_t next_key_id{1};
+
+        int32_t init() {
+            events += "I";
+            if (fail == FailAt::InitThrow) throw std::runtime_error("init");
+            return fail == FailAt::Init ? -141 : 0;
+        }
+        void* alloc_dma(size_t bytes) {
+            events += "A";
+            CHECK(bytes == tk::kCryptoWarmupShaDmaBytes);
+            if (fail == FailAt::AllocThrow) throw std::bad_alloc();
+            if (fail == FailAt::AllocNull) return nullptr;
+            std::memset(dma_buf, 0xCC, sizeof(dma_buf)); // poison to prove run_crypto_warmup zeroes it
+            ++active_allocs;
+            return dma_buf;
+        }
+        void free_dma(void* ptr) {
+            events += "F";
+            ++free_calls;
+            CHECK(ptr == dma_buf && active_allocs == 1);
+            --active_allocs;
+            if (fail == FailAt::FreeThrow) throw std::runtime_error("free");
+        }
+        int32_t hash(tk::CryptoWarmupHashAlg alg, const uint8_t* in, size_t in_len,
+                     uint8_t* out, size_t cap, size_t* out_len) {
+            CHECK(in == dma_buf && out && out_len);
+            for (size_t i = 0; i < in_len; ++i) CHECK(in[i] == 0x00);
+            if (alg == tk::CryptoWarmupHashAlg::Sha256) {
+                events += "2";
+                CHECK(in_len == tk::kCryptoWarmupShaDmaBytes && cap == 32);
+                if (fail == FailAt::Sha256Throw) throw std::runtime_error("sha256");
+                if (fail == FailAt::Sha256Err) return -147;
+                *out_len = (fail == FailAt::Sha256Short) ? 31 : 32;
+                return 0;
+            }
+            if (alg == tk::CryptoWarmupHashAlg::Sha384) {
+                events += "3";
+                CHECK(in_len == tk::kCryptoWarmupSha384Bytes && cap == 48);
+                if (fail == FailAt::Sha384Throw) throw std::runtime_error("sha384");
+                if (fail == FailAt::Sha384Err) return -147;
+                *out_len = (fail == FailAt::Sha384Short) ? 32 : 48;
+                return 0;
+            }
+            CHECK(alg == tk::CryptoWarmupHashAlg::Sha1);
+            events += "1";
+            CHECK(in_len == tk::kCryptoWarmupSha1Bytes && cap == 20);
+            if (fail == FailAt::Sha1Throw) throw std::runtime_error("sha1");
+            if (fail == FailAt::Sha1Err) return -147;
+            *out_len = (fail == FailAt::Sha1Short) ? 16 : 20;
+            return 0;
+        }
+        int32_t import_aes_gcm(const uint8_t* key, size_t key_len, uint32_t* id) {
+            events += "g";
+            CHECK(key == dma_buf && key_len == tk::kCryptoWarmupAesKeyBytes && id);
+            for (size_t i = 0; i < key_len; ++i) CHECK(key[i] == 0x00);
+            if (fail == FailAt::AesImportErr) { *id = 0; return -141; }
+            if (fail == FailAt::AesImportErrWithHandle) { *id = next_key_id++; ++active_keys; return -141; }
+            if (fail == FailAt::AesImportZeroId) { *id = 0; return 0; }
+            *id = next_key_id++;
+            ++active_keys;
+            return 0;
+        }
+        int32_t aead_gcm_encrypt(uint32_t id, const uint8_t* nonce, size_t nonce_len,
+                                 const uint8_t* plain, size_t plain_len,
+                                 uint8_t* out, size_t out_cap, size_t* out_len) {
+            events += "G";
+            CHECK(id != 0 && nonce && nonce_len == 12 && plain && plain_len == 16 &&
+                  out && out_cap == 32 && out_len);
+            if (fail == FailAt::AesEncryptThrow) throw std::runtime_error("gcm");
+            if (fail == FailAt::AesEncryptErr) return -147;
+            std::memset(out, 0xA5, out_cap); // prove later RSA hash slice remains clean
+            *out_len = (fail == FailAt::AesEncryptShort) ? 16 : 32;
+            return 0;
+        }
+        int32_t import_rsa_verify(const uint8_t* der, size_t der_len, uint32_t* id) {
+            events += "r";
+            CHECK(der == dma_buf && der_len == tk::kCryptoWarmupRsaPubkeyDerBytes &&
+                  der[0] == 0x30 && der[68] == 0x01 && id);
+            if (fail == FailAt::RsaImportErr) { *id = 0; return -135; }
+            if (fail == FailAt::RsaImportZeroId) { *id = 0; return 0; }
+            *id = next_key_id++;
+            ++active_keys;
+            return 0;
+        }
+        int32_t rsa_verify_sha256(uint32_t id, const uint8_t* hash, size_t hash_len,
+                                  const uint8_t* sig, size_t sig_len) {
+            events += "R";
+            CHECK(id != 0 && hash && hash_len == 32 && sig &&
+                  sig_len == tk::kCryptoWarmupRsaModulusBytes && sig[sig_len - 1] == 0x02);
+            for (size_t i = 0; i < hash_len; ++i) CHECK(hash[i] == 0x00);
+            if (fail == FailAt::RsaVerifyThrow) throw std::runtime_error("rsa");
+            if (fail == FailAt::RsaVerifyArgErr) return -135;
+            if (fail == FailAt::RsaVerifyOom) return -141;
+            if (fail == FailAt::RsaVerifySuccess) return tk::kCryptoWarmupPsaSuccess;
+            return tk::kCryptoWarmupPsaInvalidSignature;
+        }
+        int32_t import_p256_public(const uint8_t* pub, size_t pub_len, uint32_t* id) {
+            events += "E";
+            CHECK(pub == tk::kCryptoWarmupP256Pubkey.data() &&
+                  pub_len == tk::kCryptoWarmupP256PubkeyBytes && id);
+            if (fail == FailAt::EccImportThrow) throw std::runtime_error("ecc");
+            if (fail == FailAt::EccImportErr) { *id = 0; return -135; }
+            if (fail == FailAt::EccImportZeroId) { *id = 0; return 0; }
+            *id = next_key_id++;
+            ++active_keys;
+            return 0;
+        }
+        int32_t destroy_key(uint32_t id) {
+            events += "D";
+            ++destroy_calls;
+            CHECK(id != 0 && active_keys > 0);
+            --active_keys;
+            if (fail == FailAt::DestroyThrow) throw std::runtime_error("destroy");
+            if ((fail == FailAt::AesDestroyErr && id == 1) ||
+                (fail == FailAt::RsaDestroyErr && id == 2) ||
+                (fail == FailAt::EccDestroyErr && id == 3)) {
+                return -151;
+            }
+            return 0;
+        }
+    };
+
+    {   // Happy path: PSA init precedes scratch alloc; every primitive runs; all keys & scratch freed.
+        FakeCryptoOps ops;
+        const auto res = tk::run_crypto_warmup(ops);
+        CHECK(res.ok() && res.failed_mask == tk::kCryptoWarmupNone);
+        CHECK(ops.active_allocs == 0 && ops.active_keys == 0);
+        CHECK(ops.destroy_calls == 3 && ops.free_calls == 1);
+        CHECK(ops.events == "IA231gGDrRDEDF");
+    }
+    {   // Init failure or throw aborts before scratch allocation.
+        for (FailAt mode : {FailAt::Init, FailAt::InitThrow}) {
+            FakeCryptoOps ops;
+            ops.fail = mode;
+            const auto res = tk::run_crypto_warmup(ops);
+            CHECK(!res.ok() && res.failed_mask == tk::kCryptoWarmupInit);
+            CHECK(ops.events == "I" && ops.active_allocs == 0 && ops.active_keys == 0 &&
+                  ops.destroy_calls == 0 && ops.free_calls == 0);
+        }
+    }
+    {   // Scratch allocation failure returns cleanly without calling primitives.
+        for (FailAt mode : {FailAt::AllocNull, FailAt::AllocThrow}) {
+            FakeCryptoOps ops;
+            ops.fail = mode;
+            const auto res = tk::run_crypto_warmup(ops);
+            CHECK(!res.ok() && res.failed_mask == tk::kCryptoWarmupScratch);
+            CHECK(ops.events == "IA" && ops.active_allocs == 0 && ops.active_keys == 0 &&
+                  ops.destroy_calls == 0 && ops.free_calls == 0);
+        }
+    }
+    {   // Single-primitive and cleanup failures remain isolated, fail-closed, and single-attempt.
+        struct Case { FailAt mode; uint8_t want_mask; int want_destroys; };
+        const Case cases[] = {
+            {FailAt::Sha256Err, tk::kCryptoWarmupShaDma, 3},
+            {FailAt::Sha256Short, tk::kCryptoWarmupShaDma, 3},
+            {FailAt::Sha256Throw, tk::kCryptoWarmupShaDma, 3},
+            {FailAt::Sha384Err, tk::kCryptoWarmupSha384, 3},
+            {FailAt::Sha384Short, tk::kCryptoWarmupSha384, 3},
+            {FailAt::Sha384Throw, tk::kCryptoWarmupSha384, 3},
+            {FailAt::Sha1Err, tk::kCryptoWarmupSha1, 3},
+            {FailAt::Sha1Short, tk::kCryptoWarmupSha1, 3},
+            {FailAt::Sha1Throw, tk::kCryptoWarmupSha1, 3},
+            {FailAt::AesImportErr, tk::kCryptoWarmupAesGcm, 2},
+            {FailAt::AesImportErrWithHandle, tk::kCryptoWarmupAesGcm, 3},
+            {FailAt::AesImportZeroId, tk::kCryptoWarmupAesGcm, 2},
+            {FailAt::AesEncryptErr, tk::kCryptoWarmupAesGcm, 3},
+            {FailAt::AesEncryptShort, tk::kCryptoWarmupAesGcm, 3},
+            {FailAt::AesEncryptThrow, tk::kCryptoWarmupAesGcm, 3},
+            {FailAt::AesDestroyErr, tk::kCryptoWarmupAesGcm, 3},
+            {FailAt::RsaImportErr, tk::kCryptoWarmupRsaMpi, 2},
+            {FailAt::RsaImportZeroId, tk::kCryptoWarmupRsaMpi, 2},
+            {FailAt::RsaVerifySuccess, tk::kCryptoWarmupNone, 3},
+            {FailAt::RsaVerifyArgErr, tk::kCryptoWarmupRsaMpi, 3},
+            {FailAt::RsaVerifyOom, tk::kCryptoWarmupRsaMpi, 3},
+            {FailAt::RsaVerifyThrow, tk::kCryptoWarmupRsaMpi, 3},
+            {FailAt::RsaDestroyErr, tk::kCryptoWarmupRsaMpi, 3},
+            {FailAt::EccImportErr, tk::kCryptoWarmupEcc, 2},
+            {FailAt::EccImportZeroId, tk::kCryptoWarmupEcc, 2},
+            {FailAt::EccImportThrow, tk::kCryptoWarmupEcc, 2},
+            {FailAt::EccDestroyErr, tk::kCryptoWarmupEcc, 3},
+            {FailAt::DestroyThrow,
+             static_cast<uint8_t>(tk::kCryptoWarmupAesGcm | tk::kCryptoWarmupRsaMpi | tk::kCryptoWarmupEcc),
+             3},
+            {FailAt::FreeThrow, tk::kCryptoWarmupScratch, 3},
+        };
+        for (const auto& c : cases) {
+            FakeCryptoOps ops;
+            ops.fail = c.mode;
+            const auto res = tk::run_crypto_warmup(ops);
+            CHECK(res.failed_mask == c.want_mask);
+            CHECK(ops.active_allocs == 0 && ops.active_keys == 0);
+            CHECK(ops.destroy_calls == c.want_destroys && ops.free_calls == 1);
+            CHECK(!ops.events.empty() && ops.events.front() == 'I' && ops.events.back() == 'F');
+            // Even when an earlier primitive fails, later primitives (e.g. RSA/ECC) still execute.
+            if (c.mode == FailAt::Sha256Err || c.mode == FailAt::AesImportErr) {
+                CHECK(ops.events.find("rRD") != std::string::npos);
+                CHECK(ops.events.find("ED") != std::string::npos);
+            }
+        }
+    }
+}
+
 int main() {
     test_shared_unhealthy_restart_ledger();
     test_stack_context_logic();
     test_heap_supervision();
     test_iteration_fault();
     test_coredump_image();
+    test_crypto_warmup();
     test_uptime_rollovers();
     test_config_commit();
     test_effect_reply();

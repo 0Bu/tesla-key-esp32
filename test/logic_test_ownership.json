@@ -105,6 +105,10 @@
       "test": "test/test_logic.cpp",
       "evidence": "test_crashinfo("
     },
+    "crypto_warmup.hpp": {
+      "test": "test/test_logic.cpp",
+      "evidence": "test_crypto_warmup("
+    },
     "device_hostname.hpp": {
       "test": "test/test_logic.cpp",
       "evidence": "test_http_origin("

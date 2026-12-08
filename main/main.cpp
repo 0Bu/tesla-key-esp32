@@ -38,6 +38,7 @@
 #include "heap_supervisor.hpp"
 #include "runtime_admission.hpp"
 #include "config_blob.hpp"
+#include "crypto_warmup.hpp"
 #include "ota_update.hpp"
 #include "mqtt_ha.hpp"
 #include "syslog.hpp"
@@ -401,6 +402,19 @@ __attribute__((noinline)) static void load_config_blob_verified(NvsStorageAdapte
     }
 }
 
+// Pre-initialize ESP-IDF's lazy process-lifetime crypto locks, hardware-accelerator ISRs,
+// shared crypto GDMA channels, and PSA runtime before service tasks start. Without this,
+// the first outbound TLS handshake (e.g. GET /ota/check) allocates ~240 B of permanent IDF
+// objects at peak handshake pressure when small TLSF bins are drained, permanently bisecting
+// the main contiguous INTERNAL free block until reboot.
+__attribute__((noinline)) static void warm_crypto_runtime_() noexcept {
+    const tk::CryptoWarmupResult warmup = tk::warm_crypto_runtime();
+    if (!warmup.ok()) {
+        ESP_LOGW(TAG, "crypto pre-warm incomplete (mask=0x%02x)",
+                 static_cast<unsigned>(warmup.failed_mask));
+    }
+}
+
 extern "C" void app_main() {
     tk::StackWatchScope f135_callback_exit(tk::StackWatch::Main);
     tk::stack_watch_sample(tk::StackWatch::Main); // initial current startup task mark
@@ -617,6 +631,7 @@ extern "C" void app_main() {
     ESP_LOGI(TAG, "VIN: %s  BLE MAC: %s  Board MAC: %s", vin.c_str(),
              ble_mac.empty() ? "(scan)" : ble_mac.c_str(), board_mac_text);
 
+    warm_crypto_runtime_();
     log_heap("preinit");
 
     // Restore a strictly validated estimate only if the warm clock is unset. NTP alone

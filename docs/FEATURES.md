@@ -9,6 +9,7 @@ Architecture: [boot-loop safe mode and recovery](ARCHITECTURE.md#boot-loop-safe-
 | Feature | Where | Prevents |
 |---|---|---|
 | Shared OTA entry and confirmation recovery policy | `logic/ota_recovery_memory.hpp`, `main/ota_recovery_memory.hpp`, `main/ota_update.cpp`, `main/ota_transport.cpp`; [reference contract](ARCHITECTURE.md) | Divergent entry/confirmation decisions, retained post-check heap pinning and unsafe heap estimates |
+| Boot-time crypto, ISR and shared GDMA pre-warm | `logic/crypto_warmup.hpp`, `main/crypto_warmup.hpp`, `main/main.cpp` (`warm_crypto_runtime_`); [memory admission](ARCHITECTURE.md#ota-self-update) | Lazy IDF process-lifetime crypto allocations bisecting the contiguous INTERNAL free block during the first TLS handshake |
 | ESP32-C3, ESP32-S3 and classic esp32 INTERNAL RAM budget for OTA | `sdkconfig.defaults.esp32c3`, `sdkconfig.defaults.esp32s3`, `sdkconfig.defaults.esp32`, `main/diag_log.cpp`; [architecture](ARCHITECTURE.md#ota-self-update), [ESP-IDF matrix](ESP_IDF_MATRIX.md#used-esp-idf-and-espressif-features) | OTA refusal or rollback from fragmented INTERNAL memory |
 | ESP32-C6 flash budget for the OTA slot | `sdkconfig.defaults.esp32c6`, `sdkconfig.defaults`; [size contract](DEVELOPMENT.md#build-and-evidence-contracts), [ESP-IDF matrix](ESP_IDF_MATRIX.md#used-esp-idf-and-espressif-features) | Signed images overflowing the OTA slot |
 | Shared reset-reason capture | `main/main.cpp`, `main/diag_crash.cpp`, `logic/reset_reason.hpp` | Unattributed reboots or inconsistent reset labels |

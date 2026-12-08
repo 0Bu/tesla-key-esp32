@@ -49,6 +49,7 @@
 
 #include "logic/command_runner.hpp"
 #include "logic/session_availability.hpp"
+#include "crypto_warmup.hpp"
 #include "rtos_guard.hpp"
 #include "logic/key_rotation.hpp"
 #include "logic/rx_framing.hpp"
@@ -3452,6 +3453,53 @@ int main() {
                             kat::hex(key_id, sizeof key_id);
         expect(ok, "firmware key fingerprint (PK -> PSA -> SHA-1) equals tesla-ble's key id",
                "firmware key fingerprint diverges from tesla-ble's key id");
+    }
+    {
+        // Boot-time crypto warmup adapter against real pinned TF-PSA-Crypto:
+        // verifies SHA-256 DMA payload, SHA-384, SHA-1, AES-128-GCM, RSA-512 DER import +
+        // PKCS#1 v1.5 verify (returning PSA_ERROR_INVALID_SIGNATURE after modular exponentiation),
+        // and P-256 generator public-key import, with exact scratch release and idempotency.
+        int allocs = 0;
+        int frees = 0;
+        size_t last_alloc_bytes = 0;
+        auto alloc_fn = [&](size_t bytes) -> void* {
+            ++allocs;
+            last_alloc_bytes = bytes;
+            return std::malloc(bytes);
+        };
+        auto free_fn = [&](void* ptr) noexcept {
+            ++frees;
+            std::free(ptr);
+        };
+        bool all_ok = true;
+        constexpr int kRepeatRuns = 40; // 120 volatile key imports (> 32 PSA slots) proves zero slot leaks
+        for (int i = 0; i < kRepeatRuns; ++i) {
+            all_ok = all_ok && tk::warm_crypto_runtime_with(alloc_fn, free_fn).ok();
+        }
+        expect(all_ok && allocs == kRepeatRuns && frees == kRepeatRuns &&
+                   last_alloc_bytes == tk::kCryptoWarmupShaDmaBytes,
+               "boot crypto warmup succeeds idempotently across 40 runs without PSA key-slot or scratch leaks",
+               "boot crypto warmup failed or leaked PSA key slots/scratch against real TF-PSA-Crypto");
+
+        int oom_frees = 0;
+        const auto oom = tk::warm_crypto_runtime_with(
+            [](size_t) noexcept -> void* { return nullptr; },
+            [&](void*) noexcept { ++oom_frees; });
+        expect(!oom.ok() && oom.failed_mask == tk::kCryptoWarmupScratch && oom_frees == 0,
+               "boot crypto warmup reports scratch OOM cleanly without freeing null",
+               "boot crypto warmup mishandled scratch OOM");
+
+        int throw_frees = 0;
+        const auto free_err = tk::warm_crypto_runtime_with(
+            [](size_t bytes) -> void* { return std::malloc(bytes); },
+            [&](void* ptr) {
+                ++throw_frees;
+                std::free(ptr);
+                throw std::runtime_error("free failed");
+            });
+        expect(!free_err.ok() && free_err.failed_mask == tk::kCryptoWarmupScratch && throw_frees == 1,
+               "boot crypto warmup reports scratch free throw fail-closed without double-free",
+               "boot crypto warmup swallowed scratch free throw or double-freed");
     }
 
     {
