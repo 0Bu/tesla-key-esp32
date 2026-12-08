@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: 2015-2026 Espressif Systems (Shanghai) CO LTD
  * SPDX-License-Identifier: Apache-2.0
  *
- * Unmodified public ESP-IDF v6.1 CRC and OTA-query fragments. These run only against
+ * Unmodified public ESP-IDF v6.1.1 CRC and OTA-query fragments. These run only against
  * the explicit passive host bridge, never a device. See idf_ota_state_query.json for
  * source-image and full-file/fragment bindings. No mark-valid/write implementation.
  */

@@ -60,3 +60,5 @@ CONFIG_TESLA_ETH_SPI_CLOCK_MHZ=20
 # interrupt GPIO or a poll period (esp_eth_mac_new_w5500).
 CONFIG_TESLA_ETH_POLL_MS=10
 CONFIG_TESLA_ETH_WAIT_S=20
+# Client-only TLS with no client certificates or eFuse DS keys; also omits DS RSA driver code.
+CONFIG_ESP_TLS_USE_DS_PERIPHERAL=n

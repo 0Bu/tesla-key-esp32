@@ -244,8 +244,8 @@ def load_budget(path: pathlib.Path, target: str) -> dict[str, Any]:
         raise ValueError(f"firmware size baseline fields must be exactly {sorted(expected_top)}")
     if root.get("schemaVersion") != 2 or root.get("baselineKind") != "reviewed-maxima":
         raise ValueError("firmware size baseline must be schemaVersion 2 reviewed-maxima")
-    if root.get("toolchain") != "ESP-IDF v6.1":
-        raise ValueError("firmware size baseline must be bound to ESP-IDF v6.1")
+    if root.get("toolchain") != "ESP-IDF v6.1.1":
+        raise ValueError("firmware size baseline must be bound to ESP-IDF v6.1.1")
     targets = root.get("targets")
     if not isinstance(targets, dict) or set(targets) != set(TARGETS):
         raise ValueError("firmware size baseline must contain exactly the four supported targets")
@@ -996,7 +996,7 @@ def self_test() -> None:
                     {
                         "schemaVersion": 2,
                         "baselineKind": "reviewed-maxima",
-                        "toolchain": "ESP-IDF v6.1",
+                        "toolchain": "ESP-IDF v6.1.1",
                         "targets": {**targets, "esp32": entry},
                     }
                 ),
@@ -1060,7 +1060,7 @@ def self_test() -> None:
                 {
                     "schemaVersion": 2,
                     "baselineKind": "reviewed-maxima",
-                    "toolchain": "ESP-IDF v6.1",
+                    "toolchain": "ESP-IDF v6.1.1",
                     "targets": targets,
                 }
             )

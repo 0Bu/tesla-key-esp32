@@ -209,7 +209,7 @@ jobs:
         run: |
           ./scripts/ci-build-all.sh --self-test
           python3 scripts/check-sdkconfig-defaults.py --self-test
-          test "$(./scripts/idf-version.sh)" = v6.1
+          test "$(./scripts/idf-version.sh)" = v6.1.1
 
       # The PR-gate command matcher (tools/agent-hooks/pr-gate-lib.sh). Cheap, offline, and it
       # guards a hole that is invisible in review: an unmatched command is not a lenient

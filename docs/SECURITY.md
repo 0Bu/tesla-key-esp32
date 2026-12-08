@@ -118,7 +118,7 @@ Software TOFU reads one signature block at position zero: adding a second block 
 
 ## Enabling Flash Encryption + Secure Boot (recommended, IRREVERSIBLE)
 
-Hardware protection requires a separate per-unit migration; eFuse burns are permanent and can disable USB recovery. Read target-specific [Flash Encryption](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/security/flash-encryption.html) and [Secure Boot](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/security/secure-boot-v2.html) docs first (example `esp32s3` links; open the page for your target chip).
+Hardware protection requires a separate per-unit migration; eFuse burns are permanent and can disable USB recovery. Read target-specific [Flash Encryption](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/security/flash-encryption.html) and [Secure Boot](https://docs.espressif.com/projects/esp-idf/en/v6.1.1/esp32s3/security/secure-boot-v2.html) docs first (example `esp32s3` links; open the page for your target chip).
 
 Use release-mode encryption, hardware Secure Boot v2 and NVS encryption with a reviewed `nvs_keys` partition migration preserving NVS offsets. Prepare signed/encrypted delivery and recovery before burning eFuses—Web Serial writes plaintext and is no longer valid afterward. The stock partition table and build flow do not perform this migration.
 

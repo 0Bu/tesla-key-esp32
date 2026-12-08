@@ -1,5 +1,5 @@
 // Actual Ethernet cleanup/callers with passive SDK doubles. No SDK ABI or scheduler claim.
-// Reviewed source: ESP-IDF v6.1 esp_eth.c/esp_eth_netif_glue.c and W5500 commit
+// Reviewed source: ESP-IDF v6.1.1 esp_eth.c/esp_eth_netif_glue.c and W5500 commit
 // 1f19456ec90b60424583a4138c075a78e1ab2297, admitted by the adapter generator.
 #include <atomic>
 #include <cstdio>

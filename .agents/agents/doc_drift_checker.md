@@ -21,7 +21,7 @@ every changed fact, compare code, tests, web UI, and all documented mirrors:
 - HTTP/MCP routes, command names and bounds, status/telemetry fields, MQTT entities, UI consumers.
 - NVS namespaces/keys and the 15-character key limit; pairing/session/key lifecycle and redaction.
 - Partition offsets (NVS 0x9000/0x6000, app 0x20000, OTA slots), target/platform/suffix mappings.
-- ESP-IDF v6.1, yoziru/tesla-ble v6.4.0, the ordered fail-closed patch series, and four targets
+- ESP-IDF v6.1.1, yoziru/tesla-ble v6.4.0, the ordered fail-closed patch series, and four targets
   esp32, esp32s3, esp32c3, esp32c6. The harness MBEDTLS_REF and the dependency contract's
   MBEDTLS_COMMIT move together with the image's mbedtls submodule, and a device installed with a
   newer-IDF bootloader never receives an older-IDF app (usb-recovery refuses one).

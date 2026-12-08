@@ -9,3 +9,5 @@ CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 # hides (main/main.cpp).
 CONFIG_BT_NIMBLE_DTM_MODE_TEST=n
 CONFIG_BT_NIMBLE_PRINT_ERR_NAME=n
+# Client-only TLS with no client certificates or eFuse DS keys; also omits DS RSA driver code.
+CONFIG_ESP_TLS_USE_DS_PERIPHERAL=n
