@@ -11,8 +11,8 @@
       "iramCapacity": 131072,
       "maxIramUsed": 116287,
       "maxUnsignedApp": 1638400,
-      "maxElfTotal": 1601233,
-      "maxFlashCodeAndRodata": 1461998
+      "maxElfTotal": 1601781,
+      "maxFlashCodeAndRodata": 1462546
     },
     "esp32s3": {
       "memoryModel": "unified",
@@ -22,8 +22,8 @@
       "iramCapacity": 16384,
       "maxIramUsed": 16384,
       "maxUnsignedApp": 1703936,
-      "maxElfTotal": 1657561,
-      "maxFlashCodeAndRodata": 1549238
+      "maxElfTotal": 1658121,
+      "maxFlashCodeAndRodata": 1549798
     },
     "esp32c3": {
       "memoryModel": "unified",
@@ -33,8 +33,8 @@
       "iramCapacity": 0,
       "maxIramUsed": 0,
       "maxUnsignedApp": 1769472,
-      "maxElfTotal": 1735206,
-      "maxFlashCodeAndRodata": 1654574
+      "maxElfTotal": 1736022,
+      "maxFlashCodeAndRodata": 1655390
     },
     "esp32c6": {
       "memoryModel": "unified",
@@ -44,8 +44,8 @@
       "iramCapacity": 0,
       "maxIramUsed": 0,
       "maxUnsignedApp": 1966080,
-      "maxElfTotal": 1964088,
-      "maxFlashCodeAndRodata": 1826138
+      "maxElfTotal": 1964842,
+      "maxFlashCodeAndRodata": 1826892
     }
   }
 }
