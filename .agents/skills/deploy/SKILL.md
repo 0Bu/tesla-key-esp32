@@ -1,6 +1,6 @@
 ---
 name: deploy
-description: Verify and independently review a committed tesla-key-esp32 change locally before pushing, record the results in the PR, and squash merge the verified head. Follow the Dev build and delegate firmware acceptance on the intended USB bench to deploy-bench.
+description: Verify and independently review a committed tesla-key-esp32 change locally before pushing, record the results in the PR, and squash merge the verified head. Follow the Dev build, passively detect an unambiguous USB tesla-key-esp32 bench for acceptance via deploy-bench, and skip bench acceptance without asking when none is unambiguously attached.
 ---
 
 Invoke `$deploy`. Read [AGENTS.md](../../../AGENTS.md) first. The user's explicit invocation
@@ -18,16 +18,21 @@ acceptance on the intended test board. Production delivery belongs to [$ship](..
 The user's own `$deploy` invocation provides explicit user authorization for the current task's
 local checks, commit, push, PR creation/updates, earned gate records, independent reviews,
 canonical squash merge of the verified head, protected Dev signing/publication, and the
-delegated `$deploy-bench` USB scope (preflight, signed app-only flash, final `otadata` activation,
-and passive acceptance). Honor any narrower scope; ask only for missing target info or extra
-scope. Stable Releases, production delivery, OTA, NVS/identity changes, cluster and vehicle
-actions require separate authorization.
+delegated `$deploy-bench` USB scope (passive USB bench discovery, bounded NVS-excluding flash-header
+inspection for `tesla-key-esp32` on one unambiguous candidate, preflight, signed app-only flash,
+final `otadata` activation, and passive acceptance). For an auto-detected lone USB
+`tesla-key-esp32` board, `$deploy` also covers the local bench-isolation assumption unless private
+inventory, session context, or observed boot/runtime logs indicate a production or VIN-configured
+board in BLE range. Honor any narrower scope; ask only for missing target info or extra scope.
+Stable Releases, production delivery, OTA, NVS/identity changes, cluster and vehicle actions require
+separate authorization.
 
 Inspect status, branch, `origin/main`, merge-base and intervening changes. Preserve user changes and
 other tasks' worktrees. Stage only this change; do not reset, stash or rewrite history. If the user
-requires a bench test before merge, hand the exact candidate and the existing authorization to
-`$deploy-bench` while the PR is open. Resume only after its required acceptance. A new push
-invalidates that candidate's evidence.
+explicitly requires a bench test before merge (or explicitly requires post-merge bench acceptance),
+keep it mandatory: hand the exact candidate and the existing authorization to `$deploy-bench`,
+stopping to ask if board identity or isolation is missing, and resume only after its required
+acceptance. A new push invalidates that candidate's evidence.
 
 ## Prepare and verify the candidate
 
@@ -86,13 +91,36 @@ Capture the resulting merge commit. When convenient and clean, refresh `origin/m
 fast-forward local `main` (without overwriting dirty or unrelated work, and keeping branch
 deletion subject to its own authorization). Follow exactly its main `build` PUSH run with
 `gh run watch <run-id> --exit-status`, using the run selection in [$ship](../ship/SKILL.md).
-A red run stops completion and needs diagnosis. For a firmware deployment, pass the exact signed
-artifact from that main run to `$deploy-bench`, unless the user requested repository-only scope
-or the accepted pre-merge bench run already satisfies the requested test. If the bench is unresolved,
-finish the authorized repository phases and ask only for the missing board or isolation details. A
-missing eligible artifact or failed board, layout, or bootloader check stops the USB path. Report
-which artifact was accepted and whether it came from the PR head or the resulting main build.
+A red run stops completion and needs diagnosis.
 
-Report the PR, reviewed head, merge SHA, CI result, Dev publication and bench acceptance separately.
-Keep diagnostic evidence and other tasks' workspaces. Branch deletion or broader cleanup requires
-its own applicable authorization.
+For a firmware deployment (unless the user requested repository-only scope or an accepted pre-merge
+bench run already satisfies the requested test):
+
+- If the user **explicitly required** a bench test, pass the exact signed artifact from that main
+  run to `$deploy-bench` in direct interactive mode; if the bench is unresolved, finish the
+  authorized repository phases and ask for the missing board or isolation details.
+- Otherwise (automatic post-merge bench step), run [$deploy-bench](../deploy-bench/SKILL.md)
+  automatic USB eligibility detection first without prompting:
+  1. Perform a passive OS USB-serial scan without opening or resetting any port, applying private
+     inventory or established session identity and excluding any production/paired/non-bench board.
+     If **0** physical candidates remain or **>1** ambiguous candidates remain (not uniquely
+     narrowed to one bench), **do not probe or reset any board** — skip bench acceptance without
+     asking and record `skipped` with the reason.
+  2. If **exactly 1** physical candidate remains, run one bounded read-only, NVS-excluding `esptool`
+     inspection on that explicit `PORT` (`0x8000` partition table, `otadata`, and active boot
+     partition's first `0x70` bytes for `esp_app_desc_t` magic `0xabcd5432` and
+     `project_name == "tesla-key-esp32"` — never `nvs@0x9000/0x6000`). If the active firmware is
+     foreign (for example `daikin-altherma-esp32`) or unreadable, or the device is non-ESP32 or
+     `esptool` is unavailable, **never overwrite foreign firmware**: leave the board cleanly booted
+     (`--after hard-reset`), release serial handles, and skip bench acceptance without asking.
+  3. Once an unambiguous `tesla-key-esp32` USB bench is confirmed (and not excluded as
+     production/VIN-configured in BLE range), pass the exact signed artifact from that main run to
+     `$deploy-bench`. From confirmation onward, any missing/mismatched artifact or failed layout,
+     bootloader, flash, or acceptance check stops and reports the failure (never skip failures after
+     confirmation).
+
+Report the PR, reviewed head, merge SHA, CI result, Dev publication and bench acceptance separately
+(stating `skipped` plus the exact reason when automatic USB bench detection found no eligible
+`tesla-key-esp32` bench, or which artifact was accepted and whether it came from the PR head or the
+resulting main build). Keep diagnostic evidence and other tasks' workspaces. Branch deletion or
+broader cleanup requires its own applicable authorization.

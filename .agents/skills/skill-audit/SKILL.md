@@ -62,13 +62,20 @@ workflow scripts and [deep document owners](../../../docs/README.md), not histor
   bounded boot retries. Manual stable release is separate from main Dev publication.
 - **`$deploy`**: the user's explicit invocation authorizes its commit/push/PR/merge, protected Dev
   publication and the intended USB bench through `$deploy-bench`. Check the current-head gates,
-  canonical squash, exact-main run/artifact, and bench handoff with the existing approval. Honor a
-  narrower user scope. Production delivery, OTA, live evcc, vehicle and cluster work stay separate.
-- **`$deploy-bench`**: physical USB identity across Tesla/Daikin firmware, no probing unrelated boards,
-  direct user invocation or authorized `$deploy` handoff carries its standard USB preflight and
-  passive acceptance scope through delegated skills. Verify boot isolation, retained-layout checks,
-  app-only recovery inputs and the pairing-timestamp guard on the status read,
-  explicit port/chip and compatible retained layout, delegated signed `$flash-esp32` or published-image
+  canonical squash, exact-main run/artifact, automatic passive USB `tesla-key-esp32` bench detection
+  (skipping without asking on absent, ambiguous, excluded, or foreign-firmware boards; never
+  overwriting foreign firmware; hard-stopping after confirmation or when a bench test was
+  explicitly requested), and bench handoff with the existing approval. Honor a narrower user scope.
+  Production delivery, OTA, live evcc, vehicle and cluster work stay separate.
+- **`$deploy-bench`**: physical USB identity across Tesla/Daikin firmware, no probing unrelated or
+  ambiguous boards, direct user invocation or authorized `$deploy` handoff carries its standard USB
+  preflight and passive acceptance scope through delegated skills. Verify automatic `$deploy` mode
+  (passive single-board/inventory filter, NVS-excluding `0x8000`/`otadata`/active `esp_app_desc_t`
+  `tesla-key-esp32` check, no overwrite of foreign firmware, skip without asking when ineligible,
+  `$deploy` local bench-isolation assumption unless production/VIN evidence applies) vs. direct
+  interactive mode (explicit boot-isolation proof and Daikin cross-flash support), retained-layout
+  checks, app-only recovery inputs and the pairing-timestamp guard on the status read, explicit
+  port/chip and compatible retained layout, delegated signed `$flash-esp32` or published-image
   `$usb-recovery` steps, exact-source targeted positive/negative tests and same-board health
   evidence; separate vehicle/cluster scope.
 - **`$ci-heal`**: the user's own invocation authorizes only attested stamping and fix pushes (the
