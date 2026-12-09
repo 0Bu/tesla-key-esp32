@@ -39,7 +39,7 @@ IDF_MBEDTLS_SUBMODULE = "components/mbedtls/mbedtls"
 # dependency update changes this validator together with the lockfiles; a normal build may not
 # silently rewrite an otherwise semantically plausible lock.
 FILE_DIGESTS = {
-    "scripts/nanopb-source.json": "9796c1535651f23ad95022b28781903ab38316b436b8a16188085db48a836123",
+    "scripts/nanopb-source.json": "26afd6f5cf90f2666ade03e481554d8261c7da78870e1e1bb7429518fd009e35",
     "scripts/tesla-ble-patch-state.json": "a3122f023a5d43136248341617a8721b3009c76948cdf607ebf2194b863d89ae",
     "esp-idf-toolchain.txt": "af38d16f1d3fb2acb3e3e7dc02bc158a4b2ca69c26ed0c926aff3389dc8546c9",
     "main/idf_component.yml": "fbc1dea4cc05e43e7092587d764d37029d51ab1e615c1c010d17b699794648e8",
