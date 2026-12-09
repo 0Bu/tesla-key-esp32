@@ -16,6 +16,7 @@
 // main/logic/ at all — it is a decision with edge cases (port range, userinfo, an explicit scheme)
 // and it was previously only checkable on the device.
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
