@@ -29,6 +29,8 @@
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
 #include "esp_wifi.h"
+#include "esp_wifi_default.h"
+#include "esp_netif_defaults.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -126,6 +128,7 @@ static std::atomic<bool> s_wifi_ever_up{false};
 // while a healthy WiFi lease was still in hand.
 static std::atomic<bool> s_wifi_lease{false};
 static std::atomic<bool> s_eth_lease{false};
+static std::atomic<uint32_t> s_eth_last_loss_s{0};
 // Two 16-bit generations share one lock-free 32-bit atomic. Narrow atomic fetch_add can pull
 // in a runtime helper and consume static RAM on C3; the lane update avoids cross-lane carry.
 // A wrap could alias previous proof only after 65,536 link events without an effective sample.
@@ -194,7 +197,13 @@ static void link_up(NetLink kind) {
 
 static void link_down(NetLink kind) {
     advance_lease_generation(kind);
-    if (kind == NetLink::Eth) s_eth_lease.store(false); else s_wifi_lease.store(false);
+    if (kind == NetLink::Eth) {
+        if (s_eth_lease.load())
+            s_eth_last_loss_s.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000));
+        s_eth_lease.store(false);
+    } else {
+        s_wifi_lease.store(false);
+    }
     recompute_link();
 }
 
@@ -204,7 +213,8 @@ void net_init() {
     // Both are idempotent-by-error: provisioning_run() may already have created them on the
     // setup-AP path, and ESP_ERR_INVALID_STATE means exactly "already done".
     const char* failed_component = nullptr;
-    net_boot_require(net_init_substrate(&failed_component), failed_component);
+    const esp_err_t err = net_init_substrate(&failed_component);
+    net_boot_require(err, failed_component);
 }
 
 // ── WiFi station ──────────────────────────────────────────────────────────────
@@ -320,8 +330,11 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
     s_sta_disarmed.store(false);
 
     net_init();
-    s_sta_netif = esp_netif_create_default_wifi_sta();
+    const esp_netif_config_t sta_config = ESP_NETIF_DEFAULT_WIFI_STA();
+    s_sta_netif = esp_netif_new(&sta_config);
     if (!s_sta_netif) boot_fatal("WiFi station netif");
+    net_boot_require(esp_netif_attach_wifi_station(s_sta_netif), "WiFi station netif");
+    net_boot_require(esp_wifi_set_default_wifi_sta_handlers(), "WiFi station netif");
 
     // DHCP client hostname: set BEFORE the lease is requested so the router can register it in
     // its local DNS. Setting it later (at mDNS init, after WiFi is up) is too late — the DHCP
@@ -463,6 +476,9 @@ void net_wifi_retry_station() {
 
 bool net_wifi_station_started() { return s_sta_started.load(); }
 bool net_wifi_ever_up()         { return s_wifi_ever_up.load(); }
+
+uint32_t net_ethernet_last_loss_s() { return s_eth_last_loss_s.load(); }
+DiscoClass net_wifi_disconnect_class() { return disco_class(s_last_disco_reason.load()); }
 
 void net_wifi_enable_runtime_retry() {
     s_wifi_runtime_retry.store(true);

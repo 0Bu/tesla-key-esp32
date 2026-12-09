@@ -695,6 +695,23 @@ static OtaFetchResult http_get_to_buffer(OtaOperation& operation, const char* ur
 
 // ─── Check for a newer release ──────────────────────────────────────────────────
 
+// A published build's bootloader and app share one IDF pin. Older or custom feeds can
+// omit the bootloader; the actual image prefix is always checked before opening flash.
+static const tk::OtaIdfVersion* manifest_bootloader_idf(const cJSON* parts) noexcept {
+    for (const cJSON* part = parts->child; part; part = part->next) {
+        const auto* path = cJSON_GetObjectItemCaseSensitive(part, "path");
+        if (std::strcmp(path->valuestring, "bootloader-" CONFIG_IDF_TARGET ".bin") != 0) continue;
+        const auto* size = cJSON_GetObjectItemCaseSensitive(part, "size");
+        const auto* sha = cJSON_GetObjectItemCaseSensitive(part, "sha256");
+        tk::ota::Digest digest{};
+        if (!cJSON_IsNumber(size) || !(size->valuedouble >= 1 && size->valuedouble <= 0x8000) ||
+            size->valueint != size->valuedouble || !cJSON_IsString(sha) || !sha->valuestring ||
+            !tk::parse_ota_sha256(sha->valuestring, digest)) return nullptr;
+        return tk::ota::offered_bootloader_idf(static_cast<size_t>(size->valueint), digest);
+    }
+    return nullptr;
+}
+
 static OtaCheckResult perform_check(OtaOperation& operation, unsigned pr_number) {
     OtaCheckResult res{};
     res.target_pr = pr_number;
@@ -712,6 +729,7 @@ static OtaCheckResult perform_check(OtaOperation& operation, unsigned pr_number)
     ESP_LOGI(TAG, "checking %s (channel %s, running %s)", manifest_url,
              tk::ota_channel_name(channel), res.current.data());
 
+    const tk::OtaIdfVersion* offered_idf = nullptr;
     std::string body;
     const auto manifest_fetch = http_get_to_buffer(operation, manifest_url, body);
     if (manifest_fetch != OtaFetchResult::Ok) {
@@ -765,10 +783,18 @@ static OtaCheckResult perform_check(OtaOperation& operation, unsigned pr_number)
         res.elf_sha256 = image.elf_sha256;
         res.has_elf_sha256 = image.has_elf_sha256;
         res.image_bytes = image.bytes;
+        offered_idf = manifest_bootloader_idf(image.build_parts);
     } // Notes need only the copied version; free the tree before their body/TLS allocations.
 
     res.ok               = true;
     res.update_available = tk::is_ota_update_available(res.available.data(), res.current.data(), pr_number, channel);
+    if (res.update_available && offered_idf) {
+        if (const char* reason = tk::ota::bootloader_compatibility_error(*offered_idf)) {
+            res.ok = res.update_available = false;
+            res.reason = reason;
+            return res;
+        }
+    }
     res.reason           = res.update_available ? "update available" : "up to date";
     ESP_LOGI(TAG, "available %s — %s", res.available.data(), res.reason);
 
@@ -978,7 +1004,7 @@ static void ota_task_impl(OtaOperation& operation, const OtaCheckResult& pre) {
         }
         if (state != tk::ota::Outcome::Working) {
             set_check_error(coordinator_error_message(state, false, false,
-                                                      "download or image validation failed"),
+                                                      operation.writer.validation_error("download or image validation failed")),
                             operation.channel_state);
             return;
         }
@@ -1095,7 +1121,7 @@ static void ota_upload_impl(OtaOperation& operation) {
                             operation.channel_state, true); return;
         }
         if (!operation.coordinator.upload(operation.job.block.data(), static_cast<size_t>(count))) {
-            set_check_error(upload_error_message(operation.coordinator.outcome(), "upload validation failed"),
+            set_check_error(upload_error_message(operation.coordinator.outcome(), operation.writer.validation_error("upload validation failed")),
                             operation.channel_state, true); return;
         }
         received += static_cast<size_t>(count);

@@ -153,7 +153,7 @@ function toast(msg, type, key){
    Keep the last received frame on transport failure, but label it as unavailable. One bounded
    request is shared by interval and action refreshes so a stalled device cannot accumulate polls.
    waitReboot() has a separate post-OTA reboot detection path. */
-var statusPoll=null;
+var statusPoll=null, chargeReplyAt=null, vehicleStatusEpoch=0, vehicleStatusNeedsPoll=false;
 function chargeSampleSnapshot(s){
   if(!s) return null;
   var seq = num(s.charge_seq);
@@ -167,42 +167,56 @@ function chargeSampleSnapshot(s){
     status: status
   };
 }
-function chargeSampleIsNewer(base, s){
-  if(!base) return true;
-  var cur = chargeSampleSnapshot(s);
-  if(!cur) return true;
-  if(cur.up != null && base.up != null && cur.up < base.up) return true;
-  if(base.seq != null && cur.seq != null) return cur.seq !== base.seq;
-  if(cur.status !== base.status) return true;
-  if(base.age != null && cur.age != null){
-    if(cur.age < base.age) return true;
-    if(cur.up != null && base.up != null && (cur.up - cur.age) - (base.up - base.age) >= 2) return true;
-    return false;
+// A browser may first see a pre-command sample in its post-command poll. Anchor to the
+// first poll STARTED after the reply, then look for a measurement newer than that anchor.
+// A sample's age can also prove it was taken after the reply without waiting a second poll.
+function chargeSampleAfterReply(s,pollStartedAt){
+  var cur=chargeSampleSnapshot(s);
+  if(!cur) return false;
+  var base=chargeRefreshBaseline;
+  if(!base) chargeRefreshBaseline=cur;
+  if(!s.vehicle) return false;
+  if(base){
+    if(cur.up!=null && base.up!=null && cur.up<base.up) return true;
+    if(base.seq!=null && cur.seq!=null){
+      if(cur.seq!==base.seq) return true;
+    } else {
+      if(cur.status!==base.status) return true;
+      if(base.age!=null && cur.age!=null){
+        if(cur.age<base.age) return true;
+        if(cur.up!=null && base.up!=null && (cur.up-cur.age)-(base.up-base.age)>=2) return true;
+      }
+    }
   }
-  return true;
+  // The device rounds age down to seconds. For legacy live frames without age, `vehicle`
+  // bounds the sample to 30 whole seconds. Time the start of the fetch, never its arrival.
+  var ageUpperMs=((cur.age==null?30:cur.age)+1)*1000;
+  return pollStartedAt!=null && chargeReplyAt!=null && pollStartedAt-chargeReplyAt>ageUpperMs;
 }
-function chargeBaselineForOutcome(beforeSnap, currentState){
-  var curSnap = chargeSampleSnapshot(currentState);
-  if(beforeSnap && curSnap && chargeSampleIsNewer(beforeSnap, currentState) && curSnap.status === beforeSnap.status){
-    return curSnap;
-  }
-  return beforeSnap;
-}
-function markChargeOutcomeUnknown(baseline){
+function monotonicNow(){ return typeof performance!=='undefined'?performance.now():null; }
+function awaitChargeMeasurement(){
   chargeRefreshNeeded=true;
   chargeRefreshEpoch++;
-  chargeRefreshBaseline=(baseline!==undefined)?baseline:chargeSampleSnapshot(state);
+  chargeRefreshBaseline=null;
+  chargeReplyAt=monotonicNow();
 }
+function pauseVehicleStatus(){
+  vehicleStatusEpoch++;
+  vehicleStatusNeedsPoll=true;
+  if(state) render(state);
+}
+function vehicleStatusUnavailable(){ return feedStale || vehicleStatusNeedsPoll || isOtaFlowBusy(); }
 function poll(){
   if(statusPoll) return statusPoll;
   // OTA has its own small progress response. Avoid a second full status tree during TLS,
   // and retain the existing in-flight promise so starts can wait for its complete body.
   if(isOtaFlowBusy()) return Promise.resolve();
-  var pollEpoch=chargeRefreshEpoch;
+  var pollEpoch=chargeRefreshEpoch, statusEpoch=vehicleStatusEpoch, startedAt=monotonicNow();
   statusPoll=requestJsonWithTimeout('/status?ms='+Date.now(),{cache:'no-store'},8000)
     .then(function(s){
-      feedOk=true; feedStale=false;
-      if(chargeRefreshNeeded && pollEpoch===chargeRefreshEpoch && chargeSampleIsNewer(chargeRefreshBaseline, s)){
+      if(statusEpoch!==vehicleStatusEpoch || isOtaFlowBusy()) return;
+      feedOk=true; feedStale=false; vehicleStatusNeedsPoll=false;
+      if(chargeRefreshNeeded && pollEpoch===chargeRefreshEpoch && chargeSampleAfterReply(s,startedAt)){
         chargeRefreshNeeded=false;
         chargeRefreshBaseline=null;
       }
@@ -211,6 +225,7 @@ function poll(){
       settleWakeToast();
     })
     .catch(function(){
+      if(statusEpoch!==vehicleStatusEpoch || isOtaFlowBusy()) return;
       feedOk=false; feedStale=true;
       if(state) render(state);
       var status=$("feedStatus");
@@ -432,10 +447,15 @@ function climateStatus(c){
 // battery at/above its target and not charging → starting a charge is a no-op the car only
 // rejects as "complete". charge_limit is emitted by /status only when the car reported it, so
 // an unknown limit (field absent) leaves the start button live rather than blocking on a guess.
+function chargeLimit(v){
+  var limit=num(v && v.charge_limit);
+  return limit!=null && limit>0 && limit<=100?limit:null;
+}
 function chargeComplete(v,charging){
+  var limit=chargeLimit(v);
   var cur = (v && v.usable_soc!=null) ? v.usable_soc : (v ? v.soc : null);
   return !charging && !!v && (v.status==='Complete' ||
-    (v.charge_limit!=null && cur!=null && cur>=v.charge_limit));
+    (limit!=null && cur!=null && cur>=limit));
 }
 // Only the named gauge button invokes the primary action. The surrounding card is informational.
 var heroActFn=null;
@@ -535,7 +555,7 @@ function render(s){
     // "Charge complete" = battery reached its target and not charging; the start tap is gated
     // (the car would only reject a charge_start here as "complete"). See chargeComplete().
     var complete=chargeComplete(v,charging);
-    g={mode:charging?'charging':(complete?'complete':'soc'), pct:soc, busy:chgBusy, limit:num(v.charge_limit), glyph:(soc==null?'car':null)};
+    g={mode:charging?'charging':(complete?'complete':'soc'), pct:soc, busy:chgBusy, limit:chargeLimit(v), glyph:(soc==null?'car':null)};
     head=complete?'Charge complete':(v.status||'Idle');
     if(soc==null) sub='Battery level not reported yet';
     readings=chargeStats(v,charging)+climateStatus(s.tele&&s.tele.climate);
@@ -605,10 +625,12 @@ function render(s){
   }
   // Safe Mode stops Bluetooth and commands, so it never offers a vehicle action.
   if(safe){ act=null; busyText=null; }
-  // Stale/offline status or an unconfirmed charge command requires a fresh status before acting again.
-  if(act===toggleCharge && (feedStale || chargeRefreshNeeded)){
-    act=null;
-    busyText=feedStale?'Status offline — waiting to reconnect':'Waiting for fresh status…';
+  // Both actions need an available status feed. A settled charge command also needs a newer measurement.
+  if((act===wakeCar || act===toggleCharge) && vehicleStatusUnavailable()){
+    act=null; busyText=feedStale?'Status offline — waiting to reconnect':'Waiting for fresh status…';
+    sub=busyText;
+  } else if(act===toggleCharge && chargeRefreshNeeded){
+    act=null; busyText='Waiting for fresh charge data…';
   }
   // The gauge button's label replaces its content for screen readers, so it carries the level.
   var gm=gaugeHTML(g), levelLabel=(g.mode==='sleep'||g.mode==='waking')?' · last reported battery ':' · battery ';
@@ -766,27 +788,27 @@ function renderVerLink(){
 // tap the SOC ring to start/stop charging
 function toggleCharge(){
   if(chgBusy) return;
-  if(feedStale || chargeRefreshNeeded){
+  if(vehicleStatusUnavailable() || chargeRefreshNeeded){
     toast('Status is out of date — refreshing before sending a command', 'info', 'charge');
     return poll();
   }
   var vin=state&&state.vin; if(!vin||vin==='UNKNOWN'){ toast('No VIN configured','err'); return; }
-  var v=state&&state.vehicle, isCharging=isChargingActive(v);
+  var v=state.vehicle;
+  if(!v) return poll();
+  var isCharging=isChargingActive(v);
   // belt-and-suspenders: the start button is already disabled when complete, but never fire a
   // pointless charge_start at/above the charge limit even if this is reached another way.
   if(chargeComplete(v,isCharging)){ toast('Battery is already fully charged','info'); return; }
   var cmd=isCharging?'charge_stop':'charge_start';
-  var beforeSnap=chargeSampleSnapshot(state);
   chgBusy=true; if(state)render(state);
   toast(isCharging?'Stopping charge…':'Starting charge…', 'load', 'charge');
   return requestJsonResultWithTimeout('/api/1/vehicles/'+encodeURIComponent(vin)+'/command/'+cmd,{method:'POST'},35000)
     .then(function(res){
       var j=res.json;
-      var baseline=chargeBaselineForOutcome(beforeSnap, state);
-      if(degradedReply(j)){ markChargeOutcomeUnknown(baseline); showDegradedReply(j,'charge'); return; }
+      if(degradedReply(j)){ awaitChargeMeasurement(); showDegradedReply(j,'charge'); return; }
       if(j && j.response && typeof j.response.result === 'boolean'){
         if(j.response.result && j.response.noop){
-          markChargeOutcomeUnknown(baseline);
+          awaitChargeMeasurement();
           var noop=j.response.noop;
           toast(noop==='complete'?'Charging is already complete':
             noop==='is_charging'?'Vehicle is already charging':
@@ -795,12 +817,12 @@ function toggleCharge(){
           return;
         }
         if(j.response.result){
-          markChargeOutcomeUnknown(baseline);
+          awaitChargeMeasurement();
           toast(isCharging?'Charging stopped':'Charging started', 'ok', 'charge');
           return;
         }
         var reason=(j.response.reason)||'';
-        if(String(reason).toLowerCase().indexOf('command outcome unknown')===0) markChargeOutcomeUnknown(baseline);
+        if(String(reason).toLowerCase().indexOf('command outcome unknown')===0) awaitChargeMeasurement();
         var f=chargeFailMsg(reason, isCharging);
         toast(f.msg, f.type, 'charge');
         return;
@@ -809,13 +831,13 @@ function toggleCharge(){
         toast('Command failed (HTTP '+res.status+')', 'err', 'charge');
         return;
       }
-      markChargeOutcomeUnknown(baseline);
+      awaitChargeMeasurement();
       toast((!res.ok && res.status)
         ? 'Command outcome unknown (HTTP '+res.status+') — waiting for fresh status'
         : 'Command outcome unknown — waiting for fresh status', 'err', 'charge');
     })
     .catch(function(){
-      markChargeOutcomeUnknown(chargeBaselineForOutcome(beforeSnap, state));
+      awaitChargeMeasurement();
       toast('Command outcome unknown — waiting for fresh status', 'err', 'charge');
     })
     .then(function(){ chgBusy=false; if(state) render(state); poll(); });
@@ -1179,15 +1201,17 @@ function editSyslog(){
 function wakeStop(){ waking=false; clearTimeout(wakeTimeout); wakeToken++; }
 function wakeCar(){
   if(waking) return;
+  if(vehicleStatusUnavailable()) return poll();
   var vin=state&&state.vin;
   if(!vin||vin==='UNKNOWN'){ toast('No VIN configured','err'); return; }
+  if(state.vehicle || (state.link && state.link!=='asleep' && state.link!=='idle')) return poll();
   // ring starts spinning immediately
   waking=true;
   var tok=++wakeToken;
   if(state)render(state);
   clearTimeout(wakeTimeout);
   // safety net: stop spinning if no charge data shows up in time
-  wakeTimeout=setTimeout(function(){ if(waking && tok===wakeToken){ wakeStop(); toast('Still asleep — try again', 'info', 'wake'); poll(); } }, 90000);
+  wakeTimeout=setTimeout(function(){ if(waking && tok===wakeToken){ wakeStop(); toast('No updated awake status received', 'info', 'wake'); poll(); } }, 90000);
   toast('Waking the car…', 'load', 'wake');
   return requestJsonResultWithTimeout('/api/1/vehicles/'+encodeURIComponent(vin)+'/command/wake_up',{method:'POST'},35000)
     .then(function(res){
@@ -1333,12 +1357,13 @@ var EVCC_YAML=[
   'status:',
   '  source: http',
   '  uri: http://DEVICE_HOST/api/1/vehicles/REPLACE_WITH_VIN/vehicle_data?endpoints=charge_state',
-  '  jq: (if (.response.response.charge_state.charging_state == "Charging") then "C"',
-  '    elif (.response.response.charge_state.charging_state == "Starting") then "B"',
-  '    elif (.response.response.charge_state.charging_state == "Stopped") then "B"',
-  '    elif (.response.response.charge_state.charging_state == "NoPower") then "B"',
-  '    elif (.response.response.charge_state.charging_state == "Complete") then "B"',
-  '    else "A" end)',
+  '  jq: >-',
+  '    .response.response.charge_state |',
+  '    if .charging_state == "Charging" then "C"',
+  '    elif .charging_state == "Starting" then "B"',
+  '    elif .charging_state == "Stopped" or .charging_state == "NoPower" or .charging_state == "Complete" then "B"',
+  '    elif .charging_state == "Disconnected" or (.charging_state == "Unknown" and .link == "unreachable") then "A"',
+  '    else error("charging status not available") end',
   '  timeout: 30s',
   '  cache: 1s'
 ].join('\n')+'\n';
@@ -1390,7 +1415,7 @@ function otaBarProgress(pct){
   if(bar&&bar.classList){ bar.classList.toggle('hide',pct==null); bar.classList.toggle('indet',pct==='indet'); }
   if(fill&&fill.style&&pct!=null&&pct!=='indet') fill.style.width=Math.max(0,Math.min(100,pct))+'%';
 }
-function otaBegin(phase,timeout){ otaFlowToken={}; otaPhase=phase; otaDeadline=Date.now()+timeout; otaLastToastMilestone=null; renderVerLink(); }
+function otaBegin(phase,timeout){ otaFlowToken={}; otaPhase=phase; otaDeadline=Date.now()+timeout; otaLastToastMilestone=null; pauseVehicleStatus(); renderVerLink(); }
 function otaReset(){ otaFlowToken=null; clearTimeout(otaTimer); otaBarProgress(); otaBusy=false; otaPrompting=false; otaPhase=null; otaPollState=null; otaDeadline=0; otaExpectedVersion=null; otaExpectedElf=null; otaPrevBootId=null; otaLastToastMilestone=null; renderVerLink(); if(typeof syncOtaUi === 'function') syncOtaUi(); fwRefocus(); }
 function otaAfterStatusPoll(start){
   var token=otaFlowToken;
@@ -1501,6 +1526,7 @@ function setChannel(chan){
 
   otaChannel = chan;
   otaChannelInFlight = true;
+  pauseVehicleStatus();
   otaChannelInitialSet = true;
   renderChanMenu();
 
@@ -1563,7 +1589,7 @@ function openFwUpdate(){
   if(otaAvail&&offer&&offer.available===otaAvail){
     otaFlowToken={};
     var token=otaFlowToken;
-    otaPrompting = true; fwFocusId = 'fwCheckBtn';
+    otaPrompting = true; pauseVehicleStatus(); fwFocusId = 'fwCheckBtn';
     if(typeof syncOtaUi === 'function') syncOtaUi();
     return loadOtaChangelog(offer.offer_id).then(function(notes){
       if(otaFlowToken!==token) return false;

@@ -125,6 +125,7 @@ def check_auto_bench_contract(deploy_source: str, bench_source: str) -> None:
         "never `nvs@0x9000/0x6000`",
         "**never overwrite foreign firmware**",
         "never skip failures after confirmation",
+        "Validate the partition table first",
         "If the user **explicitly required** a bench test",
         "covers the local bench-isolation assumption",
     )
@@ -137,6 +138,7 @@ def check_auto_bench_contract(deploy_source: str, bench_source: str) -> None:
         "**do not probe or reset any board**",
         "skip bench acceptance without asking",
         "strictly excluding `nvs@0x9000/0x6000`",
+        "Derive every subsequent read from that validated table",
         "0xabcd5432",
         'project_name == "tesla-key-esp32"',
         "**never overwrite foreign firmware**",
@@ -160,6 +162,7 @@ def main() -> None:
         (deploy_norm.replace("**never overwrite foreign firmware**", "flash any ESP32 board"), bench_norm),
         (deploy_norm.replace("skip bench acceptance without asking", "ask the user for the missing port"), bench_norm),
         (deploy_norm.replace("never skip failures after confirmation", "skip failed checks too"), bench_norm),
+        (deploy_norm, bench_norm.replace("Derive every subsequent read from that validated table", "Use fixed offsets")),
         (deploy_norm, bench_norm.replace("0xabcd5432", "0x00000000")),
         (deploy_norm, bench_norm.replace("strictly excluding `nvs@0x9000/0x6000`", "reading all flash regions")),
         (deploy_norm, bench_norm.replace('project_name == "tesla-key-esp32"', 'project_name != ""')),

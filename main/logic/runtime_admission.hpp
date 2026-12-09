@@ -74,6 +74,7 @@ inline constexpr FatalPrefix kFatalPrefixes[]{
     {"Ethernet", RuntimeFatalComponent::Network},
     {"W5500", RuntimeFatalComponent::Network},
     {"LAN", RuntimeFatalComponent::Network},
+    {"network ", RuntimeFatalComponent::Network},
     {"setup AP", RuntimeFatalComponent::Network},
     {"setup WiFi", RuntimeFatalComponent::Network},
     {"Vehicle", RuntimeFatalComponent::Vehicle},

@@ -364,6 +364,13 @@ public:
         }
         return false;
     }
+    bool contains_command(uint32_t id) const noexcept {
+        for (size_t i = 0; i < queue_count_; ++i) {
+            if (queue_[(queue_head_ + i) % kMaxQueueSize].id == id) return true;
+        }
+        return false;
+    }
+
     CommandFailureInfo failure_info(uint32_t id) const noexcept {
         for (size_t i = 0; i < queue_count_; ++i) {
             const auto& cmd = queue_[(queue_head_ + i) % kMaxQueueSize];

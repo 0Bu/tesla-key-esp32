@@ -58,6 +58,7 @@ struct OtaManifestImage {
     std::array<uint8_t, 32> elf_sha256{};
     uint32_t bytes{0};
     bool has_elf_sha256{false};
+    const cJSON* build_parts{}; // Borrowed from root; valid only while the parsed manifest lives.
 };
 
 // The URL remains firmware-owned. Select one unambiguous app part from the already bounded
@@ -94,6 +95,7 @@ inline bool inspect_ota_image(const cJSON* root, const char* app_path,
                 out.has_elf_sha256 = true;
             }
             out.bytes = static_cast<uint32_t>(size->valuedouble);
+            out.build_parts = parts;
             found = true;
         }
     }

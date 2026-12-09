@@ -80,6 +80,8 @@ bool net_wifi_station_started();
 // True once the WiFi station has obtained a DHCP lease on this boot (even if Ethernet took over
 // during the boot trial and WiFi associated only later).
 bool net_wifi_ever_up();
+uint32_t net_ethernet_last_loss_s();
+DiscoClass net_wifi_disconnect_class();
 
 // Enter normal post-boot runtime retry mode: once boot networking completes (no setup portal is
 // running), an Ethernet unplug before WiFi ever got an IP must retry WiFi indefinitely rather

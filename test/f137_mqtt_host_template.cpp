@@ -109,6 +109,7 @@ extern "C" void vTaskDelete(TaskHandle_t task){CHECK(task==nullptr);fixture::fin
 extern "C" UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t task){
     CHECK(task==nullptr);++fixture::samples;return 4096u;
 }
+static bool mqtt_ha_ready_to_publish() noexcept { return true; }
 static bool publish_discovery(){++fixture::discoveries;fixture::record("discovery");if(fixture::mode=="publisher-iteration-throw")throw std::bad_alloc();return true;}
 static bool publish_state(){++fixture::states;fixture::record("state");return true;}
 static bool pub(const char*,const char*){if(s_pub_watchdog)s_pub_watchdog->feed();++fixture::availability;fixture::record("availability");return true;}

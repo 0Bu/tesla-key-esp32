@@ -46,14 +46,10 @@ namespace tk {
 // the regression nobody would notice: a portal that stops popping gets reported within a day, a
 // dashboard link that starts redirecting does not. provisioning.cpp's catch-all GET calls
 // captive_reply_for(), and its DNS task answers through build_captive_dns_reply() below, so the
-// address below is the single source for the DNS answer, the DHCP option and the Location header.
+// address below is shared by the DNS answer and the Location header.
 
-// The SoftAP's own address, in the two forms the firmware needs. Written ONCE here so the places
-// that advertise it cannot drift apart: the DNS A-record answer and the AP's own address use the
-// OCTETS, the HTTP Location header and an RFC 8910 DHCP option-114 payload (which recent
-// iOS/Android prefer over probing at all) use the URI. A redirect pointing somewhere the DNS
-// does not answer for is a dead end that nothing in the build would catch — the client simply
-// hangs, and the report says "the portal doesn't open".
+// The SoftAP address supplies the DNS A record, the HTTP redirect and the manual setup URL.
+// DHCP option 114 advertises an HTTPS Captive Portal API (RFC 8908/8910); this AP serves an HTTP form.
 //
 // The value is 192.168.4.1: IDF's default SoftAP subnet, which provisioning.cpp takes as-is (it
 // sets no custom IP info) and prints in its own "open http://192.168.4.1" boot line.

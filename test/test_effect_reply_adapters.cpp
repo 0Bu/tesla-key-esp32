@@ -272,20 +272,22 @@ static int ota_update_busy_remaining = 0;
 // Parser classification is a platform seam here; the shipped handlers own admission ordering.
 static tk::ConfigSubmissionStatus submitted_status;
 namespace tk {
-static bool net_wifi_ever_up() { return wifi_ever_up_stub; }
+static bool wifi_credentials_proven(const ConfigBlob& cfg) {
+    return wifi_ever_up_stub && wifi_credentials_match(cfg, "net-b", "pass-b-123");
+}
 static bool cfg_load_for_update(NvsStorageAdapter&,ConfigBlob& cfg) { ++config_loads; if (!config_readable) return false; cfg=stored; return true; }
 static bool cfg_save(NvsStorageAdapter&,const ConfigBlob& cfg) {
     if (require_config_owner) CHECK(s_operation_gate.state()==tk::OtaIdentityGateState::ConfigRestart);
     captured_cfg=cfg; ++saves; effect_done(); return save_ok;
 }
 enum class ConfigUpdateResult : uint8_t { Saved, Busy, Error };
-static ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& store,uint8_t ota_channel,bool (*wifi_proven_fn)()) {
+static ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& store,uint8_t ota_channel,bool (*wifi_proven_fn)(const ConfigBlob&)) {
     if (ota_update_busy_remaining > 0) { --ota_update_busy_remaining; return ConfigUpdateResult::Busy; }
     ConfigBlob loaded;
     if (!cfg_load_for_update(store, loaded)) return ConfigUpdateResult::Error;
     loaded.ota_channel = ota_channel;
     loaded.has_ota = true;
-    if (wifi_proven_fn) (void)clear_proven_wifi_trial(loaded, wifi_proven_fn(), false);
+    if (wifi_proven_fn) (void)clear_proven_wifi_trial(loaded, wifi_proven_fn(loaded), false);
     return cfg_save(store, loaded) ? ConfigUpdateResult::Saved : ConfigUpdateResult::Error;
 }
 }
@@ -815,12 +817,24 @@ int main() {
             if (handler == handle_set_ota) CHECK(ota_update_busy_remaining == 0);
         }
     }
-    // Exhausted /set_ota ConfigEncodeLease Busy contention still fails closed with HTTP 500.
+    // If an unconfirmed save is visible this boot, only the previous pair has proved a lease.
+    // Even the same SSID with a newly stored password must keep its backup on a channel change.
+    {
+        reset(handle_set_ota);
+        wifi_ever_up_stub = true;
+        stored.wifi_ssid = "net-b"; stored.wifi_pass = "untried-password";
+        stored.wifi_rollback_active = true; stored.wifi_ssid_backup = "net-a";
+        req.input = "{\"channel\":\"dev\"}";
+        CHECK(handle_all(&req) == 0 && captured_cfg.wifi_rollback_active);
+        CHECK(captured_cfg.wifi_ssid_backup == "net-a");
+        wifi_ever_up_stub = false;
+    }
+    // Exhausted /set_ota ConfigEncodeLease Busy contention reports a transient HTTP 409.
     {
         reset(handle_set_ota);
         ota_update_busy_remaining = 10;
         req.input = "{\"channel\":\"dev\"}";
-        CHECK(handle_all(&req) == 0 && response_status == 500 && saves == 0);
+        CHECK(handle_all(&req) == 0 && response_status == 409 && saves == 0);
     }
     // Busy config_restart lease must reject /set_mqtt with HTTP 409 BEFORE dialing mqtt_probe_broker().
     {

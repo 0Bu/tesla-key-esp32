@@ -3,6 +3,7 @@
 #include "ota_update.hpp"
 #include "ota_recovery_memory.hpp"
 #include "ota_writer.hpp"
+#include "ota_bootloader_references.hpp"
 #include "ota_manifest.hpp"
 #include "ota_hash.hpp"
 #include <esp_random.h>
@@ -187,6 +188,10 @@ esp_tls_t tls{};
 esp_partition_t running{ESP_PARTITION_TYPE_APP,0,0x210000,0x1f0000};
 esp_partition_t inactive{ESP_PARTITION_TYPE_APP,0,0x20000,0x1f0000};
 esp_app_desc_t running_description{};
+std::string retained_idf = "v6.1", candidate_idf = "v6.1.1";
+std::array<uint8_t, 0x7000> boot_region{};
+esp_err_t boot_desc_result = ESP_OK;
+bool boot_mapped = false;
 std::string image_elf_hex(){
  constexpr char hex[]="0123456789abcdef";std::string out;
  for(size_t i=0;i<32;++i){uint8_t b=static_cast<uint8_t>(0xa0+i);out+=hex[b>>4];out+=hex[b&15];}
@@ -196,6 +201,7 @@ std::string image_body(){
  std::string result(1024,'x');esp_image_header_t image{};image.magic=ESP_IMAGE_HEADER_MAGIC;
  esp_app_desc_t desc{};desc.magic_word=ESP_APP_DESC_MAGIC_WORD;
  std::snprintf(desc.version,sizeof(desc.version),"%s",image_version.c_str());
+ std::snprintf(desc.idf_ver,sizeof(desc.idf_ver),"%s",candidate_idf.c_str());
  std::snprintf(desc.project_name,sizeof(desc.project_name),"tesla-key-esp32");
  for(size_t i=0;i<32;++i)desc.app_elf_sha256[i]=static_cast<uint8_t>(0xa0+i);
  if(image_mutation==4)desc.app_elf_sha256[0]^=1;
@@ -336,6 +342,15 @@ int esp_tls_conn_destroy(esp_tls_t* p){
  CHECK(p==&fixture::tls);++fixture::destroys;
  return fixture::changelog_destroy_fails&&fixture::connection.request.find("changelog.json")!=std::string::npos?-1:0;
 }
+esp_err_t esp_ota_get_bootloader_description(const esp_partition_t* partition,esp_bootloader_desc_t* out){
+ CHECK(partition==nullptr && out);std::snprintf(out->idf_ver,sizeof(out->idf_ver),"%s",fixture::retained_idf.c_str());
+ return fixture::boot_desc_result;
+}
+esp_err_t esp_partition_mmap(const esp_partition_t* p,size_t offset,size_t size,unsigned space,const void** out,esp_partition_mmap_handle_t* handle){
+ CHECK(p->address==0x1000 && p->size==0x7000 && offset==0 && size==0x7000 && space==ESP_PARTITION_MMAP_DATA && !fixture::boot_mapped);
+ *out=fixture::boot_region.data();*handle=1;fixture::boot_mapped=true;return ESP_OK;
+}
+void esp_partition_munmap(esp_partition_mmap_handle_t handle){ CHECK(handle==1 && fixture::boot_mapped);fixture::boot_mapped=false; }
 const esp_app_desc_t* esp_app_get_description(){return &fixture::running_description;}
 const esp_partition_t* esp_ota_get_running_partition(){return &fixture::running;}
 const esp_partition_t* esp_ota_get_next_update_partition(const esp_partition_t* p){CHECK(p==nullptr);return &fixture::inactive;}
@@ -528,6 +543,7 @@ void reset(std::initializer_list<size_t> samples={65536}){
  hold_connect=release_connect=connect_entered=hold_image_read=image_read_entered=false;changelog_status=200;raw_end_error=raw_select_error=raw_abort_error=ESP_OK;
  image_version="1.6.3";image_mutation=0;extra_header.clear();redirect_locations.clear();requested_requests.clear();
  inactive={ESP_PARTITION_TYPE_APP,0,0x20000,0x1f0000};
+ retained_idf="v6.1";candidate_idf="v6.1.1";boot_desc_result=ESP_OK;CHECK(!boot_mapped);
  manifest=selected_manifest("1.6.3");changelog="{\"version\":\"1.6.3\",\"changelog\":\"A change\"}";
  std::snprintf(running_description.version,sizeof(running_description.version),"1.6.2");
  ota_set_channel(tk::OtaChannel::Release);
@@ -1175,6 +1191,71 @@ void cleanup_cas_checks(){
  std::cout<<"OTA failed cleanup withdraws offer and retains slot; checks "<<checks<<'\n'<<std::flush;
  std::_Exit(0);
 }
+void bootloader_compatibility_checks(){
+ using namespace tk::ota;
+ const auto stable_idf=tk::ota_idf_version("v6.1");
+ CHECK(stable_idf&&stable_idf==tk::ota_idf_version("v6.1.0"));
+ CHECK(tk::ota_idf_version("v6.1.10")>tk::ota_idf_version("v6.1.2"));
+ for(const char* bad:{"","6.1","v6","v6.1.","v6.1.0.0","v6.65536","v6.1-dev"})
+  CHECK(!tk::ota_idf_version(bad));
+
+ std::array<uint8_t,5> region{1,2,3,0xff,0xff};
+ BootloaderReference reference{3,*stable_idf,{}};
+ CHECK(sha256(region.data(),reference.bytes,reference.sha256)==PSA_SUCCESS);
+ CHECK(reference.matches(region.data(),region.size())&&reference.matches(region.data(),3));
+ CHECK(!reference.matches(region.data(),2));
+ region[4]=0;CHECK(!reference.matches(region.data(),region.size()));
+ region[4]=0xff;region[1]=0;CHECK(!reference.matches(region.data(),region.size()));
+
+ constexpr char stable_hash[]="9a748963c3df8925b1450ce0db72b79adb7d4645550639bab0ba97d86bcc4998";
+ Digest reviewed{};CHECK(tk::parse_ota_sha256(stable_hash,reviewed));
+ CHECK(offered_bootloader_idf(24832,reviewed)&&*offered_bootloader_idf(24832,reviewed)==*stable_idf);
+ CHECK(!offered_bootloader_idf(24831,reviewed));
+ for(bool installed_via_usb:{true,false}){
+  reset();
+  retained_idf=installed_via_usb?"v6.1.1":"v6.1";
+  std::snprintf(running_description.version,sizeof(running_description.version),"1.6.4-dev.1");
+  std::snprintf(running_description.idf_ver,sizeof(running_description.idf_ver),"v6.1.1");
+  candidate_idf="v6.1";
+  manifest=selected_manifest();
+  const auto pos=manifest.find("{\"path\":");CHECK(pos!=manifest.npos);
+  manifest.insert(pos,std::string("{\"path\":\"bootloader-esp32.bin\",\"size\":24832,\"sha256\":\"")+stable_hash+"\"},");
+  const auto result=ota_check(0);join_worker();
+  CHECK(result.update_available==!installed_via_usb&&result.ok==!installed_via_usb);
+  if(installed_via_usb){
+   CHECK(std::string_view(result.reason).find("predates installed bootloader")!=std::string_view::npos);
+   CHECK(connects==1&&!ota_get_status().offer_id[0]);
+  }else{
+   confirmed_offer=ota_get_status().offer_id.data();CHECK(!confirmed_offer.empty());
+   raw_end_error=ESP_ERR_OTA_VALIDATE_FAILED; // Stop after the compatible image was written.
+   CHECK(start_confirmed()==tk::OtaStartResult::Started);run_selected();join_worker();
+   CHECK(begins==1&&writes>0&&ends==1&&selectors==0);
+  }
+ }
+ // Old/custom manifests have no reviewed bootloader. Both feeds and raw uploads must
+ // independently reject incompatible app descriptor bytes before opening the inactive slot.
+ for(bool direct:{false,true}){
+  for(unsigned failure:{0u,1u,2u,3u}){
+   reset_for_image();
+   retained_idf="v6.1.2";
+   if(failure==1)candidate_idf="unrecognized";
+   if(failure==2){boot_desc_result=ESP_ERR_NOT_FOUND;boot_region.fill(0xff);}
+   if(failure==3)boot_desc_result=ESP_FAIL;
+   if(direct){
+    ota_set_channel(tk::OtaChannel::Dev);upload_body=image_body();
+    httpd_req_t request{&http_server_marker,upload_body.size()};bool handed=false;
+    CHECK(ota_upload_start(&request,handed)==tk::OtaStartResult::Started&&handed);
+    run_selected();CHECK(async_completions==1);
+   }else{
+    CHECK(start_confirmed()==tk::OtaStartResult::Started);run_selected();join_worker();
+   }
+   CHECK(begins==0&&writes==0&&ends==0&&selectors==0&&!ota_is_busy()&&!boot_mapped);
+   const std::string message=ota_get_status().message.data();
+   CHECK(message.find(failure==0?"predates installed bootloader":failure==1?
+                      "unrecognized app ESP-IDF":"installed bootloader ESP-IDF unknown")!=message.npos);
+  }
+ }
+}
 void image_checks(){
  for(const char* bad:{"1.6.4","1.6.2","01.6.3"}){
   reset_for_image();image_version=bad;CHECK(start_confirmed()==tk::OtaStartResult::Started);run_selected();join_worker();
@@ -1379,7 +1460,7 @@ int main(int argc,char** argv){
  else if(terminal_case=="cleanup-cas")cleanup_cas_checks();
  else {
   CHECK(terminal_case=="normal");
-  deferred_http_checks();dev_source_error_checks();memory_checks();manifest_lifetime_checks();recovery_policy_checks();entry_recovery_checks();parser_checks();admission_checks();quarantine_checks();image_checks();raw_memory_checks();
+  deferred_http_checks();dev_source_error_checks();memory_checks();manifest_lifetime_checks();recovery_policy_checks();entry_recovery_checks();parser_checks();admission_checks();quarantine_checks();bootloader_compatibility_checks();image_checks();raw_memory_checks();
   upload_checks();
   offer_binding_checks();dev_preview_binding_checks();hash_binding_checks();image_binding_checks();
   checkpoint_semantics_checks();

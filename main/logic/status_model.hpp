@@ -401,7 +401,7 @@ inline void emit_status(const Inputs& in, E& e) {
         if (cs.has_battery_level)        e.num("soc", cs.battery_level);
         if (cs.has_usable_battery_level) e.num("usable_soc", cs.usable_battery_level);
         e.str("status", cs.charging_state.c_str());
-        if (cs.has_charge_limit_soc) e.num("charge_limit", cs.charge_limit_soc);
+        if (tk::charge_limit_soc_valid(cs)) e.num("charge_limit", cs.charge_limit_soc);
         // Whole-number kW: the rounding IS part of the contract (the UI shows it raw).
         if (cs.has_charger_power)    e.num("power", (int)(cs.charger_power + 0.5f));
         if (cs.has_charging_amps)    e.num("amps", cs.charging_amps);

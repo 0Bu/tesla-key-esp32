@@ -5,8 +5,11 @@
 #include "heap_trend.hpp"
 #include "config_blob.hpp"
 #include "logic/heap_supervision.hpp"
+#include "logic/wifi_rollback.hpp"
 #include "logic/ota_lifetime.hpp"
 #include "logic/uptime.hpp"
+#include "logic/command_runner.hpp"
+#include "logic/wake_poll.hpp"
 #include "logic/vin_transition.hpp"
 #include "ota_update.hpp"
 #include "runtime_admission.hpp"
@@ -178,6 +181,7 @@ struct ProgressBle {
     void disconnect() { ++disconnects; }
 };
 struct ProgressSelf {
+    tk::CommandRunner command_runner_;
     std::atomic<bool> ble_fault_{false};
     SemaphoreHandle_t vehicle_mutex_{&trend_mutex};
     ProgressBle ble;
@@ -212,11 +216,12 @@ struct VehicleController {
 tk::RebootReasonRecord VehicleController::observed_reason{};
 [[noreturn]] void boot_fatal(const char*) { CHECK(false); std::abort(); }
 
-// Passive init-only seams; the generated body keeps the real predicate and last_cmd_ticks_ store.
+// Passive init-only seams; the generated body keeps the real predicate and last_cmd_s_ store.
 const tk::RebootReasonRecord& boot_reason_slot() { return VehicleController::observed_reason; }
 extern "C" TickType_t xTaskGetTickCount() { return static_cast<TickType_t>(clock_ms); }
 struct ActivitySeedFixture {
-    std::atomic<TickType_t> last_cmd_ticks_{0};
+    static uint32_t activity_seconds_() { return uint32_t(clock_ms / 1000) + 1; }
+    std::atomic<TickType_t> last_cmd_s_{0};
     void run();
 };
 
@@ -613,7 +618,7 @@ void test_actual_init_activity_seed() {
                 const bool known_clean = code == 1 || code == 2 || code == 3 || code == 8 ||
                                          code == 10 || code == 11 || code == 12;
                 const bool admitted = reason == tk::RebootReasonState::Missing && known_clean;
-                CHECK(activity.last_cmd_ticks_.load() == (admitted ? tick : 0));
+                CHECK(activity.last_cmd_s_.load() == (admitted ? tick / 1000 + 1 : 0));
             }
         }
     }
@@ -636,7 +641,7 @@ void test_actual_init_activity_seed() {
         CHECK(VehicleController::observed_reason.state == original);
         ActivitySeedFixture activity;
         activity.run();
-        CHECK(activity.last_cmd_ticks_.load() == 0);
+        CHECK(activity.last_cmd_s_.load() == 0);
     }
 }
 

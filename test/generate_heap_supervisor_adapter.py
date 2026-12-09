@@ -48,7 +48,7 @@ vin = ('const char* actual_vin_repair(tk::VinTransitionRecovery recovery, '
        'return [&]() -> const char* ' + vin_body + '();\n}')
 wifi_marker = ('            {\n                OtaConfigRestartGuard owner;\n'
                '                if (owner.try_begin()) {\n'
-               '                    cfg_blob.wifi_ssid = cfg_blob.wifi_ssid_backup;')
+               '                    tk::restore_wifi_trial(cfg_blob);')
 wifi = ('void actual_wifi_rollback(tk::ConfigBlob& cfg_blob, '
         'NvsStorageAdapter& config_store) ' + unique_block(wifi_marker))
 
@@ -69,6 +69,7 @@ if pending >= capture or caller.count('const bool parse_fault') != 1:
 # Keep the complete event/runner-catch/late-parse flow and actual publisher. The single-pass loop
 # preserves the production early-continue behavior. Only unrelated later polling is absent.
 progress_site = ('void actual_progress_caller(ProgressSelf* self) {\n'
+                 'tk::WakePollState wake_poll{};\n'
                  'for (int once = 0; once != 1; ++once) {\n'
                  + caller + progress[0] + '\n}\n}')
 

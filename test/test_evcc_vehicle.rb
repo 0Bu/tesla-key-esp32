@@ -21,11 +21,21 @@ def check_example(config)
   require_contract(config.fetch('chargeEnable').fetch('uri').end_with?('/command/{{ if .chargeenable }}charge_start{{ else }}charge_stop{{ end }}'), 'charge-enable command selection changed')
   require_contract(config.fetch('wakeup').fetch('uri').end_with?('/command/wake_up'), 'wake command changed')
   states = {'Starting' => 'B', 'Charging' => 'C', 'Stopped' => 'B', 'NoPower' => 'B',
-            'Complete' => 'B', 'Disconnected' => 'A', 'Unknown' => 'A'}
+            'Complete' => 'B', 'Disconnected' => 'A'}
   states.each do |state, expected|
     input = JSON.generate({'response' => {'response' => {'charge_state' => {'charging_state' => state}}}})
     output, error, status = Open3.capture3('jq', '-er', config.fetch('status').fetch('jq'), stdin_data: input)
     require_contract(status.success? && output.strip == expected, "#{state} must map to #{expected}: #{error}")
+  end
+  %w[unreachable awake idle asleep unknown].each do |link|
+    charge = {'charging_state' => 'Unknown', 'link' => link}
+    input = JSON.generate({'response' => {'response' => {'charge_state' => charge}}})
+    output, _, status = Open3.capture3('jq', '-er', config.fetch('status').fetch('jq'), stdin_data: input)
+    if link == 'unreachable'
+      require_contract(status.success? && output.strip == 'A', 'unreachable vehicle must map to A')
+    else
+      require_contract(!status.success?, "unknown charging state on #{link} must not imply disconnected")
+    end
   end
 end
 

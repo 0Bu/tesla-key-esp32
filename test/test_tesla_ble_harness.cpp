@@ -568,8 +568,8 @@ public:
         telemetry_pending_drive_{true}, telemetry_pending_tires_{true}, telemetry_pending_closures_{true},
         charging_amps_feedback_{true}, last_known_charge_{true}, last_known_status_{true},
         last_known_climate_{true}, last_known_drive_{true}, last_known_tires_{true}, last_known_closures_{true};
-    std::atomic<uint32_t> last_contact_ticks_{10}, last_charge_ticks_{10}, charge_state_generation_{10},
-        last_climate_ticks_{10}, climate_state_generation_{10}, last_reachable_ticks_{10};
+    std::atomic<uint32_t> last_contact_s_{10}, last_charge_s_{10}, charge_state_generation_{10},
+        last_climate_s_{10}, climate_state_generation_{10}, last_reachable_s_{10};
     std::atomic<bool> charge_cache_stale_reported_{true}, key_created_untrusted_{false},
         pairing_cleanup_pending_{true}, key_reload_required_{false}, key_runtime_safe_{false},
         pairing_recovery_hint_{true};
@@ -701,7 +701,7 @@ static void check_native_pairing_cleanup() {
                    !controller.telemetry_pending_drive_.valid && !controller.telemetry_pending_tires_.valid &&
                    !controller.telemetry_pending_closures_.valid && !controller.charging_amps_feedback_.valid &&
                    controller.telemetry_pending_mask_ == 0 && controller.sleep_unknown &&
-                   controller.last_contact_ticks_ == 0 && controller.last_reachable_ticks_ == 0,
+                   controller.last_contact_s_ == 0 && controller.last_reachable_s_ == 0,
                "native cleanup discards old-identity cached and pending telemetry",
                "native cleanup retained old-identity telemetry");
         if (should_complete) {

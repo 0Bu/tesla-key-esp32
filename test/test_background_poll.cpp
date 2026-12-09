@@ -2,6 +2,7 @@
 #include "logic/command_runner.hpp"
 #include "logic/telemetry_poll.hpp"
 #include "logic/wake_poll.hpp"
+#include "logic/uptime.hpp"
 #include "logic/charge_control.hpp"
 #include "logic/vehicle_data.hpp"
 #include "rtos_guard.hpp"
@@ -17,7 +18,7 @@
 // Symbolic selector adapters test dispatch choice, not nanopb tag values or wire bytes.
 enum FixtureSelector { CarServer_GetVehicleData_getClimateState_tag = 1,
     CarServer_GetVehicleData_getDriveState_tag, CarServer_GetVehicleData_getTirePressureState_tag,
-    CarServer_GetVehicleData_getClosuresState_tag };
+    CarServer_GetVehicleData_getClosuresState_tag, CarServer_GetVehicleData_getChargeState_tag };
 namespace TeslaBLE {
 class Client {
 public:
@@ -54,10 +55,15 @@ public:
         if (check_locked) CHECK(xSemaphoreTake(vehicle_mutex_, 0) == pdFALSE);
         return identity_ready;
     }
+    bool ble_connected() const { return true; }
     void enqueue_telemetry_round_(tk::TelemetryPollState& telemetry_poll);
-    bool enqueue_background_poll_(const std::string& name, tk::BleDomain domain, Builder builder);
+    uint32_t enqueue_background_poll_(const std::string& name, tk::BleDomain domain, Builder builder);
 };
+uint32_t bootstrap_now_s = 0;
+uint64_t esp_timer_get_time() { return uint64_t{bootstrap_now_s} * 1000000; }
+#define ESP_LOGD(...) (void)0
 #include "background_poll_adapter.generated.hpp"
+#undef ESP_LOGD
 } // namespace
 
 static void test_actual_telemetry_round() {
@@ -95,6 +101,57 @@ static void test_actual_telemetry_round() {
 
 int test_background_poll() {
     test_actual_telemetry_round();
+    {
+        BackgroundPollFixture fixture;
+        tk::WakePollState wake;
+        tk::ChargePausePollState pause;
+        auto& runner = fixture.command_runner_;
+        auto schedule = [&](uint32_t now, bool have_charge) {
+            bootstrap_now_s = now;
+            tk::wake_poll_update(wake, {tk::WakeSample::Awake, false, true, have_charge,
+                                       0, now, false, have_charge ? 1u : 0u});
+            run_charge_schedule(&fixture, wake, pause, tk::WakeSample::Awake, now);
+        };
+        schedule(0, false);
+        CHECK(runner.queue_size() == 2 && wake.drive_refreshed);
+        runner.pop_current();
+        CHECK(runner.current_command()->name == "Drive State Poll");
+        runner.pop_current();
+        schedule(1, true);
+        CHECK(wake.saw_incomplete_charge && runner.queue_size() == 0);
+        runner.vcsec_session().set_established({}, 0, 0);
+        runner.info_session().set_established({}, 0, 0);
+        for (unsigned skip = 0; skip < 4; ++skip) {
+            schedule(wake.next_bootstrap_retry_s, true);
+            CHECK(runner.queue_size() == 1 && runner.current_command()->name == "Charge State Poll");
+            CHECK(wake.queued_retry_id == runner.current_command()->id && wake.incomplete_retries == 0);
+            observe_charge_runner(&fixture, wake);
+            CHECK(wake.queued_retry_id != 0 && !wake.incomplete_retry_in_flight);
+            CHECK(runner.tick(runner.current_command()->enqueued_at_ms, true, false, true) == tk::TxAction::None);
+            CHECK(runner.current_command()->is_completed);
+            runner.pop_current();
+            observe_charge_runner(&fixture, wake);
+            CHECK(wake.queued_retry_id == 0 && wake.incomplete_retries == 0);
+        }
+        for (unsigned sent = 1; sent <= tk::kIncompleteBootstrapMaxRetries; ++sent) {
+            schedule(wake.next_bootstrap_retry_s, true);
+            CHECK(runner.queue_size() == 1 && runner.current_command()->name == "Charge State Poll");
+            uint32_t now_ms = runner.current_command()->enqueued_at_ms;
+            auto action = runner.tick(now_ms, true, true);
+            CHECK(action == tk::TxAction::SendCommandPayload);
+            observe_charge_runner(&fixture, wake);
+            CHECK(wake.incomplete_retries == sent - 1);
+            runner.notify_tx_complete(action, now_ms);
+            observe_charge_runner(&fixture, wake);
+            observe_charge_runner(&fixture, wake);
+            CHECK(wake.queued_retry_id == 0 && wake.incomplete_retries == sent);
+            CHECK(runner.tick(now_ms + tk::CommandRunner::kDefaultResponseTimeoutMs, true, true) == tk::TxAction::None);
+            CHECK(runner.current_command()->is_completed);  // no second payload on an unanswered retry
+            runner.pop_current();
+        }
+        schedule(wake.next_bootstrap_retry_s, true);
+        CHECK(wake.incomplete_exhausted && runner.queue_size() == 0);
+    }
     BackgroundPollFixture f;
     unsigned builder_calls = 0;
     const auto builder = [&](TeslaBLE::Client*, uint8_t*, size_t*) { ++builder_calls; return 0; };
@@ -152,7 +209,7 @@ int test_background_poll() {
         // 1. Foreground command arrives between charge_poll_due() and acquiring vehicle_mutex_.
         CHECK(tk::charge_poll_due({true, poll_cadence, true, g.cmd_in_flight_.load(), now_s, pause_due}, wake));
         g.cmd_in_flight_.store(true);
-        bool enqueued = g.enqueue_background_poll_("Charge State Poll", tk::BleDomain::Infotainment, builder);
+        uint32_t enqueued = g.enqueue_background_poll_("Charge State Poll", tk::BleDomain::Infotainment, builder);
         CHECK(!enqueued);
         tk::charge_poll_commit(wake, now_s, enqueued);
         if (enqueued) {

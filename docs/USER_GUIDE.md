@@ -31,7 +31,8 @@ the setup portal. Late Ethernet can coexist with station WiFi. See
 ## Provision without rebuilding
 
 Use `provision.py` over HTTP to preserve non-volatile storage (NVS). A partial NVS image replaces the entire partition,
-including private keys and sessions. On first boot, join `tesla-key-esp32-setup` and run the command below.
+including private keys and sessions. On first boot, join `tesla-key-esp32-setup`. Open
+`http://192.168.4.1/` in a browser if the setup form does not appear automatically, or run the command below.
 
 ```bash
 python3 provision.py --url http://192.168.4.1 --ssid MyNet --vin '<VIN>'
@@ -118,7 +119,7 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device saves it in persistent configuration storage and reboots. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
 Use `mqtts://` for credentials and check `mqtt.tls` and `mqtt.error` in `/status`.

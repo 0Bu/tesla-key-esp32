@@ -238,7 +238,7 @@ bool VehicleController::init(const std::string& vin,
     // uncertain boots leave the window closed; explicit foreground commands retain their own
     // normal admission and may reopen it. RAM-only budget decay never changes this boot fact.
     if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {
-        last_cmd_ticks_.store(xTaskGetTickCount());
+        last_cmd_s_.store(activity_seconds_());
     } else {
         ESP_LOGW(TAG, "recovery/uncertain boot — leaving automatic vehicle activity window CLOSED");
     }
@@ -455,11 +455,11 @@ ChargeStateResult VehicleController::get_cached_charge_with_age(bool& have_age, 
         tk::SemGuard g(cache_mutex_);
         if (!g) return charge;
         charge = last_known_charge_;
-        sample = last_charge_ticks_.load();
+        sample = last_charge_s_.load();
         gen = charge_state_generation_.load();
         have_age = gen != 0;
     }
-    if (have_age) age_s = (xTaskGetTickCount() - sample) / configTICK_RATE_HZ;
+    if (have_age) age_s = activity_seconds_() - sample;
     if (generation) *generation = gen;
     return charge;
 }

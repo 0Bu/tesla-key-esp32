@@ -141,10 +141,13 @@ inline bool charge_amps_valid(const ChargeStateResult& cs) noexcept {
     return cs.has_charging_amps && cs.charging_amps >= 0;
 }
 
-// A ChargeState snapshot is complete for wake/bootstrap quiescence only when every
-// reachable-null control field expected by evcc is present and within its valid range.
+inline bool charge_state_known(const ChargeStateResult& cs) noexcept {
+    return !cs.charging_state.empty() && cs.charging_state != "Unknown";
+}
+
+// evcc needs a reported cable/charging state as well as the three numeric control fields.
 inline bool charge_state_bootstrap_complete(const ChargeStateResult& cs) noexcept {
-    return cs.valid && charge_battery_level_valid(cs) &&
+    return cs.valid && charge_state_known(cs) && charge_battery_level_valid(cs) &&
            charge_limit_soc_valid(cs) && charge_amps_valid(cs);
 }
 
@@ -161,7 +164,9 @@ inline bool charge_state_bootstrap_complete(const ChargeStateResult& cs) noexcep
 template <typename Emitter>
 void emit_vehicle_charge_state(const ChargeStateResult& cs, LinkState link, Emitter& e) {
     const bool unreachable_cache = cs.valid && link == LinkState::Unreachable;
-    e.str("charging_state", vehicle_charging_state(cs, link));
+    const char* state = vehicle_charging_state(cs, link);
+    e.str("charging_state", state);
+    if (cs.valid && std::string_view(state) == "Unknown") e.str("link", link_state_web_str(link));
     if (!unreachable_cache && (!cs.valid || charge_battery_level_valid(cs)))
         e.num("battery_level", vehicle_data_number(cs.battery_level));
     else

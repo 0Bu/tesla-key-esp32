@@ -1,8 +1,10 @@
 #include "ota_writer.hpp"
+#include "ota_bootloader_references.hpp"
 #include <sdkconfig.h>
 #if !CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT || !CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME || !CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
 #error "OTA raw writer requires the existing signed RSA update verification policy"
 #endif
+#include <algorithm>
 #include <cstring>
 #include <string_view>
 
@@ -18,6 +20,54 @@ Effect hash_error(psa_status_t result) noexcept {
     return result == PSA_SUCCESS ? Effect::Ok :
         result == PSA_ERROR_INSUFFICIENT_MEMORY ? Effect::NoMemory : Effect::Failed;
 }
+// Released descriptorless bootloaders are recognized by exact reviewed image bytes with
+// an erased suffix, as in check-bootloader-compat.py. Map only the primary bootloader region.
+[[gnu::noinline]] std::optional<OtaIdfVersion> retained_bootloader_idf() noexcept {
+    esp_bootloader_desc_t desc{};
+    const auto result = esp_ota_get_bootloader_description(nullptr, &desc);
+    if (result == ESP_OK) return ota_idf_version(bounded_c_string_view(desc.idf_ver));
+    if (result != ESP_ERR_NOT_FOUND) return {};
+    const auto* running = esp_ota_get_running_partition();
+    if (!running) return {};
+    esp_partition_t boot{};
+    boot.flash_chip = running->flash_chip;
+    boot.address = CONFIG_BOOTLOADER_OFFSET_IN_FLASH;
+    boot.size = CONFIG_PARTITION_TABLE_OFFSET - CONFIG_BOOTLOADER_OFFSET_IN_FLASH;
+    const void* mapped = nullptr;
+    esp_partition_mmap_handle_t mapping{};
+    if (esp_partition_mmap(&boot, 0, boot.size, ESP_PARTITION_MMAP_DATA, &mapped, &mapping) != ESP_OK)
+        return {};
+    const auto* data = static_cast<const uint8_t*>(mapped);
+    std::optional<OtaIdfVersion> idf;
+    for (const auto& ref : kBootloaderReferences) {
+        if (ref.matches(data, boot.size)) {
+            idf = ref.idf;
+            break;
+        }
+    }
+    esp_partition_munmap(mapping);
+    return idf;
+}
+}
+
+bool BootloaderReference::matches(const uint8_t* region, size_t region_bytes) const noexcept {
+    if (bytes > region_bytes || !std::all_of(region + bytes, region + region_bytes,
+                                              [](uint8_t b) { return b == 0xff; })) return false;
+    Digest actual{};
+    return tk::ota::sha256(region, bytes, actual) == PSA_SUCCESS && actual == sha256;
+}
+
+const OtaIdfVersion* offered_bootloader_idf(size_t bytes, const Digest& digest) noexcept {
+    for (const auto& ref : kBootloaderReferences)
+        if (ref.bytes == bytes && ref.sha256 == digest) return &ref.idf;
+    return nullptr;
+}
+
+const char* bootloader_compatibility_error(const OtaIdfVersion& candidate) noexcept {
+    const auto retained = retained_bootloader_idf();
+    if (!retained) return "installed bootloader ESP-IDF unknown; use USB installer";
+    if (candidate < *retained) return "app ESP-IDF predates installed bootloader; use USB installer";
+    return nullptr;
 }
 Effects RawWriter::effects() noexcept {
     return {this,kPrefixBytes,prefix,begin,write,end,select,abort,quiescent,release};
@@ -61,6 +111,12 @@ Effect RawWriter::prefix(void* p,const std::uint8_t* data,std::size_t n) noexcep
             !tk::is_ota_update_available(available,current,s.policy_.target_pr,s.policy_.channel))
             return Effect::Failed;
     }
+    char idf_ver[sizeof(esp_app_desc_t{}.idf_ver)];
+    std::memcpy(idf_ver, descriptor + offsetof(esp_app_desc_t, idf_ver), sizeof(idf_ver));
+    const auto candidate = ota_idf_version(bounded_c_string_view(idf_ver));
+    s.compatibility_error_ = candidate ? bootloader_compatibility_error(*candidate)
+                                       : "unrecognized app ESP-IDF version";
+    if (s.compatibility_error_) return Effect::Failed;
     s.partition_ = esp_ota_get_next_update_partition(nullptr);
     const auto* running = esp_ota_get_running_partition();
     if (!s.partition_ || s.partition_ == running || s.partition_->type != ESP_PARTITION_TYPE_APP ||

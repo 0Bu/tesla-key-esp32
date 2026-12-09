@@ -263,17 +263,53 @@ static void restore_clock_from_nvs(NvsStorageAdapter& config_store) {
 // ─── app_main ─────────────────────────────────────────────────────────────────
 
 static std::atomic<bool> s_deferred_wifi_trial_pending{false};
+// Written once before starting the station and publishing the pending flag or HTTP server.
+static std::string s_station_ssid;
+static std::string s_station_password;
+static tk::DeferredWifiTrial s_deferred_window; // owned exclusively by the heap supervisor
+
+static bool station_credentials_match(const tk::ConfigBlob& stored) noexcept {
+    return tk::wifi_credentials_match(stored, s_station_ssid, s_station_password);
+}
 
 namespace tk {
+bool wifi_credentials_proven(const ConfigBlob& stored) noexcept {
+    return net_wifi_ever_up() && station_credentials_match(stored);
+}
+
+static bool deferred_wifi_rollback_due() {
+    const auto loss_s = net_ethernet_last_loss_s();
+    const auto now_s = static_cast<uint32_t>(esp_timer_get_time() / 1000000);
+    return s_deferred_window.observe(now_s, loss_s, net_kind() == NetLink::Eth,
+                                     net_wifi_disconnect_class());
+}
+
+static WifiTrialResolution deferred_wifi_decision(const ConfigBlob& stored) {
+    if (!station_credentials_match(stored)) return WifiTrialResolution::Inactive;
+    if (net_wifi_ever_up()) return WifiTrialResolution::Clear;
+    // Recheck after acquiring the configuration lease and reading the current snapshot.
+    return deferred_wifi_rollback_due() ? WifiTrialResolution::Restore : WifiTrialResolution::Wait;
+}
+
 [[gnu::noinline]] void wifi_service_deferred_trial_commit() noexcept {
-    if (!s_deferred_wifi_trial_pending.load(std::memory_order_acquire)) return;
-    if (!s_cfg_store || !net_wifi_ever_up()) return;
+    if (!s_deferred_wifi_trial_pending.load(std::memory_order_acquire) ||
+        !net_wifi_station_started()) return;
     try {
-        OtaHealthCommitGuard owner;
-        if (!owner) return;
-        if (cfg_clear_deferred_wifi_trial(*s_cfg_store)) {
-            s_deferred_wifi_trial_pending.store(false, std::memory_order_release);
-            ESP_LOGI(TAG, "deferred WiFi credential trial proven — cleared one-shot backup");
+        if (!net_wifi_ever_up() && !deferred_wifi_rollback_due()) return;
+        OtaConfigRestartGuard owner;
+        if (!owner.try_begin()) return;
+        static bool verify_previous_restore = false; // supervisor only
+        const auto result = cfg_resolve_wifi_trial(*s_cfg_store, deferred_wifi_decision, verify_previous_restore);
+        if (result == WifiTrialResolution::RestoreUnconfirmed) {
+            verify_previous_restore = true;
+            return;
+        }
+        if (result == WifiTrialResolution::Wait) return;
+        s_deferred_wifi_trial_pending.store(false, std::memory_order_release);
+        if (result == WifiTrialResolution::Restore) {
+            owner.seal();
+            tk::stack_watch_sample(tk::StackWatch::HeapSupervisor);
+            esp_restart(); // Automatic WiFi rollback never confirms a pending image.
         }
     } catch (...) {}
 }
@@ -597,8 +633,10 @@ extern "C" void app_main() {
     // Resolve WiFi credentials from the configuration snapshot verified above. With an armed VIN
     // journal this point is unreachable on blob probe/read/CRC/schema failure, so setup mode can
     // never consume a stale legacy fallback before identity recovery.
-    static std::string ssid     = cfg_blob.wifi_ssid;
-    static std::string password = cfg_blob.wifi_pass;
+    auto& ssid = s_station_ssid;
+    auto& password = s_station_password;
+    ssid = cfg_blob.wifi_ssid;
+    password = cfg_blob.wifi_pass;
 
     // Is there a wire? Probed HERE, before the setup-portal decision and before anything else
     // has touched a GPIO — it tries the bounded, hardware-verified candidate table by reading the
@@ -648,7 +686,9 @@ extern "C" void app_main() {
     ESP_LOGI(TAG, "VIN: %s  BLE MAC: %s  Board MAC: %s", vin.c_str(),
              ble_mac.empty() ? "(scan)" : ble_mac.c_str(), board_mac_text);
 
-    warm_crypto_runtime_();
+    // The SDK can abort while reserving a crypto interrupt. Recovery must reach HTTP/USB
+    // without re-entering optional startup work that may have caused the previous panic.
+    if (!safe_mode) warm_crypto_runtime_();
     log_heap("preinit");
 
     // Restore a strictly validated estimate only if the warm clock is unset. NTP alone
@@ -901,12 +941,7 @@ extern "C" void app_main() {
             {
                 OtaConfigRestartGuard owner;
                 if (owner.try_begin()) {
-                    cfg_blob.wifi_ssid = cfg_blob.wifi_ssid_backup;
-                    cfg_blob.wifi_pass = cfg_blob.wifi_pass_backup;
-                    cfg_blob.wifi_ssid_backup.clear();
-                    cfg_blob.wifi_pass_backup.clear();
-                    cfg_blob.wifi_rollback_active = false;
-                    cfg_blob.wifi_rolled_back = true;
+                    tk::restore_wifi_trial(cfg_blob);
                     if (tk::cfg_save(config_store, cfg_blob)) {
                         // Automatic rollback never confirms a candidate. Retain the actual owner
                         // through restart so heap recovery cannot cross this committed repair.
@@ -973,9 +1008,6 @@ extern "C" void app_main() {
         // Keep the deferred trial clear armed so once WiFi proves itself later (or NVS recovers)
         // the one-shot backup is durably cleared rather than staying stale in NVS.
         s_deferred_wifi_trial_pending.store(true, std::memory_order_release);
-        // If WiFi already proved itself during retrying-portal recovery or late-boot association,
-        // persist the clear immediately rather than waiting for the first supervisor tick.
-        if (tk::net_wifi_ever_up()) tk::wifi_service_deferred_trial_commit();
     }
     if (!on_wire) log_heap("wifi");
 

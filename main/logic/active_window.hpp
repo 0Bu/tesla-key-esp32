@@ -5,7 +5,7 @@
 // The window gates whether we open an INFOTAINMENT session (which keeps the car's main computer
 // awake). It must be open only while the car has a reason to be awake, so a parked/idle car can
 // reach sleep. Two independent reasons open it:
-//   - a recent evcc/manual command (kActiveWindowMs), OR
+//   - a recent evcc/manual command (kActiveWindowS), OR
 //   - the car is CHARGING *and we can prove it right now* — i.e. we have fresh live contact.
 //
 // Why the charging arm needs a ChargeState-specific freshness gate. `charging_state` comes from a
@@ -29,7 +29,7 @@ inline constexpr bool command_is_recent(uint32_t last_cmd, uint32_t now, uint32_
 }
 
 struct WindowInputs {
-    bool     recent_cmd;      // a command was sent within kActiveWindowMs
+    bool     recent_cmd;      // a command was sent within kActiveWindowS
     bool     charging_state;  // cached charging_state is "Charging" or "Starting"
     bool     have_contact;    // a ChargeState sample has been received (charge_state_generation_ != 0)
     uint32_t contact_age_s;   // seconds since the last ChargeState update (valid iff have_contact)

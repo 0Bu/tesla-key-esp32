@@ -14,6 +14,7 @@ import runpy
 import sys
 
 TASKS = {
+    'mqtt_probe_task': ('main/http_config.cpp', 'MqttProbeEvent', None),
     'publisher_task': ('main/mqtt_ha.cpp', 'Mqtt', 'while (true) {'),
     'ota_health_gate_task': ('main/main.cpp', 'OtaGate', 'for (;;) {'),
     'heap_supervisor_task': ('main/heap_supervisor.cpp', 'HeapSupervisor', 'for (;;) {'),
@@ -114,8 +115,8 @@ def contract(parts, owners, helpers):
         ('ble_link_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost'),
         ('ble_rx_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost')}
     actual = {(r['entry'], r['path'], r['context']) for r in owners['rows']}
-    require(actual == expected and len(owners['rows']) == len(expected) == 44,
-            'exact 44 owner rows, no duplicate/missing route')
+    require(actual == expected and len(owners['rows']) == len(expected) == 45,
+            'exact 45 owner rows, no duplicate/missing route')
     require({r['context'] for r in owners['rows']} == set(CONTEXTS), 'all 25 lanes mapped')
     enum = re.search(r'enum class StackContext[^\{]*\{(.*?)\};',
                      parts['main/logic/stack_context.hpp'], re.S)
@@ -262,7 +263,7 @@ def main(root, self_test):
             except AssertionError:
                 continue
             raise AssertionError('valid source omission passed: ' + label)
-    print('stack context source contract: exact 25 lanes/44 owner rows; source-only PASS')
+    print('stack context source contract: exact 25 lanes/45 owner rows; source-only PASS')
 
 
 if __name__ == '__main__':

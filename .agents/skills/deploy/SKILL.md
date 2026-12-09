@@ -107,9 +107,10 @@ bench run already satisfies the requested test):
      narrowed to one bench), **do not probe or reset any board** — skip bench acceptance without
      asking and record `skipped` with the reason.
   2. If **exactly 1** physical candidate remains, run one bounded read-only, NVS-excluding `esptool`
-     inspection on that explicit `PORT` (`0x8000` partition table, `otadata`, and active boot
-     partition's first `0x70` bytes for `esp_app_desc_t` magic `0xabcd5432` and
-     `project_name == "tesla-key-esp32"` — never `nvs@0x9000/0x6000`). If the active firmware is
+     inspection on that explicit `PORT`. Validate the partition table first and derive the OTA-data
+     and selected app ranges from its entries, as specified by `$deploy-bench`. Inspect the active
+     app descriptor for magic `0xabcd5432` and `project_name == "tesla-key-esp32"`. Read only the validated ranges,
+     never `nvs@0x9000/0x6000` or any declared NVS partition. If the active firmware is
      foreign (for example `daikin-altherma-esp32`) or unreadable, or the device is non-ESP32 or
      `esptool` is unavailable, **never overwrite foreign firmware**: leave the board cleanly booted
      (`--after hard-reset`), release serial handles, and skip bench acceptance without asking.

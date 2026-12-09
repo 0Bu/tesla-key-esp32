@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string_view>
 
 // Pure, hardware-free logic shared by the firmware and the host-side mock build
 // (test/, built without ESP-IDF). Anything in this directory must stay free of IDF,
@@ -18,6 +19,12 @@ inline constexpr WifiRetryAction wifi_retry_action(bool ethernet_lease, bool wif
 
 inline constexpr bool wifi_trial_can_commit(bool wifi_proven, bool rollback_unpersisted) {
     return wifi_proven && !rollback_unpersisted;
+}
+
+template <typename Config>
+inline bool wifi_credentials_match(const Config& stored, std::string_view ssid,
+                                   std::string_view password) noexcept {
+    return std::string_view(stored.wifi_ssid) == ssid && std::string_view(stored.wifi_pass) == password;
 }
 
 template <typename Config>
@@ -238,16 +245,50 @@ inline RollbackAction rollback_step_for_link(RollbackWatch& st, DiscoClass last,
     return rollback_step(st, last, elapsed_s);
 }
 
-// Stage a new credential pair from /set_wifi (F-015). The backup must always hold the last PROVEN
-// pair. It is taken from the current credentials only when no rollback is armed: while a change
-// is still on trial (saved, but not yet proven by an association, e.g. because the restart was
-// deferred), the current pair is untried, and copying it over the backup would leave the device
-// with two unproven pairs and no way back. Arming needs something to roll back to, so a device
-// without stored credentials arms nothing. A new attempt retires the previous rollback verdict.
-// Residual: if the boot that proved a trial could not persist clearing it, NVS stays armed until a
-// later boot persists the clear. Meanwhile a rollback at such a boot, or a failed trial of a
-// further /set_wifi (which keeps the older backup), restores the older pair instead of the
-// just-proven one.
+// The supervisor measures a fresh window from the actual Ethernet lease loss. Repeated
+// notifications for an already-down wire do not extend the deadline.
+struct DeferredWifiTrial {
+    uint32_t last_loss_s{};
+    uint32_t sampled_s{};
+    bool observing{};
+    bool due{};
+    RollbackWatch refusals{};
+
+    bool observe(uint32_t now_s, uint32_t loss_s, bool ethernet, DiscoClass reason) {
+        if (ethernet) { observing = false; return false; }
+        if (!observing || last_loss_s != loss_s) {
+            observing = true;
+            last_loss_s = sampled_s = loss_s;
+            refusals = {};
+            due = false;
+        }
+        const uint32_t elapsed = now_s - loss_s;
+        if (elapsed >= kWifiRollbackGraceS) return true;
+        if (reason != DiscoClass::Auth) {
+            refusals = {};
+            due = false;
+        }
+        if (now_s - sampled_s >= kWifiBootWindowS) {
+            sampled_s = now_s;
+            due = rollback_step(refusals, reason, static_cast<int>(elapsed)) == RollbackAction::RollBack;
+        }
+        return due;
+    }
+};
+
+template <typename Config>
+inline void restore_wifi_trial(Config& cfg) {
+    cfg.wifi_ssid.swap(cfg.wifi_ssid_backup);
+    cfg.wifi_pass.swap(cfg.wifi_pass_backup);
+    cfg.wifi_ssid_backup.clear();
+    cfg.wifi_pass_backup.clear();
+    cfg.wifi_rollback_active = false;
+    cfg.wifi_rolled_back = true;
+}
+
+// Keep the previous backup for an unresolved trial. A DHCP lease for the exact current
+// pair qualifies that pair as the next backup, including when a previous cleanup failed.
+// A first credential pair has no fallback. A new attempt retires the previous verdict.
 //
 // `Config` provides wifi_ssid, wifi_pass, wifi_ssid_backup, wifi_pass_backup (strings) and
 // wifi_rollback_active, wifi_rolled_back (bools), as tk::ConfigBlob does.

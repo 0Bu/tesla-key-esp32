@@ -63,7 +63,7 @@ static std::atomic<bool>         s_tls{false};           // connection uses mqtt
 // Last connection error, surfaced in /status so the web UI can explain a stuck connection
 // (especially a TLS handshake failure, since we never silently fall back to plaintext mqtt).
 // An atomic code (mapped to text in mqtt_ha_last_error) avoids locking a string across tasks.
-enum MqttErr { ME_NONE = 0, ME_TRANSPORT, ME_REFUSED, ME_OTHER, ME_CONFIG };
+enum MqttErr { ME_NONE = 0, ME_TRANSPORT, ME_TLS, ME_REFUSED, ME_OTHER, ME_CONFIG };
 static std::atomic<int>          s_last_err{ME_NONE};
 static std::atomic<bool> s_disconnect_reported{false};
 
@@ -77,6 +77,10 @@ static std::string s_devname;                  // HA device display name
 static std::string s_broker_disp;              // "host:port" for the web UI
 static int         s_interval_s = 15;
 static bool        s_client_started = false;
+
+// The configuration worker leases the client ID; the publisher owns all resume retries.
+enum class BridgeState { Running, Paused, ResumeDue };
+static std::atomic<BridgeState> s_bridge_state{BridgeState::Running};
 
 // State topics are indexed by the hardware-free production registry's domain enum.
 static std::array<std::string, tk::mqtt::kStateDomainCount> s_topic;
@@ -94,7 +98,7 @@ static tk::TaskWatchdogSubscription* s_pub_watchdog = nullptr;
 
 // ─── Publish helpers ──────────────────────────────────────────────────────────
 static bool pub(const char* topic, const char* payload, bool retain = true) {
-    if (!s_client || !topic || !payload) return false;
+    if (!s_client || !topic || !payload || s_bridge_state.load() != BridgeState::Running) return false;
     const int message_id =
         esp_mqtt_client_publish(s_client, topic, payload, 0, 1, retain ? 1 : 0);
     // Every caller runs on mqtt_pub. Feeding only AFTER the blocking call returns preserves the
@@ -494,7 +498,10 @@ static void mqtt_event_handler(void*, esp_event_base_t, int32_t event_id, void* 
         int code = ME_OTHER;
         if (ev && ev->error_handle) {
             switch (ev->error_handle->error_type) {
-            case MQTT_ERROR_TYPE_TCP_TRANSPORT:     code = ME_TRANSPORT; break;
+            case MQTT_ERROR_TYPE_TCP_TRANSPORT:
+                code = tk::mqtt_tls_error_present(ev->error_handle->esp_tls_stack_err,
+                                                  ev->error_handle->esp_tls_cert_verify_flags) ? ME_TLS : ME_TRANSPORT;
+                break;
             case MQTT_ERROR_TYPE_CONNECTION_REFUSED: code = ME_REFUSED;  break;
             default: break;
             }
@@ -515,6 +522,18 @@ static void mqtt_event_handler(void*, esp_event_base_t, int32_t event_id, void* 
 // Owns all publishing (off the MQTT event-loop task). On (re)connect it pushes the
 // discovery configs, the "online" availability, then an immediate state snapshot;
 // thereafter it republishes state every s_interval_s.
+static bool mqtt_ha_ready_to_publish() noexcept {
+    const auto state = s_bridge_state.load();
+    if (state != BridgeState::ResumeDue) return state == BridgeState::Running;
+    if (esp_mqtt_client_start(s_client) == ESP_OK) {
+        s_bridge_state.store(BridgeState::Running);
+    } else {
+        ESP_LOGW(TAG, "could not resume MQTT client after probe; retrying");
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
+    return false;
+}
+
 static void publisher_task(void*) {
     tk::stack_watch_sample(tk::StackWatch::Mqtt); // current task at entry
     tk::StackWatchScope f135_task_exit(tk::StackWatch::Mqtt);
@@ -554,7 +573,7 @@ static void publisher_task(void*) {
         // fragmented heap. An escape would unwind into the FreeRTOS C task trampoline →
         // std::terminate → reboot; contain it, skip this round, and try again next tick.
         try {
-            if (s_connected.load(std::memory_order_acquire)) {
+            if (mqtt_ha_ready_to_publish() && s_connected.load(std::memory_order_acquire)) {
                 tk::periodic_log_reset(outage_notice);
                 if (s_reset_domain_state.exchange(false)) {
                     for (auto& state : s_domain_state) state = tk::mqtt::domain_after_reconnect(state);
@@ -771,6 +790,26 @@ bool mqtt_ha_start(VehicleController& vehicle, NvsStorageAdapter& config_store) 
     return false;
 }
 
+bool mqtt_ha_pause_for_probe() noexcept {
+    // HTTP starts before the optional bridge. Wait for startup to settle before treating
+    // the absence of a configured client as permission to use its ID.
+    if (tk::runtime_admission_state() == tk::RuntimeAdmissionState::Booting) return false;
+    if (!s_configured.load()) return true;
+    auto running = BridgeState::Running;
+    if (!s_bridge_state.compare_exchange_strong(running, BridgeState::Paused)) return false;
+    if (esp_mqtt_client_stop(s_client) != ESP_OK) {
+        s_bridge_state.store(BridgeState::Running);
+        return false;
+    }
+    s_connected.store(false);
+    return true;
+}
+
+void mqtt_ha_resume_after_probe() noexcept {
+    auto paused = BridgeState::Paused;
+    s_bridge_state.compare_exchange_strong(paused, BridgeState::ResumeDue);
+}
+
 bool mqtt_ha_configured() { return s_configured.load(); }
 bool mqtt_ha_connected()  { return s_configured.load() && s_connected.load(); }
 bool mqtt_ha_tls()        { return s_configured.load() && s_tls.load(); }
@@ -781,8 +820,8 @@ std::string mqtt_ha_last_error() {
     if (s_last_err.load() == ME_CONFIG) return "stored configuration is unreadable";
     if (!s_configured.load() || s_connected.load()) return {};
     switch (s_last_err.load()) {
-    case ME_TRANSPORT: return s_tls.load() ? "TLS handshake failed (untrusted cert or wrong port?)"
-                                    : "transport error (host/port?)";
+    case ME_TRANSPORT: return "transport error (DNS, host or port?)";
+    case ME_TLS:       return "TLS handshake or certificate verification failed";
     case ME_REFUSED:   return "broker refused connection (credentials?)";
     case ME_OTHER:     return "connection error";
     default:           return {};

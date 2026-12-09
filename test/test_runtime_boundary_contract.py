@@ -246,6 +246,7 @@ ALL_CODE = "\n".join(MAIN_CODE.values())
 
 
 EXPECTED_TASKS = {
+    "mqtt_probe_task",
     "publisher_task",
     "ota_health_gate_task",
     "heap_supervisor_task",
@@ -298,6 +299,7 @@ EXPECTED_CALLBACKS = {
 # These boundaries contain their own catch-all in the registered function/task body. The gate
 # inspects the body rather than trusting this list alone, so deleting the catch makes it red.
 CONTAINED = {
+    "mqtt_probe_task",
     "ota_check_after_http_work",
     "publisher_task",
     "heap_supervisor_task",
@@ -379,7 +381,7 @@ REVIEWED_ALLOWED_CALLS = {
         "vTaskDelay", "pdMS_TO_TICKS",
     },
     "nimble_host_task": {"nimble_port_run", "nimble_port_freertos_deinit"},
-    "on_mqtt_probe": {"xSemaphoreGive"},
+    "on_mqtt_probe": {"xSemaphoreGive", "mqtt_tls_error_present"},
     "ping_net_on_end": {"ping_probe_on_end"},
     "ping_syslog_on_end": {"ping_probe_on_end"},
     "diag_vprintf_": {
@@ -776,6 +778,7 @@ def balanced_end(text: str, opening: int, left: str, right: str, label: str) -> 
 
 # F135 has a closed source program, not a general permission to put work before a C boundary.
 F135_TASK_CONTEXTS = {
+    "mqtt_probe_task": "MqttProbeEvent",
     "publisher_task": "Mqtt", "ota_health_gate_task": "OtaGate",
     "heap_supervisor_task": "HeapSupervisor", "ota_check_task": "OtaCheck",
     "ota_task": "OtaWriter", "syslog_task": "Syslog", "dns_task": "CaptiveDns",
@@ -1353,7 +1356,8 @@ CJSON_CALL_COUNTS = {
     },
     "mqtt_json_publish.hpp": {"cJSON_PrintUnformatted": 1, "cJSON_free": 1},
     "ota_update.cpp": {
-        "cJSON_Delete": 2, "cJSON_ParseWithLengthOpts": 1,
+        "cJSON_Delete": 2, "cJSON_GetObjectItemCaseSensitive": 3,
+        "cJSON_IsNumber": 1, "cJSON_IsString": 1, "cJSON_ParseWithLengthOpts": 1,
     },
     "ota_manifest.hpp": {"cJSON_GetObjectItemCaseSensitive": 8, "cJSON_IsArray": 2,
                          "cJSON_IsNumber": 2, "cJSON_IsObject": 2, "cJSON_IsString": 4},
@@ -1668,7 +1672,7 @@ def require_vehicle_drive_getter_seam(source: str) -> None:
 CLIMATE_GETTER_SEAMS = (
     "tk::SemGuard g(cache_mutex_);", "if (!g)",
     "tk::vehicle_climate_data(last_known_climate_)",
-    "last_climate_ticks_.load()", "climate_state_generation_.load()",
+    "last_climate_s_.load()", "climate_state_generation_.load()",
     "last_known_charge_.valid", "active_window_now_(", "tk::climate_cache_usable(",
     # Exact statements: the verdict must stay the shared window/age decision, the window must see
     # the charging arm, "have a sample" must come from the generation bit and the age must be
@@ -1677,7 +1681,7 @@ CLIMATE_GETTER_SEAMS = (
     "return tk::climate_cache_usable(snapshot.valid, active_window, have_age, age_s);",
     "active_window_now_(charging)",
     "have_age = generation != 0;",
-    "(now - sample) / configTICK_RATE_HZ",
+    "now - sample",
 )
 # A failed cache lock must clear the output and report failure, never serve a stale snapshot.
 CLIMATE_GETTER_LOCK_FAILURE = re.compile(r"if\s*\(\s*!g\s*\)\s*\{\s*out\s*=\s*\{\};\s*return\s+false;\s*\}")
@@ -1697,14 +1701,14 @@ CLIMATE_GETTER_FORBIDDEN = (
 # name is a review event, including vehicle-status reads that can connect or wake.
 CACHE_READ_ALLOWED_CALLS = {
     "get_charge_state": {
-        "g", "load", "xTaskGetTickCount", "active_window_now_", "link_state",
+        "g", "load", "activity_seconds_", "active_window_now_", "link_state",
         "charge_cache_usable", "exchange", "ESP_LOGW", "move",
     },
     "get_vehicle_climate": {
-        "g", "load", "vehicle_climate_data", "xTaskGetTickCount", "active_window_now_",
+        "g", "load", "vehicle_climate_data", "activity_seconds_", "active_window_now_",
         "climate_cache_usable",
     },
-    "active_window_now_": {"load", "xTaskGetTickCount", "command_is_recent", "pdMS_TO_TICKS", "seconds_since_charge_state_", "active_window_open"},
+    "active_window_now_": {"load", "activity_seconds_", "command_is_recent", "seconds_since_charge_state_", "active_window_open"},
 }
 CACHE_READ_FORBIDDEN_CALLS = (
     "{ VehicleStatusResult vs; (void)get_vehicle_status(vs, tk::ConnectOrigin::Foreground, 1000); }",
@@ -1800,7 +1804,7 @@ def require_vehicle_climate_getter_seam(source: str) -> None:
 # statement itself is located on the raw layout and must stay on one line).
 CHARGE_GETTER_SNAPSHOT = (
     "cached = last_known_charge_;",
-    "sample = last_charge_ticks_.load();", "generation = charge_state_generation_.load();",
+    "sample = last_charge_s_.load();", "generation = charge_state_generation_.load();",
 )
 CHARGE_GETTER_SEAMS = (
     "tk::MutexGuard g(cache_mutex_);", *CHARGE_GETTER_SNAPSHOT,
@@ -1808,12 +1812,12 @@ CHARGE_GETTER_SEAMS = (
     # the generation bit, the age must be derived from the stamped tick and the shared verdict must
     # gate the response (a forced-closed window, have_sample_age = true, a dropped charging arm or an
     # age of 0 would each let a dead feedback path pose as fresh data inside the active window).
-    "uint32_t now = xTaskGetTickCount();",
+    "uint32_t now = activity_seconds_();",
     "const bool active_window = active_window_now_(charging);",
     "const tk::LinkState effective_link = observed_link ? *observed_link : link_state();",
     "const bool link_unreachable = effective_link == tk::LinkState::Unreachable;",
     "bool have_sample_age = generation != 0;",
-    "uint32_t sample_age_s = have_sample_age ? (now - sample) / configTICK_RATE_HZ : 0;",
+    "uint32_t sample_age_s = have_sample_age ? now - sample : 0;",
     "if (!tk::charge_cache_usable(cached.valid, active_window, have_sample_age, sample_age_s, charging, link_unreachable)) {",
 )
 # The charging arm compares string literals, which scrub_cpp blanks, so it is matched on code with
@@ -1844,15 +1848,15 @@ CHARGE_GETTER_FORBIDDEN = (
 # active_window_now_() is the window both cache getters and the background poll share; dropping
 # its command or charging arm would silently disable in-window freshness everywhere.
 ACTIVE_WINDOW_SEAMS = (
-    "const uint32_t lc = last_cmd_ticks_.load();",
-    "const uint32_t now_ticks = xTaskGetTickCount();",
-    "const bool recent_cmd = tk::command_is_recent(lc, now_ticks, pdMS_TO_TICKS(kActiveWindowMs));",
+    "const uint32_t lc = last_cmd_s_.load();",
+    "const uint32_t now_s = activity_seconds_();",
+    "const bool recent_cmd = tk::command_is_recent(lc, now_s, kActiveWindowS);",
     "const bool have_charge = seconds_since_charge_state_(charge_age);",
     "return tk::active_window_open({recent_cmd, charging_state, have_charge, charge_age});",
 )
 # The charge age also has a reference write in seconds_since_charge_state_(), which cpp_writes does
 # not count. These are the initializers; a later assignment must not bypass a pinned input.
-ACTIVE_WINDOW_WRITES = {"lc": 1, "now_ticks": 1, "recent_cmd": 1, "charge_age": 1, "have_charge": 1}
+ACTIVE_WINDOW_WRITES = {"lc": 1, "now_s": 1, "recent_cmd": 1, "charge_age": 1, "have_charge": 1}
 CACHE_SEAM_WIRING = (
     "require_vehicle_data_production_seams", "require_evcc_error_reply_seam",
     "require_vehicle_drive_getter_seam", "require_vehicle_climate_getter_seam",
@@ -1874,7 +1878,7 @@ def require_active_window_seam(source: str) -> None:
     for token in ACTIVE_WINDOW_SEAMS:
         if token not in code:
             raise AssertionError(f"active window lost its command/charging/contact input: {token}")
-    require_before("activity sample precedes fresh clock", code, "last_cmd_ticks_.load()", "xTaskGetTickCount()")
+    require_before("activity sample precedes fresh clock", code, "last_cmd_s_.load()", "activity_seconds_()")
     if len(re.findall(r"\breturn\b", code)) != 1:
         raise AssertionError("active window must have exactly one return (the shared decision)")
     for name, expected in ACTIVE_WINDOW_WRITES.items():
@@ -1953,7 +1957,7 @@ def require_climate_publication_stamp(telemetry_source: str) -> None:
         raise AssertionError("climate publication lost its cache_mutex_ guard")
     _, guard_end = scope_around(block, guard.group(0))
     epoch = block.find("tk::telemetry_epoch_matches(climate_epoch", guard.end())
-    for token in ("last_climate_ticks_.store(xTaskGetTickCount());",
+    for token in ("last_climate_s_.store(activity_seconds_());",
                   "climate_state_generation_.fetch_add(1);"):
         at = block.find(token)
         if at < 0:
@@ -1972,29 +1976,29 @@ def require_wake_companion_drive_poll(loop_source: str, rotation_source: str) ->
     block_end = balanced_end(layout, open_brace, "{", "}", "charge poll block")
     block = loop_source[open_brace:block_end + 1]
     code = layout[open_brace:block_end + 1]
-    guard = "if (charge_enqueued && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
+    guard = "if (charge_command_id && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
     pause_due = "const bool pause_probe_due = !window && charge_pause.due(sample, now_s);"
     require_before("charge pause observation before it can schedule a probe", loop_source,
                    "charge_pause.observe(", pause_due)
     require_before("charge pause due before dispatch", loop_source, pause_due,
                    "now_s, pause_probe_due}, wake_poll)")
     require_before("charge enqueue before commit and pause attempt budget", code,
-                   "charge_enqueued = self->enqueue_background_poll_(",
-                   "tk::charge_poll_commit(wake_poll, now_s, charge_enqueued);")
-    commit_if = "if (charge_enqueued) {"
+                   "charge_command_id = self->enqueue_background_poll_(",
+                   "tk::charge_poll_commit(wake_poll, now_s, charge_command_id);")
+    commit_if = "if (charge_command_id) {"
     if commit_if not in code:
-        raise AssertionError("charge poll timing/pause bookkeeping is not gated on charge_enqueued")
+        raise AssertionError("charge poll timing/pause bookkeeping is not gated on charge_command_id")
     commit_open = code.index("{", code.index(commit_if))
-    commit_end = balanced_end(code, commit_open, "{", "}", "charge_enqueued commit block")
+    commit_end = balanced_end(code, commit_open, "{", "}", "charge_command_id commit block")
     commit_block = code[commit_open:commit_end + 1]
     if "if (poll_cadence) last_poll_ticks = now_ticks;" not in commit_block:
-        raise AssertionError("cadence bookkeeping is not gated on charge_enqueued")
+        raise AssertionError("cadence bookkeeping is not gated on charge_command_id")
     if "if (pause_probe_due) charge_pause.begin_attempt(now_s);" not in commit_block:
-        raise AssertionError("charge pause attempt budget is not gated on charge_enqueued")
+        raise AssertionError("charge pause attempt budget is not gated on charge_command_id")
     require_before("wake pending snapshot before dispatch", loop_source,
-                   "const bool wake_pending = wake_poll.pending;", "tk::charge_poll_due(")
+                   "const bool wake_pending = wake_poll.pending && !wake_poll.drive_refreshed && !wake_poll.armed_for_incomplete;", "tk::charge_poll_due(")
     if guard not in code:
-        raise AssertionError("drive companion poll is not gated by charge_enqueued && tk::wake_poll_refreshes_drive")
+        raise AssertionError("drive companion poll is not gated by charge_command_id && tk::wake_poll_refreshes_drive")
     inner_open = code.index("{", code.index(guard))
     inner_end = balanced_end(code, inner_open, "{", "}", "drive companion block")
     if block.count('"Drive State Poll"') != 1 or not (
@@ -2722,7 +2726,7 @@ def require_telemetry_epoch_cache_contract(telemetry_source: str) -> None:
         ("closures", "PendingClosures", "closures_epoch", "last_known_closures_"),
     )
     # The charge cache carries its freshness stamps; they must move with the sample they date.
-    companions = {"charge": ("last_charge_ticks_", "charge_state_generation_", "charge_cache_stale_reported_")}
+    companions = {"charge": ("last_charge_s_", "charge_state_generation_", "charge_cache_stale_reported_")}
     branches: dict[str, tuple[int, int]] = {}
     for name, flag, epoch_var, target in kinds:
         flag_pos = processing_body.find(f"pending & {flag}")
@@ -2821,9 +2825,9 @@ def require_pairing_cleanup_epoch_contract(pairing_source: str) -> None:
     # The freshness stamps live beside the caches they date: a pairing reset that kept them would
     # let the next pairing's first read see the old sample as fresh (charge and climate alike).
     for statement in (
-        "last_charge_ticks_.store(0);",
+        "last_charge_s_.store(0);",
         "charge_state_generation_.store(0);",
-        "last_climate_ticks_.store(0);",
+        "last_climate_s_.store(0);",
         "climate_state_generation_.store(0);",
     ):
         if statement not in scrub_cpp(cache_block):
@@ -3847,13 +3851,18 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
     if net_substrate.count("err != ESP_OK && err != ESP_ERR_INVALID_STATE") != 2:
         raise AssertionError("network substrate does not preserve exact idempotent INVALID_STATE policy")
     net_init = function_body_in(net_source, "net_init")
-    if "net_boot_require(net_init_substrate(&failed_component), failed_component)" not in net_init:
-        raise AssertionError("public network initialization bypasses fail-closed substrate routing")
+    require_before("read the failure label after substrate initialization returns", net_init,
+                   "const esp_err_t err = net_init_substrate(&failed_component);",
+                   "net_boot_require(err, failed_component);")
 
     wifi = function_body_in(net_source, "net_start_wifi")
     for token in (
         'if (!s_wifi_events.load()) boot_fatal("WiFi event group");',
+        'const esp_netif_config_t sta_config = ESP_NETIF_DEFAULT_WIFI_STA();',
+        's_sta_netif = esp_netif_new(&sta_config);',
         'if (!s_sta_netif) boot_fatal("WiFi station netif");',
+        'net_boot_require(esp_netif_attach_wifi_station(s_sta_netif), "WiFi station netif");',
+        'net_boot_require(esp_wifi_set_default_wifi_sta_handlers(), "WiFi station netif");',
         'net_boot_require(esp_wifi_init(&cfg), "WiFi driver initialization");',
         "net_boot_require(esp_event_handler_instance_register(",
         "IP_EVENT_STA_LOST_IP",
@@ -3870,13 +3879,18 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
         if token not in provisioning_require:
             raise AssertionError(f"setup AP critical-IDF helper missing {token!r}")
     setup = function_body_in(provisioning_source, "portal_open")
-    if setup.count("!= ESP_OK &&") < 2 or setup.count("!= ESP_ERR_INVALID_STATE") < 2:
-        raise AssertionError("setup AP substrate does not handle only idempotent INVALID_STATE")
+    if "esp_netif_create_default_wifi_" in scrub_cpp(wifi) + scrub_cpp(setup):
+        raise AssertionError("default WiFi netif convenience factories abort internally on setup failures")
+    if "ESP_NETIF_CAPTIVEPORTAL_URI" in scrub_cpp(setup):
+        raise AssertionError("the HTTP setup form cannot be advertised as an HTTPS captive portal API")
     setup_flat = " ".join(setup.split())
     for token in (
-        'provisioning_boot_require(netif_err, "setup network interface substrate")',
-        'provisioning_boot_require(loop_err, "setup network event loop")',
-        'if (!ap_netif) boot_fatal("setup AP network interface");',
+        'tk::net_init();',
+        'const esp_netif_config_t ap_config = ESP_NETIF_DEFAULT_WIFI_AP();',
+        'portal.ap_netif = esp_netif_new(&ap_config);',
+        'if (!portal.ap_netif) boot_fatal("setup AP network interface");',
+        'provisioning_boot_require(esp_netif_attach_wifi_ap(portal.ap_netif), "setup AP network interface");',
+        'provisioning_boot_require(esp_wifi_set_default_wifi_ap_handlers(), "setup AP network interface");',
         'const tk::PortalWifiPlan wifi_plan = tk::portal_wifi_open_plan(keep_station, driver_running);',
         'tk::net_wifi_disarm_station();',
         'const esp_err_t stop_err = esp_wifi_stop();',
@@ -5168,7 +5182,7 @@ def require_command_path_seams(telemetry: str, commands: str, ctrl: str) -> None
     # Boot seeds activity only for the reviewed reset/reboot-evidence decision.
     init = scrub_cpp(function_body_in(ctrl, "init"))
     seeds = [match.start() for match in re.finditer(
-        r"\blast_cmd_ticks_\s*(?:\.\s*(?:store|exchange|fetch_add)\s*\(|=(?!=))", init)]
+        r"\blast_cmd_s_\s*(?:\.\s*(?:store|exchange|fetch_add)\s*\(|=(?!=))", init)]
     gate = re.search(r"\bif\s*\(\s*tk::boot_activity_seed_allowed\(\s*tk::diag_crash_reset_info\(\).code,\s*boot_reason_slot\(\).state\)\s*\)\s*\{", init)
     if len(seeds) != 1 or not gate:
         raise AssertionError("boot must seed the active window exactly once, behind the boot-activity gate")
@@ -5283,12 +5297,12 @@ def self_test_ble_safety_contract() -> None:
                 "if (paired && prev_window && !window && self->ble_connected()) {"), commands_src, ctrl_src),
         ("boot seeds the window by plain assignment",
          telemetry_src, commands_src,
-         mutate("seed assign", ctrl_src, "    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {\n        last_cmd_ticks_.store(xTaskGetTickCount());",
-                "    last_cmd_ticks_ = xTaskGetTickCount();\n    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {\n        last_cmd_ticks_.store(xTaskGetTickCount());")),
+         mutate("seed assign", ctrl_src, "    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {\n        last_cmd_s_.store(activity_seconds_());",
+                "    last_cmd_s_ = xTaskGetTickCount();\n    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {\n        last_cmd_s_.store(activity_seconds_());")),
         ("boot seeds the window outside the reset/evidence gate",
          telemetry_src, commands_src,
-         mutate("seed", ctrl_src, "    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {\n        last_cmd_ticks_.store(xTaskGetTickCount());",
-                "    last_cmd_ticks_.store(xTaskGetTickCount());\n    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {")),
+         mutate("seed", ctrl_src, "    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {\n        last_cmd_s_.store(activity_seconds_());",
+                "    last_cmd_s_.store(activity_seconds_());\n    if (tk::boot_activity_seed_allowed(tk::diag_crash_reset_info().code, boot_reason_slot().state)) {")),
     ):
         require_mutation_rejected(
             f"PKG-18 {label}", lambda t=telemetry, c=commands, x=ctrl: require_command_path_seams(t, c, x))
@@ -5577,18 +5591,21 @@ def require_runtime_source_contracts() -> None:
 
     # No throwing allocation may be introduced after the first C handle is acquired. The owner is
     # separately executed at every partial-acquire stage in runtime_boundary_tests.
-    mqtt_probe = function_body("mqtt_probe_broker")
+    mqtt_probe = function_body("mqtt_probe_connect")
     acquire = mqtt_probe.find("xSemaphoreCreateBinary")
     if acquire < 0:
         raise AssertionError("mqtt_probe_broker: semaphore acquisition seam missing")
     after_acquire = scrub_cpp(mqtt_probe[acquire:])
     if re.search(r"\b(?:std::string|new|throw)\b", after_acquire):
         raise AssertionError("mqtt_probe_broker: throwing construction after resource acquire")
-    if "tk::mqtt_format_probe_client_id(" not in mqtt_probe[:acquire] or "cfg.credentials.client_id = probe_client_id;" not in mqtt_probe[:acquire]:
-        raise AssertionError("mqtt_probe_broker: distinct board-scoped probe client_id must be formatted before acquire")
+    for client in (mqtt_probe, function_body("mqtt_ha_start_impl")):
+        if "credentials.client_id" in scrub_cpp(client):
+            raise AssertionError("MQTT probe and bridge must both use the SDK client ID")
+    require_before("MQTT exclusive client ID", mqtt_probe,
+                   "mqtt_ha_pause_for_probe()", "esp_mqtt_client_start")
     mqtt_apply = function_body("apply_mqtt_submission_")
     require_before("MQTT config_restart lease precedes broker probe", mqtt_apply,
-                   "rq.context->config_restart.try_begin()", "mqtt_probe_broker(uri)")
+                   "rq.context->config_restart.try_begin()", "mqtt_probe_broker(std::move(uri))")
     require_before("MQTT probe join", mqtt_probe, "esp_mqtt_client_stop", "owner.started = false")
     if "MqttProbeResourceOwner<EspMqttProbeOps> owner" not in SOURCES["http_config.cpp"]:
         raise AssertionError("MQTT probe: production path no longer uses the tested RAII owner")
@@ -6338,7 +6355,7 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         ("have_age forced true",
          "have_age = generation != 0;", "have_age = true;"),
         ("age forced to zero",
-         "(now - sample) / configTICK_RATE_HZ", "0"),
+         "now - sample", "0"),
         ("verdict bypassed",
          "return tk::climate_cache_usable(snapshot.valid, active_window, have_age, age_s);",
          "return snapshot.valid;"),
@@ -6389,7 +6406,7 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         ("have_sample_age forced true",
          "have_sample_age = generation != 0;", "have_sample_age = true;"),
         ("age forced to zero",
-         "? (now - sample) / configTICK_RATE_HZ", "? 0"),
+         "? now - sample", "? 0"),
         ("verdict bypassed",
          "if (!tk::charge_cache_usable(", "if (false && !tk::charge_cache_usable("),
         ("stale verdict still serves the cache",
@@ -6399,7 +6416,7 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
          "        return false;\n    }\n\n    out = std::move(cached);",
          "    }\n\n    out = std::move(cached);"),
         ("tick read from the sample stamp",
-         "uint32_t now = xTaskGetTickCount();", "uint32_t now = sample;"),
+         "uint32_t now = activity_seconds_();", "uint32_t now = sample;"),
         ("age reset before the verdict",
          "    if (!tk::charge_cache_usable(", "    sample_age_s = 0;\n    if (!tk::charge_cache_usable("),
         ("have-sample bit forced after it was derived",
@@ -6446,8 +6463,8 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         )
     for label, old, new in (
         ("clock sampled before concurrent activity",
-         "    const uint32_t lc = last_cmd_ticks_.load();\n    const uint32_t now_ticks = xTaskGetTickCount();",
-         "    const uint32_t now_ticks = xTaskGetTickCount();\n    const uint32_t lc = last_cmd_ticks_.load();"),
+         "    const uint32_t lc = last_cmd_s_.load();\n    const uint32_t now_s = activity_seconds_();",
+         "    const uint32_t now_s = activity_seconds_();\n    const uint32_t lc = last_cmd_s_.load();"),
         ("forced closed", "    const uint32_t lc", "    return false;\n    const uint32_t lc"),
         ("charging arm dropped", "{recent_cmd, charging_state,", "{recent_cmd, false,"),
         ("command arm dropped", "{recent_cmd, charging_state,", "{false, charging_state,"),
@@ -6503,13 +6520,13 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
             lambda unwired=unwired: require_cache_seam_wiring(unwired),
         )
 
-    stamp_lines = ("                last_climate_ticks_.store(xTaskGetTickCount());\n"
+    stamp_lines = ("                last_climate_s_.store(activity_seconds_());\n"
                    "                climate_state_generation_.fetch_add(1);\n")
     if stamp_lines not in climate_telemetry:
         raise AssertionError("climate publication stamp lines not found for mutation")
     for label, mutated in (
         ("tick stamp removed", climate_telemetry.replace(
-            "                last_climate_ticks_.store(xTaskGetTickCount());\n", "", 1)),
+            "                last_climate_s_.store(activity_seconds_());\n", "", 1)),
         ("generation bump removed", climate_telemetry.replace(
             "                climate_state_generation_.fetch_add(1);\n", "", 1)),
         ("stamps moved outside the guarded epoch branch", climate_telemetry.replace(stamp_lines, "", 1).replace(
@@ -6523,7 +6540,7 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         )
 
     wake_loop = function_body_in(climate_telemetry, "loop_task_fn_")
-    wake_guard = "if (charge_enqueued && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
+    wake_guard = "if (charge_command_id && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {"
     ungated_drive = wake_loop.replace(wake_guard, "if (true) {", 1)
     ungated_pause = wake_loop.replace("!window && charge_pause.due", "charge_pause.due", 1)
     no_drive_enqueue = wake_loop.replace(
@@ -6534,10 +6551,10 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         "                if (poll_cadence) last_poll_ticks = now_ticks;\n"
         '                self->enqueue_background_poll_("Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);\n', 1)
     early_commit = wake_loop.replace(
-        "            bool charge_enqueued = false;\n",
-        "            tk::charge_poll_commit(wake_poll, now_s, true);\n            bool charge_enqueued = false;\n", 1
+        "            uint32_t charge_command_id = 0;\n",
+        "            tk::charge_poll_commit(wake_poll, now_s, true);\n            uint32_t charge_command_id = 0;\n", 1
     ).replace(
-        "            tk::charge_poll_commit(wake_poll, now_s, charge_enqueued);\n", "", 1)
+        "            tk::charge_poll_commit(wake_poll, now_s, charge_command_id);\n", "", 1)
     no_edge_reset = wake_loop.replace("            telemetry_poll.reset();\n", "", 1)
     rotation = function_body_in(climate_telemetry, "enqueue_telemetry_round_")
     lambda_rotation = rotation.replace(
@@ -6755,7 +6772,7 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
     else:
         raise AssertionError("removed MQTT production payload call passed unexpectedly")
 
-    late_throw_fixture = function_body("mqtt_probe_broker").replace(
+    late_throw_fixture = function_body("mqtt_probe_connect").replace(
         "resources.owner.client = esp_mqtt_client_init(&cfg);",
         "std::string late_allocation;\nresources.owner.client = esp_mqtt_client_init(&cfg);",
     )
@@ -7762,11 +7779,22 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
             "network substrate fail-closed routing bypass",
             main_source,
             net_source.replace(
-                "net_boot_require(net_init_substrate(&failed_component), failed_component);",
-                "(void)net_init_substrate(&failed_component);",
+                "net_boot_require(err, failed_component);",
+                "(void)err;",
                 1,
             ),
             provisioning_source,
+        ),
+        (
+            "WiFi station default factory reintroduces SDK abort",
+            main_source,
+            net_source.replace("esp_netif_new(&sta_config)", "esp_netif_create_default_wifi_sta()", 1),
+            provisioning_source,
+        ),
+        (
+            "setup AP misadvertises an HTML form as a captive portal API",
+            main_source, net_source,
+            provisioning_source.replace("tk::net_init();", "tk::net_init(); (void)ESP_NETIF_CAPTIVEPORTAL_URI;", 1),
         ),
         (
             "network substrate error acceptance",
@@ -8484,9 +8512,9 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
     )
 
     for freshness_reset in (
-        "        last_charge_ticks_.store(0);\n",
+        "        last_charge_s_.store(0);\n",
         "        charge_state_generation_.store(0);\n",
-        "        last_climate_ticks_.store(0);\n",
+        "        last_climate_s_.store(0);\n",
         "        climate_state_generation_.store(0);\n",
     ):
         pairing_missing_freshness_reset = pairing_source.replace(freshness_reset, "", 1)
@@ -9438,7 +9466,8 @@ def require_crypto_warmup_contract(parts: dict[str, str]) -> None:
     startup = body("boot", "app_main")
     require_before("syslog before warmup", startup, "syslog_start(", "warm_crypto_runtime_();")
     require_before("warmup before preinit heap log", startup, "warm_crypto_runtime_();", 'log_heap("preinit");')
-    require_before("warmup before safe-mode branch", startup, "warm_crypto_runtime_();", "if (safe_mode)")
+    if startup.count("warm_crypto_runtime_();") != 1 or "if (!safe_mode) warm_crypto_runtime_();" not in startup:
+        raise AssertionError("only normal boot may pre-warm the SDK crypto runtime")
     require_before("warmup before HTTP", startup, "warm_crypto_runtime_();", "http_server_start(")
     require_before("warmup before MQTT", startup, "warm_crypto_runtime_();", "mqtt_ha_start(")
     require_before("warmup before BLE start", startup, "warm_crypto_runtime_();", "ble_client.start(")
@@ -9460,9 +9489,10 @@ def require_crypto_warmup_contract(parts: dict[str, str]) -> None:
 
 def self_test_crypto_warmup_contract(parts: dict[str, str]) -> None:
     variants = (
-        ("warmupremoved", "boot", "    warm_crypto_runtime_();", "    ;"),
-        ("warmupbeforesyslog", "boot", "    warm_crypto_runtime_();", "    ;"),
-        ("warmupaftersafemode", "boot", "    warm_crypto_runtime_();", "    ;"),
+        ("warmupremoved", "boot", "    if (!safe_mode) warm_crypto_runtime_();", "    ;"),
+        ("warmupbeforesyslog", "boot", "    if (!safe_mode) warm_crypto_runtime_();", "    ;"),
+        ("warmupaftersafemode", "boot", "    if (!safe_mode) warm_crypto_runtime_();", "    ;"),
+        ("warmupinsafemode", "boot", "if (!safe_mode) warm_crypto_runtime_();", "warm_crypto_runtime_();"),
         ("warmuphelperbypassed", "boot", "tk::warm_crypto_runtime()", "tk::CryptoWarmupResult{}"),
         ("warmupdmaflagdropped", "adapter", "MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL", "MALLOC_CAP_8BIT"),
         ("warmupstatusassertdropped", "adapter", "PSA_ERROR_INVALID_SIGNATURE == kCryptoWarmupPsaInvalidSignature", "true"),

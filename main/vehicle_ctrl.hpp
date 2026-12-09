@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <ctime>
 #include <esp_log.h>
+#include <esp_timer.h>
+#include "logic/uptime.hpp"
 #include "ble_client.hpp"
 #include "nvs_storage.hpp"
 #include "rtos_guard.hpp"
@@ -122,9 +124,9 @@ public:
     // the moment the car last responded — i.e. it reads as how long the car has been
     // asleep (more precisely: unreachable for live data). Drives the "asleep" card.
     bool seconds_since_contact(uint32_t& out) const {
-        uint32_t t = last_contact_ticks_.load();
+        uint32_t t = last_contact_s_.load();
         if (t == 0) return false;
-        out = (xTaskGetTickCount() - t) / configTICK_RATE_HZ;  // ticks → seconds; uint wrap is fine
+        out = activity_seconds_() - t;
         return true;
     }
 
@@ -133,9 +135,9 @@ public:
     // Unlike seconds_since_contact this keeps refreshing while the car only sleeps nearby
     // (the health poll still answers), so a stale value means no recent reachability evidence.
     bool seconds_since_reachable(uint32_t& out) const {
-        uint32_t t = last_reachable_ticks_.load();
+        uint32_t t = last_reachable_s_.load();
         if (t == 0) return false;
-        out = (xTaskGetTickCount() - t) / configTICK_RATE_HZ;
+        out = activity_seconds_() - t;
         return true;
     }
 
@@ -552,7 +554,7 @@ private:
         Signatures_SessionInfo& session_info,
         const UniversalMessage_RoutableMessage_session_info_t& payload);
     bool regenerate_key_native_();
-    bool enqueue_background_poll_(const std::string& name, tk::BleDomain domain, Builder builder);
+    uint32_t enqueue_background_poll_(const std::string& name, tk::BleDomain domain, Builder builder);
     void enqueue_telemetry_round_(tk::TelemetryPollState& telemetry_poll);
 
     SemaphoreHandle_t vehicle_mutex_{nullptr};
@@ -624,17 +626,22 @@ private:
     // The background infotainment polls (charge + telemetry) and the warm-up connect open
     // an infotainment session, which keeps the car's main computer awake. To let a parked
     // car sleep, loop_task runs them ONLY while the "active window" is open: a real command
-    // in the last kActiveWindowMs (last_cmd_ticks_), OR the car is charging. (We do NOT open
+    // in the last kActiveWindowS (last_cmd_s_), OR the car is charging. (We do NOT open
     // the window merely because the car is awake — that would be self-perpetuating; the car
     // could never finish its idle→sleep transition. See loop_task_fn_.)
-    std::atomic<uint32_t> last_cmd_ticks_{0};  // ticks of the last real command (0 = never)
-    static constexpr uint32_t kActiveWindowMs = 300000;  // 5 min command-recency window
+    // Absolute uptime seconds plus one reserve zero for an unobserved event. The 64-bit ESP
+    // timer keeps old observations old across full 32-bit FreeRTOS tick cycles.
+    static uint32_t activity_seconds_() noexcept {
+        return tk::uptime_seconds(static_cast<uint64_t>(esp_timer_get_time()) + 1000000ULL);
+    }
+    std::atomic<uint32_t> last_cmd_s_{0};
+    static constexpr uint32_t kActiveWindowS = 300;  // 5 min command-recency window
     // The ONE active-window decision (command recency OR charging with a FRESH ChargeState sample,
     // see logic/active_window.hpp). The background poll, get_charge_state() and get_vehicle_climate()
     // all call this member so non-charge infotainment traffic (climate/drive/tires/closures) can
     // never hold a stale "Charging" window open.
     bool active_window_now_(bool charging_state) const;
-    // Lock-free coherent read of ChargeState age from charge_state_generation_ + last_charge_ticks_.
+    // Lock-free coherent read of ChargeState age from charge_state_generation_ + last_charge_s_.
     bool seconds_since_charge_state_(uint32_t& out) const;
 
     // Set when an unexpected error occurs during BLE rx framing or processing.
@@ -674,34 +681,34 @@ private:
     std::atomic<int> cmd_fail_streak_{0};
     static constexpr int kCmdFailDropStreak = 3;
 
-    // Uptime tick of the last live infotainment data received (see seconds_since_contact).
+    // Uptime second of the last live infotainment data received (see seconds_since_contact).
     // Stamped after vehicle_loop publishes deferred caches; read by HTTP/MQTT tasks. atomic so no
     // lock is needed. 0 = nothing received yet. Cleared on a pairing reset.
-    std::atomic<uint32_t> last_contact_ticks_{0};
-    // ChargeState-specific freshness + generation. last_contact_ticks_ also advances for
+    std::atomic<uint32_t> last_contact_s_{0};
+    // ChargeState-specific freshness + generation. last_contact_s_ also advances for
     // climate/drive/etc., so it cannot prove that the current-limit readback is fresh.
     // Generation changes on every published public ChargeState and gates active-window freshness.
     // set_charging_amps uses the earlier fixed ChargingAmpsFeedback generation instead, so command
     // completion cannot outrun deferred string-cache publication.
-    std::atomic<uint32_t> last_charge_ticks_{0};
+    std::atomic<uint32_t> last_charge_s_{0};
     std::atomic<uint32_t> charge_state_generation_{0};
     // ClimateState freshness stamp + generation (same pattern as the charge pair): bound the age of
     // the climate cache that evcc's climater reads inside the active window. Generation != 0 is the
     // "have sample" bit; both are cleared on a pairing reset.
-    std::atomic<uint32_t> last_climate_ticks_{0};
+    std::atomic<uint32_t> last_climate_s_{0};
     std::atomic<uint32_t> climate_state_generation_{0};
     std::atomic<bool>     charge_cache_stale_reported_{false};
-    // Uptime tick of the last time the car was confirmed REACHABLE over BLE — any successful
+    // Uptime second of the last time the car was confirmed REACHABLE over BLE — any successful
     // command response or accepted status observation, including the idle VCSEC health poll while the
     // car merely sleeps nearby (the body controller is always on). This is what tells a
     // parked, sleeping car (reachable) apart from one that has driven off / is out of range
     // (unreachable) — telemetry freshness alone cannot, since both stop the live polls.
     // See link_state(). 0 = never reached yet; cleared on a pairing reset.
-    std::atomic<uint32_t> last_reachable_ticks_{0};
+    std::atomic<uint32_t> last_reachable_s_{0};
     // Live data implies the car is reachable, so stamp both clocks together.
-    void note_contact_()   { uint32_t t = xTaskGetTickCount(); last_contact_ticks_.store(t);
-                                                               last_reachable_ticks_.store(t); }
-    void note_reachable_() { last_reachable_ticks_.store(xTaskGetTickCount()); }
+    void note_contact_()   { uint32_t t = activity_seconds_(); last_contact_s_.store(t);
+                                                               last_reachable_s_.store(t); }
+    void note_reachable_() { last_reachable_s_.store(activity_seconds_()); }
 
     // VCSEC sleep-flag debounce (see link_state()). The car's body controller reports a
     // vehicleSleepStatus on every VCSEC poll — including the idle health probe. The RX path
@@ -713,7 +720,7 @@ private:
     // proof. Cleared on a pairing reset (clear_session_and_cache_). The clock rules live in
     // tk::next_asleep_since() / tk::vcsec_asleep_proven() (logic/command_runner.hpp), which
     // the host tests cover; the members below only hold the atomics those functions read.
-    std::atomic<uint32_t> vcsec_asleep_since_ticks_{0};
+    std::atomic<uint32_t> vcsec_asleep_since_s_{0};
     // vcsec_sleep_state_ is updated from incoming VCSEC frames under vehicle_mutex_; status
     // and HTTP tasks read this atomic mirror so there is no data race.
     std::atomic<int> vcsec_sleep_state_{static_cast<int>(tk::SleepState::Unknown)};
@@ -739,9 +746,9 @@ private:
     // AWAKE and UNKNOWN alike. Lock-free read-modify-write on one 32-bit atomic, like
     // net.cpp's lease generations (a narrow atomic would pull in a runtime helper on C3).
     void note_vcsec_sleep_(tk::SleepState reported) {
-        const uint32_t now = xTaskGetTickCount();
-        uint32_t since = vcsec_asleep_since_ticks_.load();
-        while (!vcsec_asleep_since_ticks_.compare_exchange_weak(
+        const uint32_t now = activity_seconds_();
+        uint32_t since = vcsec_asleep_since_s_.load();
+        while (!vcsec_asleep_since_s_.compare_exchange_weak(
             since, tk::next_asleep_since(since, reported, now))) {}
     }
     void mark_vcsec_unknown_() {
@@ -752,10 +759,10 @@ private:
     // at least debounce_s seconds (tk::vcsec_asleep_proven).
     bool vcsec_stably_asleep_(uint32_t debounce_s) const {
         const auto state = static_cast<tk::SleepState>(vcsec_sleep_state_.load());
-        const uint32_t since = vcsec_asleep_since_ticks_.load();
-        const uint32_t now = xTaskGetTickCount();
+        const uint32_t since = vcsec_asleep_since_s_.load();
+        const uint32_t now = activity_seconds_();
         return tk::vcsec_asleep_proven(
-            state, since, now, configTICK_RATE_HZ, debounce_s);
+            state, since, now, 1, debounce_s);
     }
 
     // Cached results for non-blocking UI access
