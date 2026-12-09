@@ -69,12 +69,14 @@ def unique_object(pairs):
 
 def reference_catalog():
     """Repository-reviewed references, never caller-supplied version/authority overrides."""
-    catalog = json.loads(regular_bytes(REFERENCES, 16384), object_pairs_hook=unique_object)
+    catalog = json.loads(regular_bytes(REFERENCES, 32768), object_pairs_hook=unique_object)
     if (not isinstance(catalog, dict) or set(catalog) != {'kind', 'references'} or
             catalog['kind'] != REFERENCE_KIND or not isinstance(catalog['references'], list) or
-            len(catalog['references']) != len(FAMILIES)):
+            len(catalog['references']) < len(FAMILIES)):
         raise ValueError('invalid reviewed bootloader catalog')
-    references = {}
+    references = {target: [] for target in FAMILIES}
+    seen_digests = set()
+    seen_toolchains = set()
     fields = {'target', 'imageBytes', 'imageSha256', 'idfToolchain', 'sourceSha',
               'workflowRunId', 'artifactId', 'artifactSha256', 'artifactName', 'artifactPath',
               'localRebuildSourceSha256', 'localRebuildReceiptSha256'}
@@ -82,8 +84,8 @@ def reference_catalog():
         if not isinstance(item, dict) or set(item) != fields:
             raise ValueError('invalid reviewed bootloader reference fields')
         target = item['target']
-        if not isinstance(target, str) or target not in FAMILIES or target in references:
-            raise ValueError('invalid or duplicate bootloader reference target')
+        if not isinstance(target, str) or target not in FAMILIES:
+            raise ValueError('invalid bootloader reference target')
         limit = 0x7000 if target == 'esp32' else 0x8000
         if type(item['imageBytes']) is not int or not 0 < item['imageBytes'] <= limit:
             raise ValueError('invalid bootloader reference length')
@@ -102,23 +104,34 @@ def reference_catalog():
         pin = re.fullmatch(r'(v[^@]+)@sha256:([0-9a-f]{64})', item['idfToolchain'])
         if not pin:
             raise ValueError('missing bootloader reference toolchain pin')
-        references[target] = item, version_tuple(pin[1])
+        digest_key = (target, item['imageSha256'])
+        toolchain_key = (target, item['idfToolchain'])
+        if digest_key in seen_digests or toolchain_key in seen_toolchains:
+            raise ValueError('duplicate bootloader reference entry')
+        seen_digests.add(digest_key)
+        seen_toolchains.add(toolchain_key)
+        references[target].append((item, version_tuple(pin[1])))
+    if any(not entries for entries in references.values()):
+        raise ValueError('missing bootloader reference target')
     return references
 
 
 def descriptorless_bootloader(path, target):
     references = reference_catalog()
-    item, version = references[target]
     limit = 0x7000 if target == 'esp32' else 0x8000
     data = regular_bytes(path, limit)
-    length = item['imageBytes']
     # Accept a reference image itself or the complete project bootloader region. Never admit
     # a partial read with arbitrary trailing bytes, or discard a non-erased region suffix.
-    if (len(data) not in (length, limit) or
-            hashlib.sha256(data[:length]).hexdigest() != item['imageSha256'] or
-            any(byte != 0xff for byte in data[length:])):
+    matches = [
+        (item, version)
+        for item, version in references[target]
+        if (len(data) in (item['imageBytes'], limit) and
+            hashlib.sha256(data[:item['imageBytes']]).hexdigest() == item['imageSha256'] and
+            all(byte == 0xff for byte in data[item['imageBytes']:]))
+    ]
+    if len(matches) != 1:
         raise ValueError('retained bootloader does not match its reviewed provenance reference')
-    return FAMILIES[target], version
+    return FAMILIES[target], matches[0][1]
 
 
 def require_compatible(boot, app, target):

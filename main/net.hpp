@@ -77,9 +77,23 @@ void net_wifi_retry_station();
 // (or had none) before the WiFi driver was initialized.
 bool net_wifi_station_started();
 
+// True once the WiFi station has obtained a DHCP lease on this boot (even if Ethernet took over
+// during the boot trial and WiFi associated only later).
+bool net_wifi_ever_up();
+
+// Enter normal post-boot runtime retry mode: once boot networking completes (no setup portal is
+// running), an Ethernet unplug before WiFi ever got an IP must retry WiFi indefinitely rather
+// than exhausting the boot retry budget and stranding the device offline.
+void net_wifi_enable_runtime_retry();
+
 // True while SOME transport holds an IP. The successor to wifi_is_connected(): same meaning,
 // no assumption about which radio (or none) is behind it.
 bool net_is_up();
+
+// True when a leased transport currently holds a live non-zero IPv4 address on an up netif.
+// Closes the ESP-IDF DHCP lost-IP delay window (default 120 s > 90 s OTA health-gate floor)
+// where s_kind still reports up after esp_netif already zeroed the interface IPv4 address.
+bool net_has_live_ip();
 
 // Which transport holds the lease — NetLink::None while nothing does.
 NetLink net_kind();

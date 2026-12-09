@@ -100,6 +100,15 @@ inline NetLink net_link_active(bool eth_lease, bool wifi_lease) {
     return NetLink::None;
 }
 
+// True only when a leased transport currently holds a live non-zero IPv4 address on an up netif.
+// ESP-IDF zeroes ip_info.ip immediately on DHCP lease loss while delaying IP_EVENT_*_LOST_IP by
+// CONFIG_ESP_NETIF_IP_LOST_TIMER_INTERVAL (default 120 s, exceeding the 90 s OTA confirmation
+// floor). Irreversible OTA confirmation must verify the live IP rather than the cached flag alone.
+inline constexpr bool transport_has_live_ip(bool lease_flag, bool netif_up,
+                                            bool ip_read_ok, uint32_t ipv4_addr) noexcept {
+    return lease_flag && netif_up && ip_read_ok && ipv4_addr != 0;
+}
+
 // ── Connectivity watchdog ────────────────────────────────────────────────────
 // The watchdog exists for ONE failure mode the event-driven reconnect path cannot see: a
 // missed deauth (WiFi) or a silently dead switch port / unplugged patch lead whose PHY still

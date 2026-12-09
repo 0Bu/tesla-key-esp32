@@ -10,14 +10,25 @@ namespace tk {
 
 enum class WifiRetryAction : uint8_t { Retry, PauseForEthernet, Exhausted };
 inline constexpr WifiRetryAction wifi_retry_action(bool ethernet_lease, bool wifi_proven,
-        bool rollback_pending, int attempts, int maximum) {
+        bool rollback_pending, int attempts, int maximum, bool runtime_active = false) {
     if (ethernet_lease) return WifiRetryAction::PauseForEthernet;
-    return !wifi_proven && !rollback_pending && attempts >= maximum
+    return !wifi_proven && !rollback_pending && !runtime_active && attempts >= maximum
         ? WifiRetryAction::Exhausted : WifiRetryAction::Retry;
 }
 
 inline constexpr bool wifi_trial_can_commit(bool wifi_proven, bool rollback_unpersisted) {
     return wifi_proven && !rollback_unpersisted;
+}
+
+template <typename Config>
+inline bool clear_proven_wifi_trial(Config& cfg, bool wifi_proven, bool rollback_unpersisted) {
+    if (!wifi_trial_can_commit(wifi_proven, rollback_unpersisted) || !cfg.wifi_rollback_active) {
+        return false;
+    }
+    cfg.wifi_ssid_backup.clear();
+    cfg.wifi_pass_backup.clear();
+    cfg.wifi_rollback_active = false;
+    return true;
 }
 
 // Outcome of net_start_wifi() — distinguishes a genuine credential/boot timeout from a WiFi probe
@@ -241,8 +252,9 @@ inline RollbackAction rollback_step_for_link(RollbackWatch& st, DiscoClass last,
 // `Config` provides wifi_ssid, wifi_pass, wifi_ssid_backup, wifi_pass_backup (strings) and
 // wifi_rollback_active, wifi_rolled_back (bools), as tk::ConfigBlob does.
 template <typename Config, typename Text>
-inline void stage_wifi_change(Config& cfg, const Text& ssid, const Text& pass) {
-    if (!cfg.wifi_rollback_active && !cfg.wifi_ssid.empty()) {
+inline void stage_wifi_change(Config& cfg, const Text& ssid, const Text& pass,
+                              bool current_wifi_proven = false) {
+    if ((!cfg.wifi_rollback_active || current_wifi_proven) && !cfg.wifi_ssid.empty()) {
         cfg.wifi_ssid_backup     = cfg.wifi_ssid;
         cfg.wifi_pass_backup     = cfg.wifi_pass;
         cfg.wifi_rollback_active = true;

@@ -2,6 +2,7 @@
 #include "heap_supervisor.hpp"
 
 #include "ble_client.hpp"
+#include "config_blob.hpp"
 #include "heap_trend.hpp"
 #include "logic/heap_supervision.hpp"
 #include "logic/ota_lifetime.hpp"
@@ -193,6 +194,7 @@ void supervisor_iteration(SupervisorState& s) {
                                 free_bytes, static_cast<uint32_t>(largest));
     } catch (...) { report_degraded(s, now_ms, "optional heap trend failed"); }
     clock_service_ntp_checkpoint();
+    wifi_service_deferred_trial_commit();
 
     // A supervisor samples its own stack only; never relabel it as a Vehicle measurement. This
     // is a runtime observation, not certification that 3072 bytes covers every failure path.

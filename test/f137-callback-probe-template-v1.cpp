@@ -82,6 +82,7 @@ public:
     std::atomic<std::uint16_t> pending_terminate_handle_{42};
     std::atomic<std::size_t> write_payload_size_{244};
     std::atomic<std::int64_t> connect_started_us_{123};
+    std::atomic<std::int64_t> discovery_deadline_us_{789};
     std::atomic<bool> cancel_connect_pending_{true};
     std::atomic<bool> cancel_scan_pending_{true};
     std::atomic<std::uint32_t> terminate_enotconn_streak_{5};
@@ -123,8 +124,8 @@ static void check_published(const BleClient& client) {
     CHECK(client.ready_generation_ == tk::ble::kNoReadyGeneration);
     CHECK(client.write_payload_size_ == tk::kBleDefaultWritePayload);
     CHECK(!client.conn_rssi_valid_ && client.connection_generation_ == 12);
-    CHECK(client.connect_started_us_ == 0 && !client.cancel_connect_pending_ &&
-          !client.cancel_scan_pending_);
+    CHECK(client.connect_started_us_ == 0 && client.discovery_deadline_us_ == 0 &&
+          !client.cancel_connect_pending_ && !client.cancel_scan_pending_);
     CHECK(client.terminate_enotconn_streak_ == 0);
     CHECK(client.last_scan_err_rc_ == 0 && client.last_scan_err_log_us_ == 0);
     CHECK(fixture::connected_calls == 1);

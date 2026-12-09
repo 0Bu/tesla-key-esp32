@@ -54,4 +54,20 @@ void cfg_init_wifi_rollback_status(bool rolled_back) noexcept;
 // Allocation-free snapshot for cyclic status consumers; never reads NVS.
 bool cfg_wifi_rolled_back() noexcept;
 
+// Clear an armed one-shot WiFi rollback backup durably after a deferred trial proves itself.
+// Returns true if no backup remained armed or clearing was committed durably; false on read/save error.
+bool cfg_clear_deferred_wifi_trial(NvsStorageAdapter& cfg);
+
+enum class ConfigUpdateResult : uint8_t { Saved, Busy, Error };
+
+// Atomically load, update the OTA channel (also clearing any now-proven deferred WiFi trial),
+// and persist under ConfigEncodeLease so live /set_ota cannot race or overwrite a concurrent
+// deferred-trial commit on heap_supervisor.
+ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& cfg, uint8_t ota_channel,
+                                          bool (*wifi_proven_fn)());
+
+// Periodic runtime hook (called from heap_supervisor_task): persists clearing a deferred WiFi
+// credential trial once WiFi obtains a DHCP lease after Ethernet took over the boot trial.
+void wifi_service_deferred_trial_commit() noexcept;
+
 }  // namespace tk

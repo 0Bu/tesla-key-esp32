@@ -56,6 +56,62 @@
       "artifactPath": "_unsigned/esp32c6/bootloader/bootloader.bin",
       "localRebuildSourceSha256": "d531c6c3f857afbe06cd74c7b9714d261d6f2e811b2974a866ba2a1669f13f41",
       "localRebuildReceiptSha256": "9b0662200907c9c0707f0f12ee3782ff08ec5d8de5d47568fb3f90efccfa8202"
+    },
+    {
+      "target": "esp32",
+      "imageBytes": 24576,
+      "imageSha256": "aa57f1a10e23362b3246434976bc1ba5e74943546e15dfea92aeac558139aa63",
+      "idfToolchain": "v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91",
+      "sourceSha": "3a9d26e37f9f5c0cb47f43d68609e7d5dabe461a",
+      "workflowRunId": 48124210157,
+      "artifactId": 16198021888,
+      "artifactSha256": "e4816b25e5b3834dceac98e1dbddb01132b92539680ed770c8eac507adb5912b",
+      "artifactName": "firmware-target-esp32",
+      "artifactPath": "_unsigned/esp32/bootloader/bootloader.bin",
+      "localRebuildSourceSha256": "2a462a9c77f5fde1e5b4ee6e65eab729260e12a049e2c3af16d1eaf26e174393",
+      "localRebuildReceiptSha256": "5956c8421c818eaf6663282b385979cad1c3b41aa2ac48e2123798e0d3d8caae"
+    },
+    {
+      "target": "esp32s3",
+      "imageBytes": 19776,
+      "imageSha256": "ee47a619126ee9dfd314ea4246da7ed95697151205b0ea5451961bbfa5bd5ca7",
+      "idfToolchain": "v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91",
+      "sourceSha": "3a9d26e37f9f5c0cb47f43d68609e7d5dabe461a",
+      "workflowRunId": 48124210157,
+      "artifactId": 16196129264,
+      "artifactSha256": "705788b7c8aa5d8625fdc8d744b7d056288d593744ede2f303638b0469de2aec",
+      "artifactName": "firmware-target-esp32s3",
+      "artifactPath": "_unsigned/esp32s3/bootloader/bootloader.bin",
+      "localRebuildSourceSha256": "2a462a9c77f5fde1e5b4ee6e65eab729260e12a049e2c3af16d1eaf26e174393",
+      "localRebuildReceiptSha256": "5956c8421c818eaf6663282b385979cad1c3b41aa2ac48e2123798e0d3d8caae"
+    },
+    {
+      "target": "esp32c3",
+      "imageBytes": 19952,
+      "imageSha256": "770ccde121f294d0c377115e75a3fef2cc483bdc54364c5e393ea83a2a21265b",
+      "idfToolchain": "v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91",
+      "sourceSha": "3a9d26e37f9f5c0cb47f43d68609e7d5dabe461a",
+      "workflowRunId": 48124210157,
+      "artifactId": 16197163288,
+      "artifactSha256": "0c68f918f7f5200ee05d5308985ad278397e7a4ed72521e8d7520efea256d933",
+      "artifactName": "firmware-target-esp32c3",
+      "artifactPath": "_unsigned/esp32c3/bootloader/bootloader.bin",
+      "localRebuildSourceSha256": "2a462a9c77f5fde1e5b4ee6e65eab729260e12a049e2c3af16d1eaf26e174393",
+      "localRebuildReceiptSha256": "5956c8421c818eaf6663282b385979cad1c3b41aa2ac48e2123798e0d3d8caae"
+    },
+    {
+      "target": "esp32c6",
+      "imageBytes": 20528,
+      "imageSha256": "bdc3adb61843a7fab8a8c538c2f80d56f8262c8f3781da006ebedaf51e56fbbb",
+      "idfToolchain": "v6.1.1@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91",
+      "sourceSha": "3a9d26e37f9f5c0cb47f43d68609e7d5dabe461a",
+      "workflowRunId": 48124210157,
+      "artifactId": 16199215768,
+      "artifactSha256": "d1b59e22e723245a4ab9991fb74bfb19bc60fd504ed5df50768eaa178a6fff51",
+      "artifactName": "firmware-target-esp32c6",
+      "artifactPath": "_unsigned/esp32c6/bootloader/bootloader.bin",
+      "localRebuildSourceSha256": "2a462a9c77f5fde1e5b4ee6e65eab729260e12a049e2c3af16d1eaf26e174393",
+      "localRebuildReceiptSha256": "5956c8421c818eaf6663282b385979cad1c3b41aa2ac48e2123798e0d3d8caae"
     }
   ]
 }

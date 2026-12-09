@@ -188,6 +188,12 @@ static void current_configuration_url(char* out, size_t capacity) {
         // enqueue stops the round before availability and is retried as a complete discovery pass.
         if (!pub_json(config_topic, std::move(document))) return false;
     }
+    // Clear retained discovery topics for retired entities (empty payload per HA MQTT spec).
+    for (const auto& retired : tk::mqtt::kRetiredDiscoveryEntries) {
+        const std::string retired_topic =
+            tk::mqtt::retired_discovery_config_topic(s_prefix, s_node, retired);
+        if (!pub(retired_topic.c_str(), "", true)) return false;
+    }
     ESP_LOGI(TAG, "published %d HA-discovery configs under %s/",
              static_cast<int>(tk::mqtt::kDiscoveryEntries.size()), s_prefix.c_str());
     return true;

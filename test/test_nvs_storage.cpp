@@ -1267,6 +1267,87 @@ static void test_wifi_rollback_status_cache(NvsStorageAdapter& storage) {
     }
     tk::cfg_init_wifi_rollback_status(false);
     CHECK(!tk::cfg_wifi_rolled_back());
+
+    // Deferred WiFi trial clear persists clearing wifi_rollback_active and backup credentials,
+    // and is a no-op when already cleared.
+    {
+        tk::ConfigBlob deferred = cfg;
+        deferred.wifi_ssid = "NetB";
+        deferred.wifi_pass = "pass-b-123";
+        deferred.wifi_ssid_backup = "NetA";
+        deferred.wifi_pass_backup = "pass-a-123";
+        deferred.wifi_rollback_active = true;
+        CHECK(tk::cfg_save(storage, deferred));
+        const std::vector<uint8_t> staged_blob = last_blob_written;
+        script_blob_reads({{ESP_OK, staged_blob.size(), {}},
+                           {ESP_OK, staged_blob.size(), staged_blob}});
+        CHECK(tk::cfg_clear_deferred_wifi_trial(storage));
+        check_blob_script_consumed();
+
+        const std::vector<uint8_t> cleared_blob = last_blob_written;
+        script_blob_reads({{ESP_OK, cleared_blob.size(), {}},
+                           {ESP_OK, cleared_blob.size(), cleared_blob}});
+        tk::ConfigBlob reloaded;
+        CHECK(tk::cfg_load_state(storage, reloaded) == tk::ConfigLoadState::Blob);
+        check_blob_script_consumed();
+        CHECK(!reloaded.wifi_rollback_active);
+        CHECK(reloaded.wifi_ssid == "NetB" && reloaded.wifi_ssid_backup.empty() && reloaded.wifi_pass_backup.empty());
+
+        // Already cleared -> returns true without writing NVS again.
+        script_blob_reads({{ESP_OK, cleared_blob.size(), {}},
+                           {ESP_OK, cleared_blob.size(), cleared_blob}});
+        clear_call_log();
+        CHECK(tk::cfg_clear_deferred_wifi_trial(storage));
+        check_blob_script_consumed();
+        for (const auto& call : nvs_call_log) CHECK(call.api.find("set_blob") == std::string::npos);
+
+        // Atomic cfg_update_ota_channel under ConfigEncodeLease: unproven trial preserves backup;
+        // proven trial clears backup atomically alongside the new OTA channel.
+        static bool wifi_proven_flag = false;
+        auto proven_cb = +[]() -> bool { return wifi_proven_flag; };
+        wifi_proven_flag = false;
+        script_blob_reads({{ESP_OK, staged_blob.size(), {}},
+                           {ESP_OK, staged_blob.size(), staged_blob}});
+        CHECK(tk::cfg_update_ota_channel(storage, 1, proven_cb) == tk::ConfigUpdateResult::Saved);
+        check_blob_script_consumed();
+        const std::vector<uint8_t> ota_unproven_blob = last_blob_written;
+        script_blob_reads({{ESP_OK, ota_unproven_blob.size(), {}},
+                           {ESP_OK, ota_unproven_blob.size(), ota_unproven_blob}});
+        tk::ConfigBlob reloaded_ota;
+        CHECK(tk::cfg_load_state(storage, reloaded_ota) == tk::ConfigLoadState::Blob);
+        check_blob_script_consumed();
+        CHECK(reloaded_ota.has_ota && reloaded_ota.ota_channel == 1);
+        CHECK(reloaded_ota.wifi_rollback_active && reloaded_ota.wifi_ssid_backup == "NetA");
+
+        wifi_proven_flag = true;
+        script_blob_reads({{ESP_OK, ota_unproven_blob.size(), {}},
+                           {ESP_OK, ota_unproven_blob.size(), ota_unproven_blob}});
+        CHECK(tk::cfg_update_ota_channel(storage, 0, proven_cb) == tk::ConfigUpdateResult::Saved);
+        check_blob_script_consumed();
+        const std::vector<uint8_t> ota_proven_blob = last_blob_written;
+        script_blob_reads({{ESP_OK, ota_proven_blob.size(), {}},
+                           {ESP_OK, ota_proven_blob.size(), ota_proven_blob}});
+        tk::ConfigBlob reloaded_ota2;
+        CHECK(tk::cfg_load_state(storage, reloaded_ota2) == tk::ConfigLoadState::Blob);
+        check_blob_script_consumed();
+        CHECK(reloaded_ota2.has_ota && reloaded_ota2.ota_channel == 0);
+        CHECK(!reloaded_ota2.wifi_rollback_active && reloaded_ota2.wifi_ssid_backup.empty());
+
+        // Reentrant call while ConfigEncodeLease is held returns Busy without touching NVS.
+        static NvsStorageAdapter* busy_storage = nullptr;
+        static tk::ConfigUpdateResult nested_result = tk::ConfigUpdateResult::Error;
+        busy_storage = &storage;
+        nested_result = tk::ConfigUpdateResult::Error;
+        auto reentrant_cb = +[]() -> bool {
+            nested_result = tk::cfg_update_ota_channel(*busy_storage, 1, nullptr);
+            return false;
+        };
+        script_blob_reads({{ESP_OK, ota_proven_blob.size(), {}},
+                           {ESP_OK, ota_proven_blob.size(), ota_proven_blob}});
+        CHECK(tk::cfg_update_ota_channel(storage, 1, reentrant_cb) == tk::ConfigUpdateResult::Saved);
+        check_blob_script_consumed();
+        CHECK(nested_result == tk::ConfigUpdateResult::Busy);
+    }
 }
 
 int main() {
