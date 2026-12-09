@@ -4616,10 +4616,18 @@ def require_tesla_cpp_callback_contract(
 
     loop = scrub_cpp(function_body_in(telemetry, "loop_task_fn_"))
     require_before("BLE host drain before command runner pump", loop,
-                   "process_ble_host_events_();", "drive_command_runner_();")
+                   "process_ble_host_events_();", "drive_command_runner_(wake_poll.queued_retry_id);")
     require_before("telemetry parse after command runner pump", loop,
-                   "drive_command_runner_();", "process_pending_telemetry_();")
+                   "drive_command_runner_(wake_poll.queued_retry_id);", "process_pending_telemetry_();")
 
+    require_before("wake scheduler evaluates the newly published cache", loop,
+                   "process_pending_telemetry_();", "tk::wake_poll_update(wake_poll,")
+    pending_charge = scrub_cpp(function_body_in(telemetry, "charge_sample_pending_"))
+    for token in ("portENTER_CRITICAL(&telemetry_pending_mux_);",
+                  "const bool pending = (telemetry_pending_mask_ & PendingCharge) != 0;",
+                  "portEXIT_CRITICAL(&telemetry_pending_mux_);", "return pending;"):
+        if token not in pending_charge:
+            raise AssertionError("deferred charge retry must sample the Charge mailbox bit under its owner")
     combined = controller + "\n" + telemetry
     if combined.count("process_rx_frame_(") == 0:
         raise AssertionError("process_rx_frame_ must have task-owned callsite")
@@ -5230,9 +5238,9 @@ def self_test_ble_safety_contract() -> None:
          telemetry_src, mutate("pairing wake", pairing_src, "WakePolicy::NoWakeFail, deadline, tk::ConnectOrigin::Background,",
                                "WakePolicy::WakeIfNeeded, deadline, tk::ConnectOrigin::Background,"), commands_src),
         ("waking policy named outside a helper call",
-         mutate("policy const", telemetry_src, "void VehicleController::drive_command_runner_() {",
+         mutate("policy const", telemetry_src, "void VehicleController::drive_command_runner_(uint32_t queued_retry_id) {",
                 "static constexpr tk::WakePolicy kBackground = tk::WakePolicy::WakeIfNeeded;\n"
-                "void VehicleController::drive_command_runner_() {"),
+                "void VehicleController::drive_command_runner_(uint32_t queued_retry_id) {"),
          pairing_src, commands_src),
         ("background poll with a non-literal policy",
          mutate("policy var", telemetry_src, "name, domain, tk::WakePolicy::NoWakeSkip, 10000,", "name, domain, policy_, 10000,"),

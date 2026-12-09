@@ -1470,7 +1470,14 @@ void VehicleController::process_rx_frame_(const uint8_t* frame, size_t len) {
     }
 }
 
-void VehicleController::drive_command_runner_() {
+bool VehicleController::charge_sample_pending_() noexcept {
+    portENTER_CRITICAL(&telemetry_pending_mux_);
+    const bool pending = (telemetry_pending_mask_ & PendingCharge) != 0;
+    portEXIT_CRITICAL(&telemetry_pending_mux_);
+    return pending;
+}
+
+void VehicleController::drive_command_runner_(uint32_t queued_retry_id) {
     if (!command_identity_ready_()) {
         retire_vcsec_contexts_();
         return;
@@ -1514,6 +1521,11 @@ void VehicleController::drive_command_runner_() {
     if (action == tk::TxAction::None) {
         return;
     }
+
+    // A prior response can already have supplied the missing sample in this iteration.
+    // Let the normal cache publication and bootstrap decision run before this retry's first write.
+    if (action == tk::TxAction::SendCommandPayload && cmd->id == queued_retry_id &&
+        !cmd->payload_maybe_sent && charge_sample_pending_()) return;
 
     // B1: tesla-ble builders already emit the complete wire frame (Client::prepend_length).
     // tk::build_ble_tx_frame() keeps it unchanged and is exercised against the real library by
@@ -1666,7 +1678,7 @@ void VehicleController::loop_task_fn_(void* arg) {
             // so it can't wedge every later command.
             tk::SemGuard g(self->vehicle_mutex_);
             try {
-                if (self->command_identity_ready_()) self->drive_command_runner_();
+                if (self->command_identity_ready_()) self->drive_command_runner_(wake_poll.queued_retry_id);
                 if (wake_poll.queued_retry_id) {
                     // This read-only poll enters AwaitingResponse only after its payload write succeeds.
                     auto* cmd = self->command_runner_.current_command();

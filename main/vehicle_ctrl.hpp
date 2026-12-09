@@ -537,7 +537,8 @@ private:
     std::array<Builder, tk::CommandRunner::kMaxQueueSize> command_builders_{};
     std::function<void(const VCSEC_VehicleStatus&)> vehicle_status_callback_{nullptr};
 
-    void drive_command_runner_();
+    void drive_command_runner_(uint32_t queued_retry_id);
+    bool charge_sample_pending_() noexcept;
     void process_rx_frame_(const uint8_t* frame, size_t len);
     tk::SessionRuntimeState runtime_session_observation_locked_(UniversalMessage_Domain domain) noexcept;
     void publish_session_runtime_locked_(UniversalMessage_Domain domain, tk::SessionSaveState save,

@@ -194,7 +194,7 @@ struct ProgressSelf {
     void process_ble_host_events_() { if (early_fault) ble_fault_.store(true); }
     void process_pending_telemetry_() { if (late_fault) ble_fault_.store(true); }
     bool command_identity_ready_() { return identity_ready; }
-    void drive_command_runner_() {
+    void drive_command_runner_(uint32_t) {
         ++runner_calls;
         if (runner_fault == 1) throw std::bad_alloc();
         if (runner_fault == 2) throw std::runtime_error("runner fixture");
