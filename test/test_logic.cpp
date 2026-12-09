@@ -113,6 +113,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -3166,6 +3167,54 @@ static void test_vehicle_data() {
         CHECK(e.out.find("charge_limit_soc=null\n") != std::string::npos);
         CHECK(e.out.find("charge_amps=0\n") != std::string::npos);
         CHECK(e.out.find("charging_state=\"Charging\"\n") != std::string::npos);
+
+        // Bootstrap completeness shares the exact same reachable-null control-field rules.
+        CHECK(tk::charge_state_bootstrap_complete(cs1) == true);
+        CHECK(tk::charge_state_bootstrap_complete(partial) == false);
+
+        auto invalid_flag = cs1;
+        invalid_flag.valid = false;
+        CHECK(tk::charge_state_bootstrap_complete(invalid_flag) == false);
+
+        // Missing or out-of-range battery_level (0 and 100 are valid; <0, >100, NaN, Inf are not).
+        auto soc = cs1;
+        soc.battery_level = 0.0f;
+        CHECK(tk::charge_battery_level_valid(soc) && tk::charge_state_bootstrap_complete(soc));
+        soc.battery_level = 100.0f;
+        CHECK(tk::charge_battery_level_valid(soc) && tk::charge_state_bootstrap_complete(soc));
+        for (float bad : {-0.1f, 100.1f, std::numeric_limits<float>::quiet_NaN(),
+                          std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
+            soc.battery_level = bad;
+            CHECK(!tk::charge_battery_level_valid(soc) && !tk::charge_state_bootstrap_complete(soc));
+        }
+        soc.battery_level = 50.0f;
+        soc.has_battery_level = false;
+        CHECK(!tk::charge_battery_level_valid(soc) && !tk::charge_state_bootstrap_complete(soc));
+
+        // Missing or out-of-range charge_limit_soc (1..100 valid; 0, >100, NaN, Inf invalid).
+        auto lim = cs1;
+        lim.charge_limit_soc = 1.0f;
+        CHECK(tk::charge_limit_soc_valid(lim) && tk::charge_state_bootstrap_complete(lim));
+        lim.charge_limit_soc = 100.0f;
+        CHECK(tk::charge_limit_soc_valid(lim) && tk::charge_state_bootstrap_complete(lim));
+        for (float bad : {0.0f, -1.0f, 100.1f, std::numeric_limits<float>::quiet_NaN(),
+                          std::numeric_limits<float>::infinity()}) {
+            lim.charge_limit_soc = bad;
+            CHECK(!tk::charge_limit_soc_valid(lim) && !tk::charge_state_bootstrap_complete(lim));
+        }
+        lim.charge_limit_soc = 80.0f;
+        lim.has_charge_limit_soc = false;
+        CHECK(!tk::charge_limit_soc_valid(lim) && !tk::charge_state_bootstrap_complete(lim));
+
+        // Missing or negative charging_amps (0 and positive valid; missing or <0 invalid).
+        auto amps = cs1;
+        amps.charging_amps = 0;
+        CHECK(tk::charge_amps_valid(amps) && tk::charge_state_bootstrap_complete(amps));
+        amps.charging_amps = -1;
+        CHECK(!tk::charge_amps_valid(amps) && !tk::charge_state_bootstrap_complete(amps));
+        amps.charging_amps = 16;
+        amps.has_charging_amps = false;
+        CHECK(!tk::charge_amps_valid(amps) && !tk::charge_state_bootstrap_complete(amps));
     }
 
     // Scenario 2 — zero-initialized / unknown: every field must still be emitted (evcc requirement),
@@ -5260,6 +5309,294 @@ static void test_wake_poll() {
         charge_poll_commit(st, 101, true);
         CHECK(st.pending == false);
         CHECK(st.next_bootstrap_retry_s == 101 + kBootstrapInitialBackoffS);
+    }
+
+    // ── Incomplete ChargeState bootstrap retry (post-MCU-reboot omitted charging_amps / limit / SOC) ──
+    {
+        // Freshness & incomplete predicate boundaries:
+        CHECK(charge_cache_fresh({WakeSample::Awake, false, true, true, 0, 0, true, 1}) == true);
+        CHECK(charge_cache_fresh({WakeSample::Awake, false, true, true, 0, 0, false, 1}) == false);
+        CHECK(charge_cache_fresh_incomplete({WakeSample::Awake, false, true, true, 0, 0, false, 1}) == true);
+        CHECK(charge_cache_fresh_incomplete({WakeSample::Awake, false, true, true, kChargeCacheFreshS - 1, 0, false, 1}) == true);
+        CHECK(charge_cache_fresh_incomplete({WakeSample::Awake, false, true, true, kChargeCacheFreshS, 0, false, 1}) == false);
+        CHECK(charge_cache_fresh_incomplete({WakeSample::Awake, false, true, false, 0, 0, false, 0}) == false);
+        CHECK(charge_cache_fresh_incomplete({WakeSample::Awake, false, true, true, 0, 0, true, 1}) == false);
+
+        // Incident regression: car wakes after MCU reboot, initial ChargeState arrives with
+        // valid SOC/range but omits charging_amps. Must NOT latch episode_fresh; must retry
+        // after backoff, then latch episode_fresh once complete and remain quiescent.
+        WakePollState st{};
+        CHECK(wake_edge_should_poll(st, {WakeSample::Asleep, true, true, true, 3600, 0, true, 10}) == false);
+        CHECK(st.armed == true);
+        // Car wakes at t=100 -> initial wake/bootstrap poll fires.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 3700, 100, true, 10}) == true);
+        CHECK(st.episode_fresh == false);
+        // While initial poll is in flight (gen still 10), does not fire or flag incomplete.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 3701, 101, true, 10}) == false);
+        CHECK(st.saw_incomplete_charge == false);
+        // t=102: freshly rebooted MCU answers with fresh-but-incomplete ChargeState (gen=11, age=0, complete=false).
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 102, false, 11}) == false);
+        CHECK(st.episode_fresh == false);
+        CHECK(st.saw_incomplete_charge == true);
+        CHECK(st.incomplete_exhausted == false);
+        CHECK(st.incomplete_retries == 0);
+        CHECK(st.next_bootstrap_retry_s == 102 + kBootstrapInitialBackoffS);
+        // Before 30 s backoff (t=131): must not re-fire.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 29, 131, false, 11}) == false);
+        // At t=132 (+30 s): retry 1 fires!
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 30, 132, false, 11}) == true);
+        CHECK(st.incomplete_retries == 1);
+        CHECK(st.incomplete_retry_in_flight == true);
+        CHECK(st.bootstrap_backoff_s == 60);
+        CHECK(st.next_bootstrap_retry_s == 192);
+        // t=134: MCU finishes booting and answers with complete ChargeState (gen=12) -> latches quiescence!
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 134, true, 12}) == false);
+        CHECK(st.episode_fresh == true);
+        CHECK(st.saw_incomplete_charge == false);
+        CHECK(st.incomplete_exhausted == false);
+        CHECK(st.incomplete_retry_in_flight == false);
+        CHECK(st.incomplete_retries == 1);  // per-episode retry usage stays accounted until sleep/disconnect
+        // Long-term awake quiescence (15 min): 0 further polls even as cache ages past 60 s.
+        for (uint32_t t = 160; t <= 1060; t += 30) {
+            CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, t - 134, t, true, 12}) == false);
+        }
+    }
+
+    // Sleep-safety cap + in-flight final retry protection:
+    // If the car persistently omits a control field in every response, retries are strictly capped
+    // at kIncompleteBootstrapMaxRetries (3: +30s, +60s, +120s). While Retry 3 is still in flight
+    // (same generation, before response deadline), episode_fresh and incomplete_exhausted MUST NOT
+    // latch prematurely — so a Retry 3 that succeeds emits zero exhaustion warning, while an
+    // incomplete Retry 3 reply latches immediately upon arrival.
+    {
+        WakePollState st{};
+        // Initial bootstrap poll at t=0.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, false, 0, 0, false, 0}) == true);
+        // Incomplete reply (gen=1) at t=2 -> schedules 30 s retry at t=32.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 2, false, 1}) == false);
+        CHECK(st.saw_incomplete_charge == true && st.incomplete_retries == 0);
+        // Retry 1 at t=32 (+30 s), incomplete reply (gen=2) at t=34.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 29, 31, false, 1}) == false);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 30, 32, false, 1}) == true);
+        CHECK(st.incomplete_retries == 1 && st.next_bootstrap_retry_s == 92);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 34, false, 2}) == false);
+        // Retry 2 at t=92 (+60 s), incomplete reply (gen=3) at t=94.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 57, 91, false, 2}) == false);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 58, 92, false, 2}) == true);
+        CHECK(st.incomplete_retries == 2 && st.next_bootstrap_retry_s == 212);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 94, false, 3}) == false);
+        // Retry 3 at t=212 (+120 s; note cache aged > 60 s by now — retry cap still tracks).
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 117, 211, false, 3}) == false);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 118, 212, false, 3}) == true);
+        CHECK(st.incomplete_retries == 3 && st.incomplete_retry_in_flight == true);
+        CHECK(st.next_bootstrap_retry_s == 212 + kIncompleteRetryResponseWaitS);
+
+        // Next loop iterations while Retry 3 is STILL IN FLIGHT (same gen=3, t=212..213):
+        // MUST NOT prematurely latch episode_fresh or incomplete_exhausted!
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 118, 212, false, 3}) == false);
+        CHECK(st.episode_fresh == false && st.incomplete_exhausted == false);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 119, 213, false, 3}) == false);
+        CHECK(st.episode_fresh == false && st.incomplete_exhausted == false);
+
+        // Branch A: if Retry 3 succeeds with a complete ChargeState (gen=4) at t=214,
+        // recover cleanly with ZERO incomplete_exhausted flag!
+        {
+            WakePollState ok_on_final = st;
+            CHECK(wake_edge_should_poll(ok_on_final, {WakeSample::Awake, false, true, true, 0, 214, true, 4}) == false);
+            CHECK(ok_on_final.episode_fresh == true);
+            CHECK(ok_on_final.incomplete_exhausted == false);
+            CHECK(ok_on_final.saw_incomplete_charge == false);
+            CHECK(ok_on_final.incomplete_retry_in_flight == false);
+        }
+
+        // Branch B: if Retry 3 times out with NO reply (gen stays 3), stay pending until
+        // kIncompleteRetryResponseWaitS (15 s) elapses, then latch exhaustion.
+        {
+            WakePollState timeout_on_final = st;
+            CHECK(wake_edge_should_poll(timeout_on_final, {WakeSample::Awake, false, true, true, 132, 226, false, 3}) == false);
+            CHECK(timeout_on_final.episode_fresh == false && timeout_on_final.incomplete_exhausted == false);
+            CHECK(wake_edge_should_poll(timeout_on_final, {WakeSample::Awake, false, true, true, 133, 227, false, 3}) == false);
+            CHECK(timeout_on_final.episode_fresh == true && timeout_on_final.incomplete_exhausted == true);
+            CHECK(timeout_on_final.saw_incomplete_charge == false);
+        }
+
+        // Branch C: incomplete reply (gen=4) arrives at t=214 -> retries exhausted immediately!
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 214, false, 4}) == false);
+        CHECK(st.episode_fresh == true && st.incomplete_exhausted == true);
+        CHECK(st.saw_incomplete_charge == false && st.incomplete_retry_in_flight == false);
+        // Next 30 minutes continuously awake (even if another incomplete gen arrives): 0 polls!
+        for (uint32_t t = 240; t <= 2040; t += 30) {
+            CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, t - 214, t, false, 4}) == false);
+        }
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 2050, false, 5}) == false);
+        CHECK(st.episode_fresh == true && st.incomplete_exhausted == true);
+        // Stable sleep clears the cap and re-arms the next wake episode.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Asleep, true, true, true, 2000, 2200, false, 5}) == false);
+        CHECK(st.episode_fresh == false && st.saw_incomplete_charge == false &&
+              st.incomplete_exhausted == false && st.incomplete_retries == 0);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 2010, 2210, false, 5}) == true);
+
+        // Disconnect also resets the cap.
+        st.episode_fresh = true;
+        st.saw_incomplete_charge = true;
+        st.incomplete_exhausted = true;
+        st.incomplete_retries = kIncompleteBootstrapMaxRetries;
+        wake_poll_update(st, {WakeSample::Unknown, false, false, true, 10, 2220, false, 5});
+        CHECK(st.episode_fresh == false && st.saw_incomplete_charge == false &&
+              st.incomplete_exhausted == false && st.incomplete_retries == 0);
+    }
+
+    // Mid-episode MCU reboot / trailing incomplete sample after episode_fresh was already latched:
+    // VCSEC owns BLE, so an Infotainment MCU reboot does not necessarily drop BLE or assert 120 s
+    // of ASLEEP. A brand-new incomplete ChargeState generation overwriting a complete cache must
+    // schedule bounded retries (strictly capped at 3 retries total per awake episode).
+    {
+        WakePollState st{};
+        // Awake episode starts with complete cache (gen=1) -> episode_fresh latched.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 5, 100, true, 1}) == false);
+        CHECK(st.episode_fresh == true && st.observed_charge_gen == 1);
+        // Cache ages past 60 s (still gen=1) -> stays quiescent.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 90, 185, true, 1}) == false);
+        CHECK(st.episode_fresh == true);
+        // t=200: MCU reboots while BLE stays connected & AWAKE; new incomplete ChargeState (gen=2) arrives!
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 200, false, 2}) == false);
+        CHECK(st.episode_fresh == false && st.saw_incomplete_charge == true);
+        CHECK(st.next_bootstrap_retry_s == 230 && st.incomplete_retries == 0);
+        // Active-window or retry-1 recovery at t=230:
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 29, 229, false, 2}) == false);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 30, 230, false, 2}) == true);
+        CHECK(st.incomplete_retries == 1);
+        // Complete reply (gen=3) at t=232 re-latches quiescence.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 232, true, 3}) == false);
+        CHECK(st.episode_fresh == true && st.saw_incomplete_charge == false && st.incomplete_exhausted == false);
+        // Even if a second incomplete sample (gen=4) arrives later in the same awake episode,
+        // only the remaining budget (2 retries: 1->2->3) may run before exhausting.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 400, false, 4}) == false);
+        CHECK(st.episode_fresh == false && st.saw_incomplete_charge == true && st.incomplete_retries == 1);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 30, 430, false, 4}) == true);
+        CHECK(st.incomplete_retries == 2);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 432, false, 5}) == false);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 58, 490, false, 5}) == true);
+        CHECK(st.incomplete_retries == 3);
+        // Still in flight at t=491 -> not exhausted yet.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 59, 491, false, 5}) == false);
+        CHECK(st.episode_fresh == false && st.incomplete_exhausted == false);
+        // Incomplete reply (gen=6) at t=492 -> exhausts per-episode budget.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 492, false, 6}) == false);
+        CHECK(st.episode_fresh == true && st.incomplete_exhausted == true);
+        // A third incomplete sample (gen=7) in the same episode cannot reopen retries.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 600, false, 7}) == false);
+        CHECK(st.episode_fresh == true && st.incomplete_exhausted == true);
+    }
+
+    // Timeout backoff followed by first incomplete reply resets backoff to 30 s and grants
+    // the full bounded incomplete retry budget.
+    {
+        WakePollState st{};
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, false, 0, 0, false, 0}) == true);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, false, 0, 30, false, 0}) == true);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, false, 0, 90, false, 0}) == true);
+        CHECK(st.bootstrap_backoff_s == 120 && st.incomplete_retries == 0);
+        // MCU responds at t=92 with an incomplete snapshot (gen=1): retry in 30 s (t=122), not 120 s (t=210).
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, 92, false, 1}) == false);
+        CHECK(st.saw_incomplete_charge == true);
+        CHECK(st.bootstrap_backoff_s == kBootstrapInitialBackoffS);
+        CHECK(st.next_bootstrap_retry_s == 122);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 30, 122, false, 1}) == true);
+        CHECK(st.incomplete_retries == 1);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 90, 182, false, 1}) == true);
+        CHECK(st.incomplete_retries == 2);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 210, 302, false, 1}) == true);
+        CHECK(st.incomplete_retries == 3);
+        // Retry 3 is still in flight at t=303 (no reply yet, gen stays 1) -> waits response window!
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 211, 303, false, 1}) == false);
+        CHECK(st.episode_fresh == false && st.incomplete_exhausted == false);
+        // At t=302 + kIncompleteRetryResponseWaitS (317): Retry 3 timed out -> latches exhaustion.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 225, 317, false, 1}) == false);
+        CHECK(st.episode_fresh == true && st.incomplete_exhausted == true);
+    }
+
+    // Reconnect with a pre-existing fresh-but-incomplete cache (gen=5):
+    // 1. Busy channel and in-flight initial reconnect poll must NOT prematurely trigger
+    //    saw_incomplete_charge or burn incomplete_retries from the pre-disconnect sample.
+    // 2. A concurrent sample arriving while pending stays latched updates the baseline gen so it
+    //    cannot masquerade as the dispatched poll's reply.
+    // 3. Only a newly received incomplete generation after dispatch enters incomplete-retry mode,
+    //    and rejected queue insertions must preserve pending and retry budget.
+    {
+        WakePollState st{};
+        // Reconnect at t=10 with 5s-old pre-disconnect incomplete cache (gen=5) while cmd_in_flight blocks dispatch.
+        wake_poll_update(st, {WakeSample::Awake, false, true, true, 5, 10, false, 5});
+        CHECK(st.pending == true && st.saw_incomplete_charge == false && st.incomplete_retries == 0);
+        // While pending on busy channel, an unrelated poll updates cache to incomplete gen=6.
+        wake_poll_update(st, {WakeSample::Awake, false, true, true, 0, 11, false, 6});
+        CHECK(st.pending == true && st.saw_incomplete_charge == false && st.incomplete_retries == 0);
+        // Initial reconnect poll dispatches at t=11 (baseline is now gen=6).
+        CHECK(charge_poll_due({true, false, true, false, 11, false}, st) == true);
+        charge_poll_commit(st, 11, true);
+        CHECK(st.pending == false && st.incomplete_retries == 0);
+        // Next cycle while initial poll is STILL in flight (gen still 6): must NOT set saw_incomplete_charge!
+        wake_poll_update(st, {WakeSample::Awake, false, true, true, 0, 11, false, 6});
+        CHECK(st.saw_incomplete_charge == false && st.incomplete_retries == 0);
+        // If initial reconnect poll returns complete (gen=7), episode latches with zero incomplete warning.
+        {
+            WakePollState recovered = st;
+            wake_poll_update(recovered, {WakeSample::Awake, false, true, true, 0, 13, true, 7});
+            CHECK(recovered.episode_fresh == true && recovered.saw_incomplete_charge == false &&
+                  recovered.incomplete_exhausted == false);
+        }
+        // If initial reconnect poll returns a NEW incomplete sample (gen=7) at t=13 -> enters retry mode.
+        wake_poll_update(st, {WakeSample::Awake, false, true, true, 0, 13, false, 7});
+        CHECK(st.saw_incomplete_charge == true && st.next_bootstrap_retry_s == 43);
+        // Retry 1 due at t=43, rejected by queue -> pending retained and incomplete_retries stays 0.
+        wake_poll_update(st, {WakeSample::Awake, false, true, true, 30, 43, false, 7});
+        CHECK(st.pending == true && st.armed_for_incomplete == true);
+        charge_poll_commit(st, 43, false);
+        CHECK(st.pending == true && st.incomplete_retries == 0);
+        // If a fresh complete ChargeState (gen=8) arrives from another poll before dispatch,
+        // cancel the pending incomplete retry without firing or burning retry budget.
+        {
+            WakePollState canceled = st;
+            wake_poll_update(canceled, {WakeSample::Awake, false, true, true, 0, 44, true, 8});
+            CHECK(canceled.pending == false && canceled.armed == false &&
+                  canceled.armed_for_incomplete == false && canceled.episode_fresh == true &&
+                  canceled.incomplete_retries == 0);
+        }
+        // Accepted at t=44 -> incomplete_retries advances to 1.
+        wake_poll_update(st, {WakeSample::Awake, false, true, true, 31, 44, false, 7});
+        charge_poll_commit(st, 44, true);
+        CHECK(st.pending == false && st.incomplete_retries == 1 && st.incomplete_retry_in_flight == true);
+    }
+
+    // Sleeping car safety + uint32 clock wrap during incomplete bootstrap retry and final-retry wait.
+    {
+        WakePollState st{};
+        const uint32_t near_wrap = UINT32_MAX - 10;
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, false, 0, near_wrap, false, 0}) == true);
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 0, near_wrap + 2u, false, 1}) == false);
+        CHECK(st.saw_incomplete_charge == true);
+        // Before wrapped deadline (near_wrap + 32u): does not fire.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 29, near_wrap + 31u, false, 1}) == false);
+        // At wrapped deadline while car is ASLEEP (not stably asleep): arms without polling sleeping car.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Asleep, false, true, true, 30, near_wrap + 32u, false, 1}) == false);
+        CHECK(st.armed == true && st.pending == false && st.incomplete_retries == 0);
+        // Once car wakes, the armed retry dispatches.
+        CHECK(wake_edge_should_poll(st, {WakeSample::Awake, false, true, true, 31, near_wrap + 33u, false, 1}) == true);
+        CHECK(st.incomplete_retries == 1);
+
+        // Final-retry response wait also handles uint32 wrap cleanly.
+        WakePollState wrap_final{};
+        CHECK(wake_edge_should_poll(wrap_final, {WakeSample::Awake, false, true, false, 0, near_wrap - 220u, false, 0}) == true);
+        CHECK(wake_edge_should_poll(wrap_final, {WakeSample::Awake, false, true, true, 0, near_wrap - 218u, false, 1}) == false);
+        CHECK(wake_edge_should_poll(wrap_final, {WakeSample::Awake, false, true, true, 30, near_wrap - 188u, false, 1}) == true);
+        CHECK(wake_edge_should_poll(wrap_final, {WakeSample::Awake, false, true, true, 90, near_wrap - 128u, false, 1}) == true);
+        // Retry 3 dispatches at UINT32_MAX - 8; 15 s wait wraps to 6.
+        CHECK(wake_edge_should_poll(wrap_final, {WakeSample::Awake, false, true, true, 210, near_wrap - 8u, false, 1}) == true);
+        CHECK(wrap_final.incomplete_retries == 3 && wrap_final.incomplete_retry_in_flight == true);
+        CHECK(wake_edge_should_poll(wrap_final, {WakeSample::Awake, false, true, true, 224, (near_wrap - 8u) + kIncompleteRetryResponseWaitS - 1u, false, 1}) == false);
+        CHECK(wrap_final.episode_fresh == false && wrap_final.incomplete_exhausted == false);
+        CHECK(wake_edge_should_poll(wrap_final, {WakeSample::Awake, false, true, true, 225, (near_wrap - 8u) + kIncompleteRetryResponseWaitS, false, 1}) == false);
+        CHECK(wrap_final.episode_fresh == true && wrap_final.incomplete_exhausted == true);
     }
 }
 
