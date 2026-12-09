@@ -3250,6 +3250,124 @@ test("5xx non-JSON charge reply marks outcome unknown and pre-command in-flight 
   assert.match(errToast.innerHTML, /Command failed \(HTTP 400\)/);
 });
 
+test("charge button stays locked after confirmed success or lost reply until a new vehicle sample arrives", async () => {
+  // 1) Confirmed charge_start must keep the button disabled during the open status refresh
+  //    AND across a /status reply carrying the same charge_seq, re-enabling only on a newer sample.
+  {
+    const { context, element } = loadUi();
+    const initial = {
+      paired: true, key_present: true, vin: "5YJ3E1EB8NF123456",
+      link: "awake", charge_age_s: 4, charge_seq: 10, sys: { uptime_s: 100 },
+      vehicle: { status: "Stopped", soc: 50 },
+    };
+    context.render(initial);
+    let resolveStatus;
+    const cmdCalls = [];
+    let statusCalls = 0;
+    context.fetch = (url) => {
+      if (url.startsWith("/status")) {
+        statusCalls++;
+        return new Promise((resolve) => { resolveStatus = resolve; });
+      }
+      cmdCalls.push(url);
+      return Promise.resolve({ ok: true, status: 200, async json() { return { response: { result: true } }; } });
+    };
+    await context.toggleCharge();
+    assert.equal(cmdCalls.length, 1);
+    assert.equal(statusCalls, 1, "confirmed command starts a status refresh");
+    // During the open status poll, the button MUST stay disabled and a second click must NOT resend charge_start.
+    assert.equal(context.chargeRefreshNeeded, true);
+    assert.match(element("hicon").innerHTML, /\bdisabled\b/);
+    const inflightBeforeResolve = context.statusPoll;
+    const secondClick = context.toggleCharge();
+    assert.equal(secondClick, inflightBeforeResolve, "click during open refresh reuses in-flight poll");
+    assert.equal(cmdCalls.length, 1, "second click during open status refresh must not resend charge_start");
+
+    // Returning a /status frame with the SAME old charge_seq must NOT re-enable the button or tight-loop poll().
+    resolveStatus({
+      ok: true, status: 200,
+      async json() {
+        return { ...initial, charge_age_s: 6, sys: { uptime_s: 102 } };
+      }
+    });
+    await inflightBeforeResolve;
+    await Promise.resolve();
+    assert.equal(statusCalls, 1, "same-sample post-command poll must not tight-loop /status");
+    assert.equal(context.chargeRefreshNeeded, true);
+    assert.match(element("hicon").innerHTML, /\bdisabled\b/);
+    const thirdClick = context.toggleCharge();
+    assert.equal(cmdCalls.length, 1, "second click after stale-sample poll must not resend charge_start");
+    // That click started a manual refresh; answer with a genuinely NEW charge_seq.
+    assert.equal(statusCalls, 2);
+    resolveStatus({
+      ok: true, status: 200,
+      async json() {
+        return { ...initial, charge_age_s: 0, charge_seq: 11, sys: { uptime_s: 105 }, vehicle: { status: "Charging", soc: 50 } };
+      }
+    });
+    await thirdClick;
+    assert.equal(context.chargeRefreshNeeded, false);
+    assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
+    assert.match(element("hicon").innerHTML, /Stop charging/);
+  }
+
+  // 2) Lost reply with charge_age_s + sys.uptime_s (even without charge_seq) must NOT clear on the same old sample.
+  {
+    const { context, element } = loadUi();
+    const initial = {
+      paired: true, key_present: true, vin: "5YJ3E1EB8NF123456",
+      link: "awake", charge_age_s: 5, sys: { uptime_s: 200 },
+      vehicle: { status: "Stopped", soc: 50 },
+    };
+    context.render(initial);
+    let statusCalls = 0;
+    let cmdCalls = 0;
+    let nextFrame = { ...initial, charge_age_s: 7, sys: { uptime_s: 202 } };
+    context.fetch = async (url) => {
+      if (url.startsWith("/status")) {
+        statusCalls++;
+        return { ok: true, status: 200, async json() { return nextFrame; } };
+      }
+      cmdCalls++;
+      throw new TypeError("connection reset");
+    };
+    await context.toggleCharge();
+    await context.statusPoll;
+    assert.equal(cmdCalls, 1);
+    assert.equal(statusCalls, 1);
+    assert.equal(context.chargeRefreshNeeded, true, "same old sample (age 5->7 over uptime 200->202) must keep lock");
+    assert.match(element("hicon").innerHTML, /\bdisabled\b/);
+    // Second manual click must only poll, never resend charge_start.
+    await context.toggleCharge();
+    assert.equal(cmdCalls, 1);
+
+    // Once a newer measurement arrives (age resets to 1), unlock cleanly.
+    nextFrame = { ...initial, charge_age_s: 1, sys: { uptime_s: 210 }, vehicle: { status: "Stopped", soc: 50 } };
+    await context.poll();
+    assert.equal(context.chargeRefreshNeeded, false);
+    assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
+  }
+});
+
+test("wakeCar reports unknown outcome on lost reply or 5xx while preserving definite failures", async () => {
+  for (const [label, responder, expectedPattern] of [
+    ["network reset", async () => { throw new TypeError("connection reset"); }, /Wake outcome unknown — waiting for status/],
+    ["HTTP 502 HTML", async () => ({ ok: false, status: 502, async json() { throw new SyntaxError("html"); } }), /Wake outcome unknown \(HTTP 502\)/],
+    ["HTTP 400 refusal", async () => ({ ok: false, status: 400, async json() { throw new SyntaxError("plain"); } }), /Wake failed \(HTTP 400\)/],
+    ["explicit unknown reason", async () => ({ ok: false, status: 502, async json() { return { response: { result: false, reason: "command outcome unknown; BLE disconnected" } }; } }), /^<span class="ic">!<\/span><span>command outcome unknown; BLE disconnected<\/span>$/],
+  ]) {
+    const { context, element } = loadUi();
+    context.state = { paired: true, key_present: true, vin: "5YJ3E1EA1JF000001", link: "asleep" };
+    context.poll = () => {};
+    context.fetch = responder;
+    await context.wakeCar();
+    const wakeToast = element("toasts").children.find((el) => el.dataset.key === "wake");
+    assert.ok(wakeToast, label);
+    assert.match(wakeToast.innerHTML, expectedPattern, label);
+    assert.equal(context.waking, false, label);
+  }
+});
+
 test("cached gauge SOC rejects nonnumeric values, falls back and preserves zero", () => {
   const {context} = loadUi();
   assert.equal(context.retainedSoc(), null);
@@ -3518,7 +3636,7 @@ test("degraded config replies in editVin, editMqtt, and editSyslog replace the a
 test("all six mutating UI actions enforce per-action fetch deadlines and release busy state on timeout", async () => {
   const actions = [
     { name: "toggleCharge", timeoutMs: 35000, busyFlag: "chgBusy", key: "charge", errPattern: /Command outcome unknown/ },
-    { name: "wakeCar", timeoutMs: 35000, busyFlag: "waking", key: "wake", errPattern: /Wake failed/ },
+    { name: "wakeCar", timeoutMs: 35000, busyFlag: "waking", key: "wake", errPattern: /Wake outcome unknown/ },
     { name: "editVin", timeoutMs: 15000, busyFlag: "cfgBusy", key: "vin", errPattern: /Failed to save VIN/ },
     { name: "editMqtt", timeoutMs: 15000, busyFlag: "cfgBusy", key: "mqtt", errPattern: /Failed to save MQTT broker/ },
     { name: "editSyslog", timeoutMs: 10000, busyFlag: "cfgBusy", key: "syslog", errPattern: /Failed to save Syslog server/ },
@@ -4167,5 +4285,132 @@ test("[#516 #6] empty MQTT or Syslog submission still clears persisted target af
     context.askText = async () => "192.0.2.30:514";
     await context.editSyslog();
     assert.equal(fetchCalls, 0);
+  }
+});
+
+test("chargeSampleIsNewer handles reboot seq reset, transient link flap, in-flight poll advance, and wake degraded reply", async () => {
+  // 1. Device reboot mid-command resets charge_seq to 1 with lower uptime_s: must unlock.
+  {
+    const { context, element } = loadUi();
+    let statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 1, charge_age_s: 3, sys: { uptime_s: 500 },
+      vehicle: { status: "Stopped", soc: 50, usable_soc: 50, charge_limit: 80 }
+    };
+    context.render(statusBody);
+    context.fetch = async (url) => {
+      if (url.startsWith("/status")) return { ok: true, status: 200, json: async () => statusBody };
+      return { ok: true, status: 200, json: async () => ({ response: { result: true } }) };
+    };
+    await context.toggleCharge();
+    await context.statusPoll;
+    assert.equal(context.heroActFn, null, "same boot same seq stays locked");
+    assert.match(element("hicon").innerHTML, /\bdisabled\b/, "same boot same seq renders disabled button");
+    statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 1, charge_age_s: 2, sys: { uptime_s: 15 },
+      vehicle: { status: "Charging", soc: 50, usable_soc: 50, charge_limit: 80 }
+    };
+    await context.poll();
+    assert.equal(typeof context.heroActFn, "function", "reboot with lower uptime unlocks even when charge_seq resets to 1");
+    assert.doesNotMatch(element("hicon").innerHTML, /\bdisabled\b/);
+    assert.match(element("hicon").innerHTML, /aria-label="Stop charging/);
+  }
+  // 2. Transient link flap (!s.vehicle, same charge_seq) must NOT clear lock before a newer sample arrives.
+  {
+    const { context, element } = loadUi();
+    let statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 10, charge_age_s: 5, sys: { uptime_s: 500 },
+      vehicle: { status: "Stopped", soc: 50, usable_soc: 50, charge_limit: 80 },
+      last: { status: "Stopped", soc: 50, usable_soc: 50 }
+    };
+    context.render(statusBody);
+    context.fetch = async (url) => {
+      if (url.startsWith("/status")) return { ok: true, status: 200, json: async () => statusBody };
+      return { ok: true, status: 200, json: async () => ({ response: { result: true } }) };
+    };
+    await context.toggleCharge();
+    await context.statusPoll;
+    // Link momentarily drops to idle (no vehicle object) with the exact same charge_seq: 10.
+    statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "idle",
+      charge_seq: 10, charge_age_s: 7, sys: { uptime_s: 502 },
+      last: { status: "Stopped", soc: 50, usable_soc: 50 }
+    };
+    await context.poll();
+    // Link returns awake with the SAME stale charge_seq: 10 — button must STILL be locked.
+    statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 10, charge_age_s: 8, sys: { uptime_s: 503 },
+      vehicle: { status: "Stopped", soc: 50, usable_soc: 50, charge_limit: 80 },
+      last: { status: "Stopped", soc: 50, usable_soc: 50 }
+    };
+    await context.poll();
+    assert.equal(context.heroActFn, null, "link flap with same charge_seq must not prematurely unlock");
+    assert.match(element("hicon").innerHTML, /\bdisabled\b/);
+    // Fresh charge_seq: 11 unlocks.
+    statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 11, charge_age_s: 1, sys: { uptime_s: 506 },
+      vehicle: { status: "Charging", soc: 50, usable_soc: 50, charge_limit: 80 }
+    };
+    await context.poll();
+    assert.equal(typeof context.heroActFn, "function");
+    assert.doesNotMatch(element("hicon").innerHTML, /\bdisabled\b/);
+  }
+  // 3. Periodic poll delivering a pre-command sample (seq 11, unchanged Stopped) while charge_start is in flight
+  // must advance the baseline to seq 11 so seq 11 does not unlock prematurely.
+  {
+    const { context, element } = loadUi();
+    let statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 10, charge_age_s: 5, sys: { uptime_s: 500 },
+      vehicle: { status: "Stopped", soc: 50, usable_soc: 50, charge_limit: 80 }
+    };
+    context.render(statusBody);
+    let resolveCmd;
+    context.fetch = async (url) => {
+      if (url.startsWith("/status")) return { ok: true, status: 200, json: async () => statusBody };
+      return new Promise((r) => { resolveCmd = r; });
+    };
+    const cmdPromise = context.toggleCharge();
+    // Pre-command background sample arrives mid-command with seq 11, still Stopped.
+    statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 11, charge_age_s: 1, sys: { uptime_s: 502 },
+      vehicle: { status: "Stopped", soc: 50, usable_soc: 50, charge_limit: 80 }
+    };
+    await context.poll();
+    resolveCmd({ ok: true, status: 200, json: async () => ({ response: { result: true } }) });
+    await cmdPromise;
+    await context.statusPoll;
+    assert.equal(context.heroActFn, null, "pre-command seq 11 must not unlock after command finishes");
+    assert.match(element("hicon").innerHTML, /\bdisabled\b/);
+    statusBody = {
+      vin: "5YJ3E1EA1JF000001", paired: true, link: "awake",
+      charge_seq: 12, charge_age_s: 1, sys: { uptime_s: 506 },
+      vehicle: { status: "Charging", soc: 50, usable_soc: 50, charge_limit: 80 }
+    };
+    await context.poll();
+    assert.equal(typeof context.heroActFn, "function");
+    assert.doesNotMatch(element("hicon").innerHTML, /\bdisabled\b/);
+  }
+  // 4. Degraded wake reply stops wake spinner immediately and triggers status poll.
+  {
+    const { context } = loadUi();
+    let polls = 0;
+    context.render({ vin: "5YJ3E1EA1JF000001", paired: true, link: "asleep" });
+    context.fetch = async (url) => {
+      if (url.startsWith("/status")) {
+        ++polls;
+        return { ok: true, status: 200, json: async () => ({ vin: "5YJ3E1EA1JF000001", paired: true, link: "asleep" }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ response: { reply_degraded: true, outcome: "unknown", reason: "reply degraded" } }) };
+    };
+    await context.wakeCar();
+    await context.statusPoll;
+    assert.equal(context.waking, false);
+    assert.equal(polls, 1);
   }
 });

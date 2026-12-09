@@ -2340,6 +2340,19 @@ static void test_charge_control() {
     CHECK(tk::charge_cache_usable(true, true, true, tk::kActiveChargeStateMaxAgeS));
     CHECK(!tk::charge_cache_usable(true, true, true, tk::kActiveChargeStateMaxAgeS + 1));
 
+    // Stale cached Charging/Starting on a STILL-REACHABLE vehicle must NOT resurface as HTTP 200
+    // once the 60 s active-window arm expires (e.g. at 60 s or 600 s). Once the vehicle becomes
+    // Unreachable, serving is allowed outside the active window because emit_vehicle_charge_state()
+    // sanitizes it to charging_state="Unknown" and 0 kW.
+    CHECK(!tk::charge_cache_usable(true, false, true, 60, /*cached_charging=*/true, /*link_unreachable=*/false));
+    CHECK(!tk::charge_cache_usable(true, false, true, 600, /*cached_charging=*/true, /*link_unreachable=*/false));
+    CHECK(!tk::charge_cache_usable(true, false, false, 0, /*cached_charging=*/true, /*link_unreachable=*/false));
+    CHECK(tk::charge_cache_usable(true, false, true, 30, /*cached_charging=*/true, /*link_unreachable=*/false));
+    CHECK(tk::charge_cache_usable(true, false, true, 150, /*cached_charging=*/true, /*link_unreachable=*/true));
+    CHECK(tk::charge_cache_usable(true, false, true, 3600, /*cached_charging=*/true, /*link_unreachable=*/true));
+    CHECK(!tk::charge_cache_usable(true, true, true, 150, /*cached_charging=*/true, /*link_unreachable=*/true));
+    CHECK(tk::charge_cache_usable(true, false, true, 600, /*cached_charging=*/false, /*link_unreachable=*/false));
+
     // Tesla's actionStatus=OK is not sufficient. Only a fresh ChargeState with the
     // requested effective charging_amps value verifies the command.
     CHECK(tk::verify_charging_amps(8, true, true, 8) == ChargingAmpsReadback::Verified);
@@ -3330,10 +3343,12 @@ static void test_vehicle_data() {
             in.have_reachable = true;
             in.reachable_age_s = t;
             const bool window = tk::active_window_open({recent_cmd, charging, true, t});
-            const bool available = tk::charge_cache_usable(true, window, true, t);
+            const tk::LinkState link = tk::compute_link_state(in);
+            const bool available = tk::charge_cache_usable(
+                true, window, true, t, charging, link == tk::LinkState::Unreachable);
             CHECK(available == expect_available);
             const ChargeStateResult served = available ? cached : ChargeStateResult{};
-            CHECK(std::string(tk::vehicle_charging_state(served, tk::compute_link_state(in))) == expect_state);
+            CHECK(std::string(tk::vehicle_charging_state(served, link)) == expect_state);
         };
 
         // Parked, no command: the last state until the link is gone, then Unknown, always a 200.
@@ -3342,12 +3357,13 @@ static void test_vehicle_data() {
         step("Complete", 150, false, true, "Unknown");
         step("Complete", 86400, false, true, "Unknown");
 
-        // Charging when the link drops: the charging arm's 503 gap, then the same end state.
+        // Charging when ChargeState stops updating: stays 503 while still reachable (never
+        // resurrects stale Charging/11 kW at 60 s or 149 s), then becomes 200 "Unknown" once Unreachable.
         step("Charging", 30, false, true, "Charging");
         step("Charging", 31, false, false, "Unknown");
         step("Charging", 59, false, false, "Unknown");
-        step("Charging", 60, false, true, "Charging");
-        step("Charging", 149, false, true, "Charging");
+        step("Charging", 60, false, false, "Unknown");
+        step("Charging", 149, false, false, "Unknown");
         step("Charging", 150, false, true, "Unknown");
 
         // A recent command keeps the 503 past the link's end; the state converges once it expires.
@@ -4524,19 +4540,20 @@ static void test_active_window() {
     CHECK(active_window_open({false, false, true, 0}) == false);
     CHECK(active_window_open({false, false, false, 0}) == false);
 
-    // The cached-charge read (get_charge_state) asks the SAME window decision as the poll. A car
-    // cached as "Charging" whose contact went stale has a closed window, so the last-known reading
-    // is served whatever its age instead of being rejected as stale (which nothing would refresh
-    // any more — the permanent evcc 503). With fresh contact the window is open and the 30 s
-    // freshness bound applies.
+    // A car cached as "Charging" whose ChargeState went stale has a closed active window, but
+    // while still reachable it must NOT resurrect stale charging power as HTTP 200 (at 60 s or
+    // 600 s). Once Unreachable (where emit_vehicle_charge_state emits "Unknown" + 0 kW), it is
+    // served outside the active window so evcc maps it to disconnected without a permanent 503.
     {
         const bool stale_window = active_window_open({false, true, true, kAwakeMaxAgeS + 60});
         CHECK(!stale_window);
-        CHECK(charge_cache_usable(true, stale_window, true, 3600));
+        CHECK(!charge_cache_usable(true, stale_window, true, 60, /*cached_charging=*/true, /*link_unreachable=*/false));
+        CHECK(!charge_cache_usable(true, stale_window, true, 600, /*cached_charging=*/true, /*link_unreachable=*/false));
+        CHECK(charge_cache_usable(true, stale_window, true, 3600, /*cached_charging=*/true, /*link_unreachable=*/true));
         const bool fresh_window = active_window_open({false, true, true, 5});
         CHECK(fresh_window);
-        CHECK(charge_cache_usable(true, fresh_window, true, kActiveChargeStateMaxAgeS));
-        CHECK(!charge_cache_usable(true, fresh_window, true, kActiveChargeStateMaxAgeS + 1));
+        CHECK(charge_cache_usable(true, fresh_window, true, kActiveChargeStateMaxAgeS, true, false));
+        CHECK(!charge_cache_usable(true, fresh_window, true, kActiveChargeStateMaxAgeS + 1, true, false));
     }
 }
 
@@ -6652,6 +6669,61 @@ static void test_health_gate() {
     // The shipped constants leave a real window between "earliest possible commit" and "give up".
     CHECK(tk::kHealthGateCapS > tk::kHealthGateBaseS);
 
+    // Live IPv4 gate: ESP-IDF zeroes ip_info.ip immediately on DHCP loss while delaying LOST_IP
+    // for 120 s (> 90 s OTA confirm floor). A cached lease flag with zeroed IPv4 must NOT confirm.
+    CHECK(tk::transport_has_live_ip(true, true, true, 0x0A000001u));
+    CHECK(!tk::transport_has_live_ip(true, true, true, 0u));
+    CHECK(!tk::transport_has_live_ip(true, false, true, 0x0A000001u));
+    CHECK(!tk::transport_has_live_ip(true, true, false, 0x0A000001u));
+    CHECK(!tk::transport_has_live_ip(false, true, true, 0x0A000001u));
+    const bool lost_ip_before_event = tk::transport_has_live_ip(true, true, true, 0u);
+    CHECK(tk::health_gate_decide(base, base, cap, true, lost_ip_before_event, true) == V::Wait);
+
+    // MQTT broker probe client ID is board-scoped and distinct from esp-mqtt's default ESP32_<MAC> ID.
+    {
+        const uint8_t mac[6] = {0xAA, 0xBB, 0xCC, 0x12, 0x34, 0xEF};
+        char cid[24] = {};
+        CHECK(tk::mqtt_format_probe_client_id(mac, true, cid, sizeof(cid)));
+        CHECK(std::string(cid) == "ESP32_1234EF_probe");
+        CHECK(std::string(cid) != "ESP32_1234EF");
+        CHECK(tk::mqtt_format_probe_client_id(nullptr, false, cid, sizeof(cid)));
+        CHECK(std::string(cid) == "ESP32_probe");
+        CHECK(!tk::mqtt_format_probe_client_id(mac, true, cid, 18));
+    }
+
+    // Retired HA discovery entries must emit exact config topics matching the active topic layout.
+    {
+        CHECK(tk::mqtt::kRetiredDiscoveryEntries.size() == 1);
+        CHECK(tk::mqtt::retired_discovery_config_topic("homeassistant", "teslakey_vin1",
+                  tk::mqtt::kRetiredDiscoveryEntries[0]) ==
+              "homeassistant/binary_sensor/teslakey_vin1/safe_mode/config");
+    }
+
+    // BLE manual discovery deadline gate rejects stale timer callbacks before the active deadline.
+    {
+        CHECK(tk::ble::manual_discovery_deadline_pending(25000000, 13000001));
+        CHECK(!tk::ble::manual_discovery_deadline_pending(25000000, 25000000));
+        CHECK(!tk::ble::manual_discovery_deadline_pending(0, 100));
+        CHECK(!tk::ble::manual_discovery_timeout_may_cancel(true, false, false, false, 25000000, 13000001));
+        CHECK(tk::ble::manual_discovery_timeout_may_cancel(true, false, false, false, 25000000, 25000000));
+    }
+
+    // Status model emits charge_seq only alongside a valid charge sample with age and non-zero sequence.
+    {
+        tk::status::Inputs seq_in{};
+        seq_in.charge.valid = true;
+        seq_in.have_charge_age = true;
+        seq_in.charge_age_s = 3;
+        seq_in.charge_seq = 42;
+        CollectEmitter em;
+        tk::status::emit_status(seq_in, em);
+        CHECK(em.out.find("charge_seq=42\n") != std::string::npos);
+        seq_in.charge_seq = 0;
+        CollectEmitter em0;
+        tk::status::emit_status(seq_in, em0);
+        CHECK(em0.out.find("charge_seq=") == std::string::npos);
+    }
+
     // Identity writes create journals that only this image version may know how to recover. A
     // PENDING_VERIFY reboot can roll back the executable, so every rotation entry point stays
     // mutation-free until probation completes. Unknown OTA state is fail-closed as well.
@@ -7336,6 +7408,26 @@ static void test_wifi_rollback() {
     cfg.wifi_pass_backup.clear();
     tk::stage_wifi_change(cfg, std::string("new-c"), std::string("pass-c"));
     CHECK(cfg.wifi_ssid_backup == "new-b" && cfg.wifi_pass_backup == "pass-b");
+    // Deferred trial after Ethernet takeover: A -> B armed (Eth took over during trial), then B
+    // later proves itself on WiFi (current_wifi_proven=true) -> staging C backs up B, not stale A.
+    Cfg deferred{"net-b", "pass-b", "net-a", "pass-a", true, false};
+    tk::stage_wifi_change(deferred, std::string("net-c"), std::string("pass-c"), /*current_wifi_proven=*/true);
+    CHECK(deferred.wifi_ssid == "net-c" && deferred.wifi_pass == "pass-c");
+    CHECK(deferred.wifi_ssid_backup == "net-b" && deferred.wifi_pass_backup == "pass-b");
+    CHECK(deferred.wifi_rollback_active && !deferred.wifi_rolled_back);
+    // Clearing a proven trial clears the backup only when proven and persisted.
+    Cfg clearable{"net-b", "pass-b", "net-a", "pass-a", true, false};
+    CHECK(!tk::clear_proven_wifi_trial(clearable, false, false));
+    CHECK(!tk::clear_proven_wifi_trial(clearable, true, true));
+    CHECK(tk::clear_proven_wifi_trial(clearable, true, false));
+    CHECK(!clearable.wifi_rollback_active && clearable.wifi_ssid_backup.empty() && clearable.wifi_pass_backup.empty());
+    CHECK(!tk::clear_proven_wifi_trial(clearable, true, false));
+    // Runtime retry mode: after boot finishes on Ethernet without WiFi ever having held an IP,
+    // unplugging Ethernet must NOT surrender after MAX_RETRY disconnects.
+    CHECK(tk::wifi_retry_action(false, false, false, 10, 10, /*runtime_active=*/false) == tk::WifiRetryAction::Exhausted);
+    CHECK(tk::wifi_retry_action(false, false, false, 10, 10, /*runtime_active=*/true) == tk::WifiRetryAction::Retry);
+    CHECK(tk::wifi_retry_action(false, false, false, 500, 10, /*runtime_active=*/true) == tk::WifiRetryAction::Retry);
+    CHECK(tk::wifi_retry_action(true, false, false, 10, 10, /*runtime_active=*/true) == tk::WifiRetryAction::PauseForEthernet);
     // Without stored credentials there is nothing to roll back to, so nothing is armed.
     Cfg fresh{};
     tk::stage_wifi_change(fresh, std::string("first"), std::string("pass"));

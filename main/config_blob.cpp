@@ -2,6 +2,7 @@
 // version rules are the pure, host-tested logic/config_store.hpp; this file is the NVS glue.
 #include "config_blob.hpp"
 
+#include "logic/wifi_rollback.hpp"
 #include "nvs_storage.hpp"
 #include "sdkconfig.h"
 
@@ -113,11 +114,8 @@ bool cfg_load_for_update(NvsStorageAdapter& cfg, ConfigBlob& out) {
     return true;
 }
 
-bool cfg_save(NvsStorageAdapter& cfg, const ConfigBlob& in) {
-    ConfigEncodeLease lease;
-    if (!lease.held) return false;
-    auto& buf = s_encode_buffer;
-    const size_t n = config_blob_encode(in, buf.data(), buf.size());
+static bool cfg_commit_encoded_blob_(NvsStorageAdapter& cfg, const ConfigBlob& in,
+                                     const uint8_t* data, size_t n) {
     if (n == 0) {
         // Encoding refuses rather than truncates when a field is over its bound, so this means the
         // caller handed us something it should have validated. Never write a partial config.
@@ -125,7 +123,7 @@ bool cfg_save(NvsStorageAdapter& cfg, const ConfigBlob& in) {
                       "nothing was written");
         return false;
     }
-    if (!cfg.save_blob(kConfigBlobKey, buf.data(), n)) {
+    if (!cfg.save_blob(kConfigBlobKey, data, n)) {
         ESP_LOGE(TAG, "config blob write/commit was not confirmed");
         return false;
     }
@@ -146,6 +144,45 @@ bool cfg_save(NvsStorageAdapter& cfg, const ConfigBlob& in) {
                       "a pre-blob build would notice");
     }
     return true;
+}
+
+bool cfg_save(NvsStorageAdapter& cfg, const ConfigBlob& in) {
+    ConfigEncodeLease lease;
+    if (!lease.held) return false;
+    auto& buf = s_encode_buffer;
+    const size_t n = config_blob_encode(in, buf.data(), buf.size());
+    return cfg_commit_encoded_blob_(cfg, in, buf.data(), n);
+}
+
+bool cfg_clear_deferred_wifi_trial(NvsStorageAdapter& cfg) {
+    ConfigEncodeLease lease;
+    if (!lease.held) return false;
+    ConfigBlob loaded;
+    if (!cfg_load_for_update(cfg, loaded)) return false;
+    if (!clear_proven_wifi_trial(loaded, /*wifi_proven=*/true, /*rollback_unpersisted=*/false)) {
+        return true;
+    }
+    auto& buf = s_encode_buffer;
+    const size_t n = config_blob_encode(loaded, buf.data(), buf.size());
+    return cfg_commit_encoded_blob_(cfg, loaded, buf.data(), n);
+}
+
+ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& cfg, uint8_t ota_channel,
+                                          bool (*wifi_proven_fn)()) {
+    ConfigEncodeLease lease;
+    if (!lease.held) return ConfigUpdateResult::Busy;
+    ConfigBlob loaded;
+    if (!cfg_load_for_update(cfg, loaded)) return ConfigUpdateResult::Error;
+    loaded.ota_channel = ota_channel;
+    loaded.has_ota = true;
+    if (wifi_proven_fn) {
+        (void)clear_proven_wifi_trial(loaded, wifi_proven_fn(), /*rollback_unpersisted=*/false);
+    }
+    auto& buf = s_encode_buffer;
+    const size_t n = config_blob_encode(loaded, buf.data(), buf.size());
+    return cfg_commit_encoded_blob_(cfg, loaded, buf.data(), n)
+        ? ConfigUpdateResult::Saved
+        : ConfigUpdateResult::Error;
 }
 
 }  // namespace tk

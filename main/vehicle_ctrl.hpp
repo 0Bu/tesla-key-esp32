@@ -82,7 +82,8 @@ public:
     // even though pinned yoziru/tesla-ble v6.4.0 registers scheduledDepartureAction.)
     bool set_scheduled_charging(bool enable, int start_minutes, int timeout_ms = 20000);
 
-    bool get_charge_state(ChargeStateResult& out, int timeout_ms = 20000);
+    bool get_charge_state(ChargeStateResult& out, int timeout_ms = 20000,
+                          const tk::LinkState* observed_link = nullptr);
     // Cache-only climate snapshot for evcc's climater: never polls, connects or wakes. Inside the
     // active window the climate must be at most tk::kActiveClimateStateMaxAgeS old. Outside it
     // (including after the charging arm lapses about 60 s after the last live contact, when no
@@ -99,8 +100,9 @@ public:
     ChargeStateResult   get_cached_charge()   { return copy_locked_(last_known_charge_); }
     // The generation also identifies a sample captured at tick zero.
     bool has_cached_charge_sample() const { return charge_state_generation_.load() != 0; }
-    // Same cache plus its coherent, monotonic ChargeState age; never connects or polls.
-    ChargeStateResult get_cached_charge_with_age(bool& have_age, uint32_t& age_s);
+    // Same cache plus its coherent, monotonic ChargeState age and generation; never connects or polls.
+    ChargeStateResult get_cached_charge_with_age(bool& have_age, uint32_t& age_s,
+                                                 uint32_t* generation = nullptr);
     VehicleStatusResult get_cached_status()   { return copy_locked_(last_known_status_); }
     ClimateStateResult  get_cached_climate()  { return copy_locked_(last_known_climate_); }
     DriveStateResult    get_cached_drive()    { return copy_locked_(last_known_drive_); }

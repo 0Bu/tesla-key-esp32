@@ -17,13 +17,13 @@ ROOT = Path(__file__).resolve().parents[1]
 def require_http_snapshot(source: str) -> None:
     body = scrub_cpp_preserving_layout(function_body_in(source, "build_status_object"))
     code = re.sub(r"\s+", "", body)
-    statement = "in.charge = g_vehicle->get_cached_charge_with_age(in.have_charge_age, in.charge_age_s);"
+    statement = "in.charge = g_vehicle->get_cached_charge_with_age(in.have_charge_age, in.charge_age_s, &in.charge_seq);"
     assert code.count("in.vcsec_sleep=g_vehicle->vcsec_sleep_raw();" + re.sub(r"\s+", "", statement)) == 1
     assert scope_around(body, statement)[0] == 0, "charge snapshot must be unconditional"
     assert not re.search(r"(?m)^\s*#", body), "status producer must not preprocess away the snapshot"
     # No later hardcoded age or second cache read may replace the coherent result.
-    assert re.findall(r"\bin\.(charge|have_charge_age|charge_age_s)\b", body) == [
-        "charge", "have_charge_age", "charge_age_s"]
+    assert re.findall(r"\bin\.(charge|have_charge_age|charge_age_s|charge_seq)\b", body) == [
+        "charge", "have_charge_age", "charge_age_s", "charge_seq"]
 
 
 def main() -> None:
@@ -32,12 +32,12 @@ def main() -> None:
     layout = scrub_cpp_preserving_layout(getter)
     start, end = scope_around(layout, "tk::SemGuard g(cache_mutex_);")
     for statement in ("charge = last_known_charge_;", "sample = last_charge_ticks_.load();",
-                      "have_age = charge_state_generation_.load() != 0;"):
+                      "gen = charge_state_generation_.load();", "have_age = gen != 0;"):
         assert start < layout.index(statement) < end, statement
     assert layout.index("xTaskGetTickCount()") > end
     producer = (ROOT / "main/http_status.cpp").read_text()
     require_http_snapshot(producer)
-    expected = "in.charge = g_vehicle->get_cached_charge_with_age(in.have_charge_age, in.charge_age_s);"
+    expected = "in.charge = g_vehicle->get_cached_charge_with_age(in.have_charge_age, in.charge_age_s, &in.charge_seq);"
     assert producer.count(expected) == 1
     for replacement in (
         "// " + expected + "\n    in.charge = g_vehicle->get_cached_charge(); in.have_charge_age = true; in.charge_age_s = 0;",
@@ -86,9 +86,9 @@ struct VehicleController {
     Mutex* cache_mutex_ = &mutex;
     ChargeStateResult last_known_charge_;
     std::atomic<uint32_t> last_charge_ticks_{0}, charge_state_generation_{0};
-    ChargeStateResult get_cached_charge_with_age(bool& have_age, uint32_t& age_s);
+    ChargeStateResult get_cached_charge_with_age(bool& have_age, uint32_t& age_s, uint32_t* generation = nullptr);
 };
-ChargeStateResult VehicleController::get_cached_charge_with_age(bool& have_age, uint32_t& age_s)
+ChargeStateResult VehicleController::get_cached_charge_with_age(bool& have_age, uint32_t& age_s, uint32_t* generation)
 ''' + getter + r'''
 int main() {
     VehicleController vc;
@@ -116,17 +116,20 @@ int main() {
     vc.get_cached_charge_with_age(have, age);
     assert(have && age == 30); // monotonic tick wrap
     vc.last_charge_ticks_ = 0; ticks = 4000;
+    vc.charge_state_generation_ = 7;
     vc.mutex.after_unlock = [&] {
         vc.last_known_charge_.battery_level = 80;
         vc.last_charge_ticks_ = ticks;
+        vc.charge_state_generation_ = 8;
     };
-    auto old = vc.get_cached_charge_with_age(have, age);
-    assert(old.battery_level == 0 && have && age == 40); // no old value/new stamp mixture
-    auto fresh = vc.get_cached_charge_with_age(have, age);
-    assert(fresh.battery_level == 80 && age == 0);
+    uint32_t seq = 999;
+    auto old = vc.get_cached_charge_with_age(have, age, &seq);
+    assert(old.battery_level == 0 && have && age == 40 && seq == 7); // no old value/new stamp mixture
+    auto fresh = vc.get_cached_charge_with_age(have, age, &seq);
+    assert(fresh.battery_level == 80 && age == 0 && seq == 8);
     vc.mutex.available = false;
-    have = true; age = 999;
-    assert(!vc.get_cached_charge_with_age(have, age).valid && !have && age == 0);
+    have = true; age = 999; seq = 999;
+    assert(!vc.get_cached_charge_with_age(have, age, &seq).valid && !have && age == 0 && seq == 0);
     assert(!vc.mutex.held);
 }
 '''
