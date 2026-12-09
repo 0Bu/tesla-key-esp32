@@ -1221,7 +1221,7 @@ def self_test(root: Path) -> None:
          "COMMAND missing_syslog_generator", "syslog runtime target/source"),
         ("scripts/run-mock-tests.sh", 'run_gate "execute syslog shell tests" 120 "$BUILD_DIR/syslog_runtime_tests"',
          "# removed syslog fallback", "cmake-less fallback omits the actual syslog"),
-        ("scripts/run-sanitizer-tests.sh", "config_commit_tests syslog_runtime_tests eth_startup_cleanup_tests crash_runtime_xtensa_tests crash_runtime_riscv_tests heap_supervisor_tests stack_sample_tests; do",
+        ("scripts/run-sanitizer-tests.sh", "config_commit_tests mqtt_probe_runtime_tests syslog_runtime_tests eth_startup_cleanup_tests crash_runtime_xtensa_tests crash_runtime_riscv_tests heap_supervisor_tests stack_sample_tests; do",
          "config_commit_tests heap_supervisor_tests; do", "config/SDK shell C and C++ sanitizer"),
         ("scripts/run-fast-tests.sh", "test/test_coredump_hash.cpp", "missing_hash.cpp",
          "fast boundary checksum/syslog"),

@@ -1321,6 +1321,12 @@ static void test_wifi_rollback_status_cache(NvsStorageAdapter& storage) {
         CHECK(tk::cfg_resolve_wifi_trial(storage, restore, true) == tk::WifiTrialResolution::Restore);
         CHECK(last_blob_written == uncertain);
 
+        // A rescued boot that lost ownership or failed to write still sees the armed
+        // trial. Its supervisor restores the original backup once the late wire is lost.
+        script_blob_reads({{ESP_OK, staged_blob.size(), {}}, {ESP_OK, staged_blob.size(), staged_blob}});
+        CHECK(tk::cfg_resolve_wifi_trial(storage, restore, true) == tk::WifiTrialResolution::Restore);
+        CHECK(last_blob_written == uncertain);
+
         // Atomic cfg_update_ota_channel under ConfigEncodeLease: unproven trial preserves backup;
         // proven trial clears backup atomically alongside the new OTA channel.
         static bool wifi_proven_flag = false;

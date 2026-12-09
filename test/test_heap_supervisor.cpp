@@ -39,7 +39,9 @@ tk::OtaIdentityOperationGate s_operation_gate;
 void finish_operation(Owner owner) { CHECK(s_operation_gate.finish(owner)); }
 uint64_t clock_ms = 0;
 size_t largest = 65536, free_bytes = 100000;
-bool synced = true, network_up = true, ota_busy = false;
+bool synced = true, network_up = true, wifi_ever_up = false, ota_busy = false;
+std::atomic<bool> s_deferred_wifi_trial_pending{false};
+bool s_verify_previous_wifi_restore = false;
 unsigned ota_abort_requests = 0;
 uint32_t host_resets = 0;
 bool partition_ok = true, query_ok = true, query_throws = false;
@@ -125,6 +127,7 @@ void ota_request_heap_abort() noexcept { ++ota_abort_requests; }
 void clock_service_ntp_checkpoint() noexcept {}
 namespace tk {
 bool net_is_up() { return network_up; }
+bool net_wifi_ever_up() { return wifi_ever_up; }
 void wifi_service_deferred_trial_commit() noexcept {}
 }
 
@@ -286,6 +289,7 @@ void reset(const char* counter = "0", Cause cause = Cause::Fault,
     writes.clear(); write_fault = StorageFault::None; fault_key.clear();
     load_error = load_throws = false;
     clock_ms = 0; stop_supervisor_ms = UINT64_MAX; largest = 65536; free_bytes = 100000;
+    s_deferred_wifi_trial_pending = false; s_verify_previous_wifi_restore = false; wifi_ever_up = false;
     synced = network_up = true; ota_busy = false; host_resets = 0;
     partition_ok = query_ok = true; query_throws = false; image_state = ESP_OTA_IMG_VALID;
     queries = restart_calls = log_calls = delay_calls = host_reads = 0;
@@ -708,7 +712,7 @@ void test_bootstrap_and_progress() {
     }
     for (bool success : {false, true}) {
         reset("0", Cause::Clean); expected_restart_owner = Owner::ConfigRestart;
-        config_save_ok = success; tk::ConfigBlob blob{};
+        config_save_ok = success; network_up = false; tk::ConfigBlob blob{};
         blob.wifi_rollback_active = true; blob.wifi_ssid_backup = "fixture";
         bool parked = false;
         try { actual_wifi_rollback(blob, cfg); } catch (const StopPark&) { parked = true; }
@@ -716,6 +720,36 @@ void test_bootstrap_and_progress() {
         CHECK(s_operation_gate.state() == (success ? Owner::ConfigRestart : Owner::Idle));
         CHECK(invalidations == 0); // automatic configuration recovery never confirms/rolls back
     }
+    // A lease can arrive after selection of the boot rollback and before its owner.
+    for (bool late_wifi : {false, true}) {
+        reset("0", Cause::Clean);
+        network_up = !late_wifi; wifi_ever_up = late_wifi;
+        tk::ConfigBlob blob; blob.wifi_ssid = "trial"; blob.wifi_ssid_backup = "fallback";
+        blob.wifi_rollback_active = true;
+        CHECK(!actual_wifi_rollback(blob, cfg));
+        CHECK(config_saves == 0 && restart_calls == 0 && blob.wifi_rollback_active);
+        actual_wifi_handoff(false, false, blob, false);
+        CHECK(s_deferred_wifi_trial_pending && !s_verify_previous_wifi_restore);
+    }
+    // A late wire can also rescue a refused owner or an unconfirmed save. In the
+    // latter case the in-memory blob has already been swapped, irrespective of flash.
+    for (bool owner_busy : {false, true}) {
+        reset("0", Cause::Clean);
+        network_up = false; config_save_ok = false;
+        tk::ConfigBlob blob; blob.wifi_ssid = "trial"; blob.wifi_ssid_backup = "fallback";
+        blob.wifi_rollback_active = true;
+        if (owner_busy) CHECK(s_operation_gate.try_begin(Owner::FaultRestart));
+        const bool uncertain = actual_wifi_rollback(blob, cfg);
+        CHECK(uncertain && config_saves == (owner_busy ? 0 : 1) && restart_calls == 0);
+        CHECK(blob.wifi_rollback_active == owner_busy);
+        network_up = true;
+        actual_wifi_handoff(false, uncertain, blob, false);
+        CHECK(s_deferred_wifi_trial_pending && s_verify_previous_wifi_restore);
+    }
+    reset("0", Cause::Clean);
+    tk::ConfigBlob wired; wired.wifi_rollback_active = true;
+    actual_wifi_handoff(true, false, wired, false);
+    CHECK(!s_deferred_wifi_trial_pending); // Early wired boot never attempted a trial.
     reset("0", Cause::Fault, tk::RebootReasonState::Error, 5); ready();
     qualified_until(1830000);
     CHECK(store[tk::nvs_contract::kBootFailures] == "1" && writes.empty());

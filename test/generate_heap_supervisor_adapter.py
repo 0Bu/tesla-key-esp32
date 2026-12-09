@@ -47,10 +47,13 @@ vin = ('const char* actual_vin_repair(tk::VinTransitionRecovery recovery, '
        'NvsStorageAdapter& config_store, NvsStorageAdapter& tesla_store) {\n'
        'return [&]() -> const char* ' + vin_body + '();\n}')
 wifi_marker = ('            {\n                OtaConfigRestartGuard owner;\n'
-               '                if (owner.try_begin()) {\n'
-               '                    tk::restore_wifi_trial(cfg_blob);')
-wifi = ('void actual_wifi_rollback(tk::ConfigBlob& cfg_blob, '
-        'NvsStorageAdapter& config_store) ' + unique_block(wifi_marker))
+               '                rollback_unpersisted = !owner.try_begin();')
+wifi = ('bool actual_wifi_rollback(tk::ConfigBlob& cfg_blob, NvsStorageAdapter& config_store) {\n'
+        'bool rollback_unpersisted = false;\n' + unique_block(wifi_marker) + '\nreturn rollback_unpersisted;\n}')
+start = main.index('    if (!on_wire && (rollback_unpersisted')
+end = main.index('    if (!on_wire) log_heap', start)
+wifi += ('\nvoid actual_wifi_handoff(bool on_wire, bool rollback_unpersisted, const tk::ConfigBlob& cfg_blob, '
+         'bool boot_trial_clear_failed) {\n' + main[start:end] + '}\n')
 
 vehicle = (root / 'main/vehicle_telemetry.cpp').read_text()
 progress = re.findall(r'        if \(tk::vehicle_iteration_successful\(runner_failed, parse_fault\)\)\n'
