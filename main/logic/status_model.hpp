@@ -398,8 +398,8 @@ inline void emit_status(const Inputs& in, E& e) {
         tk::charge_sample_fresh(in.charge.valid, in.have_charge_age, in.charge_age_s)) {
         const ChargeStateResult& cs = in.charge;
         e.obj_begin("vehicle");
-        if (cs.has_battery_level)        e.num("soc", cs.battery_level);
-        if (cs.has_usable_battery_level) e.num("usable_soc", cs.usable_battery_level);
+        if (tk::charge_battery_level_valid(cs))        e.num("soc", cs.battery_level);
+        if (tk::charge_usable_battery_level_valid(cs)) e.num("usable_soc", cs.usable_battery_level);
         e.str("status", cs.charging_state.c_str());
         if (tk::charge_limit_soc_valid(cs)) e.num("charge_limit", cs.charge_limit_soc);
         // Whole-number kW: the rounding IS part of the contract (the UI shows it raw).
@@ -414,8 +414,8 @@ inline void emit_status(const Inputs& in, E& e) {
     // ── last — last-known snapshot for the asleep/"Parked" cards, link-independent. ──
     if (in.charge.valid) {
         e.obj_begin("last");
-        if (in.charge.has_battery_level)        e.num("soc", in.charge.battery_level);
-        if (in.charge.has_usable_battery_level) e.num("usable_soc", in.charge.usable_battery_level);
+        if (tk::charge_battery_level_valid(in.charge))        e.num("soc", in.charge.battery_level);
+        if (tk::charge_usable_battery_level_valid(in.charge)) e.num("usable_soc", in.charge.usable_battery_level);
         e.str("status", in.charge.charging_state.c_str());
         e.obj_end();
     }

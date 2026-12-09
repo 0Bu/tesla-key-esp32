@@ -15,6 +15,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -404,7 +405,6 @@ void test_vehicle_data_numeric_domain() {
     };
     struct ChargeField { float ChargeStateResult::* member; const char* key; };
     const ChargeField charge_fields[] = {
-        {&ChargeStateResult::usable_battery_level, "usable_battery_level"},
         {&ChargeStateResult::charger_power, "charger_power"},
         {&ChargeStateResult::charge_rate, "charge_rate"},
         {&ChargeStateResult::charge_energy_added, "charge_energy_added"},
@@ -415,7 +415,7 @@ void test_vehicle_data_numeric_domain() {
             reset_allocator(0);
             {
                 ChargeStateResult charge{};
-                charge.valid = charge.has_usable_battery_level = true;
+                charge.valid = true;
                 charge.*(field.member) = sample.input;
                 tk::JsonBuilder json;
                 tk::StatusJsonEmitter emitter(json);
@@ -501,31 +501,66 @@ void test_vehicle_data_numeric_domain() {
             CHECK(live_allocations == 0);
         }
     }
-    // A missing usable SOC still falls back to battery SOC; invalid hidden data is unused.
-    for (const auto& sample : cases) {
-        reset_allocator(0);
-        {
-            ChargeStateResult charge{};
-            charge.battery_level = 42;
-            charge.usable_battery_level = sample.input;
-            tk::JsonBuilder json;
-            tk::StatusJsonEmitter emitter(json);
-            tk::emit_vehicle_charge_state(charge, tk::LinkState::Awake, emitter);
-            check_wire_number(emitter.finish(), "usable_battery_level", 42);
-        }
-        CHECK(live_allocations == 0);
-        reset_allocator(0);
-        {
-            ChargeStateResult charge{};
-            charge.battery_level = sample.input;
-            charge.usable_battery_level = 42;
-            tk::JsonBuilder json;
-            tk::StatusJsonEmitter emitter(json);
-            tk::emit_vehicle_charge_state(charge, tk::LinkState::Awake, emitter);
-            check_wire_number(emitter.finish(), "usable_battery_level", sample.expected);
-        }
-        CHECK(live_allocations == 0);
+}
+
+void check_charge_percentages(const ChargeStateResult& charge, tk::LinkState link,
+                              std::optional<float> battery, std::optional<float> usable) {
+    reset_allocator(0);
+    {
+        tk::JsonBuilder json;
+        tk::StatusJsonEmitter emitter(json);
+        tk::emit_vehicle_charge_state(charge, link, emitter);
+        auto root = emitter.finish();
+        CHECK(root != nullptr);
+        auto wire = tk::JsonPrintOwner(cJSON_PrintUnformatted(root.get()));
+        CHECK(wire != nullptr);
+        auto parsed = tk::json_owner(cJSON_Parse(wire.get()));
+        CHECK(parsed != nullptr);
+        auto check = [&](const char* key, std::optional<float> expected) {
+            const auto* value = cJSON_GetObjectItemCaseSensitive(parsed.get(), key);
+            if (expected) {
+                CHECK(cJSON_IsNumber(value));
+                CHECK(static_cast<float>(value->valuedouble) == *expected);
+            } else {
+                CHECK(cJSON_IsNull(value));
+            }
+        };
+        check("battery_level", battery);
+        check("usable_battery_level", usable);
     }
+    CHECK(live_allocations == 0);
+}
+
+void test_vehicle_charge_percentages() {
+    struct Sample { bool present; float value; std::optional<float> expected; };
+    const Sample samples[] = {
+        {false, 0, std::nullopt},
+        {false, 42, std::nullopt}, // A previously filled value without a presence tag.
+        {true, 0, 0},
+        {true, 37.5f, 37.5f},
+        {true, 100, 100},
+        {true, -0.5f, std::nullopt},
+        {true, 100.5f, std::nullopt},
+        {true, std::numeric_limits<float>::quiet_NaN(), std::nullopt},
+        {true, std::numeric_limits<float>::infinity(), std::nullopt},
+        {true, -std::numeric_limits<float>::infinity(), std::nullopt},
+    };
+    for (const auto& battery : samples) {
+        for (const auto& usable : samples) {
+            ChargeStateResult charge{};
+            charge.valid = true;
+            charge.has_battery_level = battery.present;
+            charge.battery_level = battery.value;
+            charge.has_usable_battery_level = usable.present;
+            charge.usable_battery_level = usable.value;
+            check_charge_percentages(charge, tk::LinkState::Awake, battery.expected,
+                                     usable.expected ? usable.expected : battery.expected);
+            check_charge_percentages(charge, tk::LinkState::Unreachable, std::nullopt, std::nullopt);
+        }
+    }
+    // A failed read still uses the legacy 503 envelope with numeric placeholders.
+    check_charge_percentages({}, tk::LinkState::Awake, 0, 0);
+    check_charge_percentages({}, tk::LinkState::Unreachable, 0, 0);
 }
 
 void test_evcc_vehicle_data_fields() {
@@ -1713,6 +1748,7 @@ int main() {
     exhaust_build_and_print("evcc all-domains production reply", build_all_domains_fixture, rest_oom);
     test_evcc_vehicle_data_fields();
     test_vehicle_data_numeric_domain();
+    test_vehicle_charge_percentages();
     test_evcc_default_selection_excludes_drive();
     test_evcc_absent_preconditioning_is_false_success();
     test_evcc_stale_in_window_climate_fails();

@@ -135,9 +135,9 @@ static tk::JsonOwner vehicle_state_result_() {
     const bool charge_available = g_vehicle->get_charge_state(cs);
     state.charge_available = charge_available;
     if (charge_available) {
-        state.has_soc = cs.has_battery_level;
+        state.has_soc = tk::charge_battery_level_valid(cs);
         state.soc = cs.battery_level;
-        state.has_usable_soc = cs.has_usable_battery_level;
+        state.has_usable_soc = tk::charge_usable_battery_level_valid(cs);
         state.usable_soc = cs.usable_battery_level;
         state.charging_state = cs.charging_state.c_str();
         state.has_charge_limit = cs.has_charge_limit_soc;

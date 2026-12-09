@@ -25,11 +25,15 @@ schedule_start = source.index('        const bool poll_cadence =')
 schedule_end = source.index('        // Background telemetry refresh:', schedule_start)
 observe_start = source.index('                if (wake_poll.queued_retry_id) {')
 observe_end = source.index('            } catch', observe_start)
+retire_start = source.index('        if (previous_retry_id && !wake_poll.queued_retry_id) {')
+retire_end = source.index('        // ── Active-window gate', retire_start)
 parts += [
     "void run_charge_schedule(BackgroundPollFixture* self, tk::WakePollState& wake_poll, "
     "tk::ChargePausePollState& charge_pause, tk::WakeSample sample, uint32_t now_s) {\n"
     "const bool paired = true, window = false; uint32_t now_ticks = 0, last_poll_ticks = 0;\n"
     + source[schedule_start:schedule_end] + "}\n",
+    "void retire_charge_retry(BackgroundPollFixture* self, tk::WakePollState& wake_poll, uint32_t previous_retry_id) {\n"
+    + source[retire_start:retire_end] + "}\n",
     "void observe_charge_runner(BackgroundPollFixture* self, tk::WakePollState& wake_poll) {\n"
     + source[observe_start:observe_end] + "}\n",
 ]

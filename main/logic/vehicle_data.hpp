@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -129,8 +130,23 @@ inline const char* vehicle_charging_state(const ChargeStateResult& cs, LinkState
 
 // Shared validity predicates for the three reachable-null control fields expected by evcc.
 // Kept together so emit_vehicle_charge_state() and wake/bootstrap completeness never drift.
+inline bool reported_soc_valid(bool present, float value) noexcept {
+    return present && value >= 0.0f && value <= 100.0f;
+}
+
 inline bool charge_battery_level_valid(const ChargeStateResult& cs) noexcept {
-    return cs.has_battery_level && cs.battery_level >= 0 && cs.battery_level <= 100;
+    return reported_soc_valid(cs.has_battery_level, cs.battery_level);
+}
+
+inline bool charge_usable_battery_level_valid(const ChargeStateResult& cs) noexcept {
+    return reported_soc_valid(cs.has_usable_battery_level, cs.usable_battery_level);
+}
+
+// The Fleet-compatible projection prefers usable SoC and falls back to nominal SoC.
+inline std::optional<float> effective_usable_soc(const ChargeStateResult& cs) noexcept {
+    if (charge_usable_battery_level_valid(cs)) return cs.usable_battery_level;
+    if (charge_battery_level_valid(cs)) return cs.battery_level;
+    return std::nullopt;
 }
 
 inline bool charge_limit_soc_valid(const ChargeStateResult& cs) noexcept {
@@ -171,10 +187,13 @@ void emit_vehicle_charge_state(const ChargeStateResult& cs, LinkState link, Emit
         e.num("battery_level", vehicle_data_number(cs.battery_level));
     else
         e.null("battery_level");
-    if (unreachable_cache)
-        e.null("usable_battery_level");
+    const auto usable_soc = effective_usable_soc(cs);
+    if (!cs.valid)
+        e.num("usable_battery_level", 0);
+    else if (!unreachable_cache && usable_soc)
+        e.num("usable_battery_level", *usable_soc);
     else
-        e.num("usable_battery_level", vehicle_data_number(cs.has_usable_battery_level ? cs.usable_battery_level : cs.battery_level));
+        e.null("usable_battery_level");
     if (!unreachable_cache && (!cs.valid || charge_limit_soc_valid(cs)))
         e.num("charge_limit_soc", vehicle_data_number(cs.charge_limit_soc));
     else
@@ -398,11 +417,6 @@ inline const char* evcc_vehicle_data_error(const VehicleDataEndpoints& endpoints
     if (charge_pending && (link == LinkState::Idle || link == LinkState::Awake))
         return "ErrMustRetry";
     return nullptr;
-}
-
-// Usable battery level with fallback to nominal battery level when tag 115 is omitted.
-inline float effective_usable_soc(const ChargeStateResult& cs) {
-    return cs.has_usable_battery_level ? cs.usable_battery_level : cs.battery_level;
 }
 
 // Pure decision logic for publishing pending telemetry against an identity epoch.

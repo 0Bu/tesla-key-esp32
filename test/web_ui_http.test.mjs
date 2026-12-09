@@ -3388,8 +3388,10 @@ test("cached gauge SOC rejects nonnumeric values, falls back and preserves zero"
   assert.equal(context.retainedSoc({usable_soc: "bad", soc: 0}), 0);
   assert.equal(context.retainedSoc({usable_soc: 0, soc: 93}), 0);
   assert.equal(context.retainedSoc({soc: "64.6"}), 65);
-  assert.equal(context.retainedSoc({soc: 200}), 100);
-  assert.equal(context.retainedSoc({soc: -9}), 0);
+  assert.equal(context.retainedSoc({soc: 200}), null);
+  assert.equal(context.retainedSoc({soc: -9}), null);
+  assert.equal(context.retainedSoc({usable_soc: 101, soc: 40}), 40);
+  assert.equal(context.retainedSoc({usable_soc: -1, soc: 100}), 100);
 });
 
 
@@ -4516,6 +4518,38 @@ test("charge samples without a known charging status keep battery readings and o
     assert.match(element("hicon").innerHTML,
       ["Starting", "Charging"].includes(status) ? /Stop charging/ : /Start charging/, status);
   }
+});
+
+test("legacy live charge samples use a valid SOC for the gauge and the charge decision", async () => {
+  const {context, element} = loadUi();
+  let frame;
+  const commands = [];
+  context.fetch = async url => {
+    if (url.startsWith("/status")) return {ok: true, json: async () => frame};
+    commands.push(url.split("/").pop());
+    return {ok: true, status: 200, json: async () => ({response: {result: true}})};
+  };
+  for (const [usable_soc, soc, expected] of [[101, 40, 40], [NaN, 0, 0], [-1, 100, 100],
+    [0, 100, 0], [100, 40, 100], [NaN, 101, null]]) {
+    frame = {vin: "TESTVIN0000000001", paired: true, link: "awake",
+      vehicle: {status: "Stopped", charge_limit: 80, usable_soc, soc}};
+    await context.poll();
+    assert.equal(context.chargeSoc(frame.vehicle), expected);
+    if (expected === 100) {
+      assert.match(element("hlabel").innerHTML, /Charge complete/);
+      assert.equal(context.heroActFn, null);
+    } else {
+      assert.match(element("hicon").innerHTML, /Start charging/);
+      assert.doesNotMatch(element("hlabel").innerHTML, /complete/i);
+      if (expected == null) assert.equal(element("hsub").textContent, "Battery level not reported yet");
+      else assert.ok(element("hicon").innerHTML.includes("battery " + expected + " %"));
+    }
+  }
+  frame.vehicle = {status: "Stopped", charge_limit: 80, usable_soc: 101, soc: 40};
+  await context.poll();
+  await context.toggleCharge();
+  await context.statusPoll;
+  assert.deepEqual(commands, ["charge_start"]);
 });
 
 test("an invalid charge limit never suppresses start or displays a completed charge", () => {

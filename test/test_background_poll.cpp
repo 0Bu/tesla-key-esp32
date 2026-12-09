@@ -152,6 +152,55 @@ int test_background_poll() {
         schedule(wake.next_bootstrap_retry_s, true);
         CHECK(wake.incomplete_exhausted && runner.queue_size() == 0);
     }
+    // A now complete cache (or the end of its episode) can retire an incomplete retry
+    // behind a different background command. Neither the head nor its following neighbours
+    // may be cancelled; the obsolete retry must produce no payload, including after timeout.
+    for (unsigned end = 0; end < 4; ++end) {
+        BackgroundPollFixture fixture;
+        tk::WakePollState wake;
+        tk::ChargePausePollState pause;
+        auto& runner = fixture.command_runner_;
+        const auto builder = +[](TeslaBLE::Client*, uint8_t*, size_t*) { return 0; };
+        const auto first = fixture.enqueue_background_poll_("Climate", tk::BleDomain::Infotainment, builder);
+        wake.pending = wake.armed_for_incomplete = true;
+        run_charge_schedule(&fixture, wake, pause, tk::WakeSample::Awake, 10);
+        const auto tracked = wake.queued_retry_id;
+        const auto next = fixture.enqueue_background_poll_("Drive", tk::BleDomain::Infotainment, builder);
+        CHECK(first && tracked && next && first != tracked && next != tracked);
+        if (end == 0) tk::wake_poll_update(wake, {tk::WakeSample::Awake, false, true, true, 0, 10, true, 2});
+        if (end == 1) wake.note_asleep(true);
+        if (end == 2) wake.note_disconnected();
+        if (end == 3) wake = {}; // pairing reset
+        CHECK(!wake.queued_retry_id);
+        retire_charge_retry(&fixture, wake, tracked);
+        CHECK(runner.current_command()->id == first && !runner.current_command()->is_completed);
+        runner.pop_current();
+        CHECK(runner.current_command()->id == tracked && runner.current_command()->is_completed);
+        CHECK(runner.current_command()->terminal_reason == tk::TerminalReason::Cancelled);
+        CHECK(runner.tick(1, true, true) == tk::TxAction::None);
+        CHECK(runner.tick(tk::CommandRunner::kDefaultResponseTimeoutMs, true, true) == tk::TxAction::None);
+        runner.pop_current();
+        CHECK(runner.current_command()->id == next && !runner.current_command()->is_completed);
+    }
+    {
+        tk::CommandRunner runner;
+        const auto foreground = runner.enqueue("Foreground", tk::BleDomain::Infotainment,
+                                               tk::WakePolicy::NoWakeSkip);
+        runner.cancel_queued_background_read(foreground);
+        CHECK(!runner.current_command()->is_completed); // Mutating foreground command.
+        runner.pop_current();
+        const auto read = runner.enqueue("Foreground read", tk::BleDomain::Infotainment, tk::WakePolicy::NoWakeSkip,
+            10000, 0, {}, [](bool, const std::string&, tk::CommandFailureInfo) {});
+        runner.set_command_effect(read, tk::CommandEffect::ReadOnly);
+        runner.cancel_queued_background_read(read);
+        CHECK(!runner.current_command()->is_completed); // Caller owns the completion.
+        runner.pop_current();
+        const auto sent = runner.enqueue("Already sent", tk::BleDomain::Infotainment, tk::WakePolicy::NoWakeSkip);
+        runner.set_command_effect(sent, tk::CommandEffect::ReadOnly);
+        runner.notify_tx_complete(tk::TxAction::SendCommandPayload, 5);
+        runner.cancel_queued_background_read(sent);
+        CHECK(runner.current_command()->state == tk::CommandState::AwaitingResponse);
+    }
     BackgroundPollFixture f;
     unsigned builder_calls = 0;
     const auto builder = [&](TeslaBLE::Client*, uint8_t*, size_t*) { ++builder_calls; return 0; };

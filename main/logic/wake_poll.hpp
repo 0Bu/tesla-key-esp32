@@ -113,7 +113,7 @@ private:
 // State the vehicle loop carries across iterations. Zero-initialized is the correct
 // "just booted, nothing observed yet, not armed" starting point.
 struct WakePollState {
-    uint32_t queued_retry_id = 0;           // admitted incomplete retry awaiting its first successful payload write
+    uint32_t queued_retry_id = 0;           // scheduler withdraws this unsent FIFO entry on episode reset/completion
     bool drive_refreshed = false;           // one companion Drive request per awake/connected episode
     bool armed = false;                      // debounced-asleep or bootstrap arm; next AWAKE fires one poll
     bool pending = false;                    // latched fire request until connected & queue-idle

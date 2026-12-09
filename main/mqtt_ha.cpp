@@ -226,9 +226,9 @@ static bool publish_state() {
             plan_domain(tk::mqtt::StateDomain::Charge, cs.valid);
         if (step.action == tk::mqtt::DomainPublishAction::Publish) {
             tk::mqtt::ChargePayload payload;
-            payload.has_battery_level = cs.has_battery_level;
+            payload.has_battery_level = tk::charge_battery_level_valid(cs);
             payload.battery_level = cs.battery_level;
-            payload.has_usable_battery_level = cs.has_usable_battery_level;
+            payload.has_usable_battery_level = tk::charge_usable_battery_level_valid(cs);
             payload.usable_battery_level = cs.usable_battery_level;
             payload.has_charge_limit = cs.has_charge_limit_soc;
             payload.charge_limit = cs.charge_limit_soc;

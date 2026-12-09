@@ -2473,6 +2473,37 @@ static void test_status_model() {
         }
     }
 
+    // A bad usable reading must not obscure the independently reported nominal SoC
+    // or make a stopped car at 40% look full against its 80% limit.
+    for (float invalid : {-1.0f, 101.0f, std::numeric_limits<float>::quiet_NaN(),
+                          std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
+        Inputs sample;
+        sample.link = tk::LinkState::Awake;
+        sample.have_charge_age = sample.charge.valid = true;
+        sample.charge.charging_state = "Stopped";
+        sample.charge.has_charge_limit_soc = true;
+        sample.charge.charge_limit_soc = 80;
+        sample.charge.has_battery_level = sample.charge.has_usable_battery_level = true;
+        sample.charge.battery_level = 40;
+        sample.charge.usable_battery_level = invalid;
+        CollectEmitter nominal;
+        tk::status::emit_status(sample, nominal);
+        CHECK(nominal.out.find("usable_soc=") == std::string::npos);
+        CHECK(nominal.out.find("vehicle.soc=40\n") != std::string::npos);
+        CHECK(nominal.out.find("last.soc=40\n") != std::string::npos);
+        CHECK(nominal.out.find("vehicle.charge_limit=80\n") != std::string::npos);
+        CHECK(tk::effective_usable_soc(sample.charge) == 40.0f);
+
+        sample.charge.battery_level = invalid;
+        sample.charge.usable_battery_level = 0;
+        CollectEmitter usable;
+        tk::status::emit_status(sample, usable);
+        CHECK(usable.out.find(".soc=") == std::string::npos);
+        CHECK(usable.out.find("vehicle.usable_soc=0\n") != std::string::npos);
+        CHECK(usable.out.find("last.usable_soc=0\n") != std::string::npos);
+        CHECK(tk::effective_usable_soc(sample.charge) == 0.0f);
+    }
+
     // Scenario 1 — awake + charging, BLE link up, full telemetry with a deliberate mix
     // of present/absent fields (float-exact values so the golden is bit-stable).
     Inputs in;
@@ -8675,21 +8706,21 @@ static void test_status_sys_and_redaction() {
 // ─── Vehicle data logic (tag 115 usable_battery_level fallback) ──────────────
 static void test_vehicle_data_logic() {
     ChargeStateResult cs;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 0.0);
+    CHECK(!tk::effective_usable_soc(cs).has_value());
 
     // Only nominal present -> fallback
     cs.has_battery_level = true;
     cs.battery_level = 75.0f;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 75.0);
+    CHECK(tk::effective_usable_soc(cs) == 75.0f);
 
     // Both present -> prefer usable
     cs.has_usable_battery_level = true;
     cs.usable_battery_level = 71.0f;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 71.0);
+    CHECK(tk::effective_usable_soc(cs) == 71.0f);
 
     // Only usable present
     cs.has_battery_level = false;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 71.0);
+    CHECK(tk::effective_usable_soc(cs) == 71.0f);
 
     // Identity epoch gating: snapshot taken before pairing cleanup must not publish
     CHECK(tk::telemetry_epoch_matches(0, 0));

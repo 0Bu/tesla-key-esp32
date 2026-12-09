@@ -53,6 +53,18 @@ def main() -> None:
             raise AssertionError("HTTP comment-decoy/hardcoded-age control escaped")
     require_http_snapshot(producer)
 
+    # These producers populate independent optional fields for each transport. Keep their
+    # actual presence assignments bound to the percentage checks exercised by the wire tests.
+    for file, field, helper in (
+        ("mqtt_ha.cpp", "payload.has_battery_level", "charge_battery_level_valid"),
+        ("mqtt_ha.cpp", "payload.has_usable_battery_level", "charge_usable_battery_level_valid"),
+        ("mcp_server.cpp", "state.has_soc", "charge_battery_level_valid"),
+        ("mcp_server.cpp", "state.has_usable_soc", "charge_usable_battery_level_valid"),
+    ):
+        text = scrub_cpp_preserving_layout((ROOT / "main" / file).read_text())
+        assignments = re.findall(r"\b" + re.escape(field) + r"\s*=\s*([^;]+);", text)
+        assert assignments == [f"tk::{helper}(cs)"], f"{file}: {field} must omit invalid SoC"
+
     header = (ROOT / "main/vehicle_ctrl.hpp").read_text()
     telemetry = (ROOT / "main/vehicle_telemetry.cpp").read_text()
     clock = function_body_in(header, "activity_seconds_")

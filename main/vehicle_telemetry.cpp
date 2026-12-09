@@ -1732,6 +1732,7 @@ void VehicleController::loop_task_fn_(void* arg) {
         const uint32_t now_s = tk::uptime_seconds(static_cast<uint64_t>(esp_timer_get_time()));
         bool charging_state = false;
         tk::WakeSample sample = tk::WakeSample::Unknown;
+        const uint32_t previous_retry_id = wake_poll.queued_retry_id;
         if (paired) {
             const bool conn = self->ble_connected();
             bool stopped = false;
@@ -1797,6 +1798,13 @@ void VehicleController::loop_task_fn_(void* arg) {
             // request rather than carry them across a pairing reset.
             wake_poll = {};
             charge_pause = {};
+        }
+
+        // A complete sample, lost link, stable sleep or pairing reset can retire the
+        // tracked ID before its payload was sent. Withdraw that exact read from the FIFO.
+        if (previous_retry_id && !wake_poll.queued_retry_id) {
+            tk::SemGuard g(self->vehicle_mutex_);
+            if (g) self->command_runner_.cancel_queued_background_read(previous_retry_id);
         }
 
         // ── Active-window gate ──────────────────────────────────────────────────────────

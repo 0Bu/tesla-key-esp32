@@ -452,13 +452,22 @@ function climateStatus(c){
 // battery at/above its target and not charging → starting a charge is a no-op the car only
 // rejects as "complete". charge_limit is emitted by /status only when the car reported it, so
 // an unknown limit (field absent) leaves the start button live rather than blocking on a guess.
+function batteryPercent(value){
+  var pct=num(value);
+  return pct!=null && pct>=0 && pct<=100?pct:null;
+}
+function chargeSoc(v){
+  if(!v) return null;
+  var usable=batteryPercent(v.usable_soc);
+  return usable!=null?usable:batteryPercent(v.soc);
+}
 function chargeLimit(v){
-  var limit=num(v && v.charge_limit);
-  return limit!=null && limit>0 && limit<=100?limit:null;
+  var limit=batteryPercent(v && v.charge_limit);
+  return limit>0?limit:null;
 }
 function chargeComplete(v,charging){
   var limit=chargeLimit(v);
-  var cur = (v && v.usable_soc!=null) ? v.usable_soc : (v ? v.soc : null);
+  var cur=chargeSoc(v);
   return !charging && chargeStatusKnown(v) && (v.status==='Complete' ||
     (limit!=null && cur!=null && cur>=limit));
 }
@@ -475,10 +484,8 @@ function setRow(key,tone,valueHTML,statusHTML,barsMarkup){
   var b=$(key+'Bars'); if(b){ b.className='rbar'+(tone?' '+tone:''); setHTML(b,barsMarkup||''); }
 }
 function retainedSoc(last){
-  if(!last) return null;
-  var soc=num(last.usable_soc);
-  if(soc==null) soc=num(last.soc);
-  return soc==null?null:Math.round(Math.max(0,Math.min(100,soc)));
+  var soc=chargeSoc(last);
+  return soc==null?null:Math.round(soc);
 }
 function render(s){
   state=s;
@@ -556,7 +563,7 @@ function render(s){
     // car is awake & reporting — stop the spinner
     if(waking) wakeStop();
     // null = the car has not reported a level (never 0 %)
-    var soc=(v.usable_soc!=null?num(v.usable_soc):num(v.soc));
+    var soc=chargeSoc(v);
     // "Charge complete" = battery reached its target and not charging; the start tap is gated
     // (the car would only reject a charge_start here as "complete"). See chargeComplete().
     var complete=chargeComplete(v,charging);
