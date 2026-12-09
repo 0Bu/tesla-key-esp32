@@ -197,6 +197,9 @@ int test_background_poll() {
         runner.pop_current();
         const auto sent = runner.enqueue("Already sent", tk::BleDomain::Infotainment, tk::WakePolicy::NoWakeSkip);
         runner.set_command_effect(sent, tk::CommandEffect::ReadOnly);
+        runner.vcsec_session().set_established({}, 0, 0);
+        runner.info_session().set_established({}, 0, 0);
+        CHECK(runner.tick(5, true, true) == tk::TxAction::SendCommandPayload);
         runner.notify_tx_complete(tk::TxAction::SendCommandPayload, 5);
         runner.cancel_queued_background_read(sent);
         CHECK(runner.current_command()->state == tk::CommandState::AwaitingResponse);
