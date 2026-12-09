@@ -9694,6 +9694,104 @@ def self_test_http_ota_deferred_contract(parts: dict[str, str]) -> None:
         require_http_ota_deferred_contract(parts)
 
 
+def require_charge_bootstrap_completeness_contract(parts: dict[str, str]) -> None:
+    """Wake/bootstrap quiescence must verify evcc control-field completeness and generation under cache_mutex_."""
+    loop = scrub_cpp_preserving_layout(function_body_in(parts["telemetry"], "loop_task_fn_"))
+    guard = re.search(r"tk::MutexGuard\s+\w+\(self->cache_mutex_\);", loop)
+    if not guard:
+        raise AssertionError("loop_task_fn_ lost its cache_mutex_ guard before wake_poll_update")
+    _, guard_end = scope_around(loop, guard.group(0))
+    for required, message in (
+        ("charge_complete = tk::charge_state_bootstrap_complete(cs);",
+         "charge_complete must be computed via charge_state_bootstrap_complete(cs) under cache_mutex_"),
+        ("charge_gen = self->charge_state_generation_.load();",
+         "charge_gen must be snapshotted from charge_state_generation_ under cache_mutex_"),
+    ):
+        at = loop.find(required)
+        if at < 0 or not (guard.end() < at < guard_end):
+            raise AssertionError(message)
+    wake_matches = [m.start() for m in re.finditer(r"\btk::wake_poll_update\s*\(", loop)]
+    if len(wake_matches) != 1:
+        raise AssertionError("loop_task_fn_ must have one tk::wake_poll_update(wake_poll, {...}) call")
+    open_paren = loop.index("(", wake_matches[0])
+    close_paren = balanced_end(loop, open_paren, "(", ")", "wake_poll_update call")
+    wake_call = " ".join(loop[open_paren + 1:close_paren].split())
+    expected_call = (
+        "wake_poll, {sample, stably_asleep, conn, have_charge, charge_age, now_s, "
+        "charge_complete, charge_gen}"
+    )
+    if wake_call != expected_call:
+        raise AssertionError(
+            f"tk::wake_poll_update must pass charge_complete and charge_gen from the cache snapshot: {wake_call}"
+        )
+    if "log_incomplete_charge_bootstrap(" in loop[guard.start():guard_end]:
+        raise AssertionError("incomplete bootstrap logging must not run under cache_mutex_")
+    if "if (!prev_incomplete_exhausted && wake_poll.incomplete_exhausted)" not in loop:
+        raise AssertionError("exhausted incomplete-bootstrap log must trigger on incomplete_exhausted transition")
+
+    emit_body = scrub_cpp(function_body_in(parts["vehicle_data"], "emit_vehicle_charge_state"))
+    for helper in ("charge_battery_level_valid(cs)", "charge_limit_soc_valid(cs)", "charge_amps_valid(cs)"):
+        if helper not in emit_body:
+            raise AssertionError(f"emit_vehicle_charge_state must delegate to shared helper {helper}")
+
+
+def self_test_charge_bootstrap_completeness_contract(parts: dict[str, str]) -> None:
+    variants = (
+        (
+            "wake_poll_update drops charge_complete and charge_gen",
+            "telemetry",
+            "{sample, stably_asleep, conn, have_charge, charge_age, now_s,\n                                  charge_complete, charge_gen}",
+            "{sample, stably_asleep, conn, have_charge, charge_age, now_s}",
+        ),
+        (
+            "wake_poll_update drops charge_gen",
+            "telemetry",
+            "{sample, stably_asleep, conn, have_charge, charge_age, now_s,\n                                  charge_complete, charge_gen}",
+            "{sample, stably_asleep, conn, have_charge, charge_age, now_s,\n                                  charge_complete}",
+        ),
+        (
+            "charge_complete defaults to true instead of bootstrap predicate",
+            "telemetry",
+            "charge_complete = tk::charge_state_bootstrap_complete(cs);",
+            "charge_complete = cs.valid;",
+        ),
+        (
+            "charge_gen moved outside cache_mutex_",
+            "telemetry",
+            "                    charge_gen = self->charge_state_generation_.load();\n                }\n            }",
+            "                }\n            }\n            charge_gen = self->charge_state_generation_.load();",
+        ),
+        (
+            "incomplete bootstrap log moved inside cache_mutex_",
+            "telemetry",
+            "                    charge_gen = self->charge_state_generation_.load();\n",
+            "                    charge_gen = self->charge_state_generation_.load();\n"
+            "                    log_incomplete_charge_bootstrap(charge_valid_mask, false, 0);\n",
+        ),
+        (
+            "exhausted log triggers prematurely on episode_fresh instead of incomplete_exhausted",
+            "telemetry",
+            "else if (!prev_incomplete_exhausted && wake_poll.incomplete_exhausted)",
+            "else if (prev_saw_incomplete && wake_poll.episode_fresh)",
+        ),
+        (
+            "emit_vehicle_charge_state diverges from charge_amps_valid",
+            "vehicle_data",
+            "(!cs.valid || charge_amps_valid(cs))",
+            "(!cs.valid || (cs.has_charging_amps && cs.charging_amps >= 0))",
+        ),
+    )
+    for label, owner, before, after in variants:
+        mutated = dict(parts)
+        if mutated[owner].count(before) != 1:
+            raise AssertionError("bootstrap completeness canary missing/ambiguous: " + label)
+        mutated[owner] = mutated[owner].replace(before, after, 1)
+        require_mutation_rejected(
+            label,
+            lambda mutated=mutated: require_charge_bootstrap_completeness_contract(mutated),
+        )
+
+
 def main() -> int:
     tasks = task_inventory(ALL_CODE)
     callbacks = callback_inventory(ALL_CODE)
@@ -9778,6 +9876,12 @@ def main() -> int:
     warmup_parts = {"boot": SOURCES["main.cpp"], "adapter": (MAIN / "crypto_warmup.hpp").read_text()}
     require_crypto_warmup_contract(warmup_parts)
     self_test_crypto_warmup_contract(warmup_parts)
+    bootstrap_parts = {
+        "telemetry": SOURCES["vehicle_telemetry.cpp"],
+        "vehicle_data": (MAIN / "logic/vehicle_data.hpp").read_text(),
+    }
+    require_charge_bootstrap_completeness_contract(bootstrap_parts)
+    self_test_charge_bootstrap_completeness_contract(bootstrap_parts)
     print(f"OK runtime C-boundary inventory ({len(tasks)} tasks, {len(callbacks)} callbacks)")
     return 0
 

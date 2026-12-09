@@ -46,6 +46,22 @@ int build_drive_state_poll(TeslaBLE::Client* client, uint8_t* buff, size_t* len)
         buff, len, CarServer_GetVehicleData_getDriveState_tag);
 }
 
+// Keep rare bootstrap-retry diagnostic formatting off loop_task_fn_'s hot stack frame.
+[[gnu::noinline]] void log_incomplete_charge_bootstrap(uint8_t valid_mask, bool exhausted,
+                                                       uint8_t retries) {
+    if (exhausted) {
+        ESP_LOGW(TAG,
+                 "incomplete ChargeState bootstrap retries exhausted (%u) — pausing until sleep or reconnect",
+                 static_cast<unsigned>(retries));
+    } else {
+        ESP_LOGW(TAG,
+                 "incomplete ChargeState during bootstrap (soc_ok=%u limit_ok=%u amps_ok=%u) — retrying with backoff",
+                 static_cast<unsigned>((valid_mask & 1u) != 0),
+                 static_cast<unsigned>((valid_mask & 2u) != 0),
+                 static_cast<unsigned>((valid_mask & 4u) != 0));
+    }
+}
+
 }  // namespace
 
 namespace {
@@ -1702,12 +1718,14 @@ void VehicleController::loop_task_fn_(void* arg) {
         uint32_t now_ticks = xTaskGetTickCount();
         const uint32_t now_s = tk::uptime_seconds(static_cast<uint64_t>(esp_timer_get_time()));
         bool charging_state = false;
-        bool have_charge = false;
-        uint32_t charge_ticks = 0;
         tk::WakeSample sample = tk::WakeSample::Unknown;
         if (paired) {
             const bool conn = self->ble_connected();
             bool stopped = false;
+            bool charge_complete = false;
+            uint8_t charge_valid_mask = 0;
+            uint32_t charge_ticks = 0;
+            uint32_t charge_gen = 0;
             {
                 // Classify and timestamp the same sample without copying its strings.
                 tk::MutexGuard g(self->cache_mutex_);
@@ -1716,10 +1734,15 @@ void VehicleController::loop_task_fn_(void* arg) {
                     charging_state = cs.valid && (cs.charging_state == "Charging" ||
                                                   cs.charging_state == "Starting");
                     stopped = cs.valid && cs.charging_state == "Stopped";
+                    charge_complete = tk::charge_state_bootstrap_complete(cs);
+                    charge_valid_mask = (tk::charge_battery_level_valid(cs) ? 1u : 0u) |
+                                        (tk::charge_limit_soc_valid(cs) ? 2u : 0u) |
+                                        (tk::charge_amps_valid(cs) ? 4u : 0u);
                     charge_ticks = self->last_charge_ticks_.load();
-                    have_charge = self->charge_state_generation_.load() != 0;
+                    charge_gen = self->charge_state_generation_.load();
                 }
             }
+            const bool have_charge = charge_gen != 0;
 
             tk::SleepState st = static_cast<tk::SleepState>(
                 self->vcsec_sleep_state_.load());
@@ -1734,17 +1757,25 @@ void VehicleController::loop_task_fn_(void* arg) {
 
             // Dual-trigger one-shot charge poll (issue #264, #300, #301):
             //   1. Wake edge on ASLEEP→AWAKE after debounced asleep run
-            //   2. Bootstrap when paired & connected but the cached ChargeState is missing or
-            //      stale. Age, not validity, is the key: a car that drove away and came back
-            //      reconnects with a *valid* but hours-old reading, and its UNKNOWN→AWAKE
-            //      reconnect raises no wake edge, so validity alone would leave the pre-drive
-            //      SOC on the wire indefinitely. Use the ChargeState-specific clock —
-            //      seconds_since_contact also advances for climate/drive/tyres/closures and so
-            //      cannot prove the SOC itself is current.
+            //   2. Bootstrap when paired & connected but the cached ChargeState is missing,
+            //      stale, or incomplete (e.g. charging_amps omitted right after an MCU reboot).
+            //      Age, generation and completeness — not bare validity — are the key: a car that
+            //      drove away and came back reconnects with a *valid* but hours-old reading, and a
+            //      newly booted MCU can answer with valid SOC while omitting charging_amps. Use the
+            //      ChargeState-specific clock — seconds_since_contact also advances for
+            //      climate/drive/tyres/closures and so cannot prove the SOC itself is current.
             const uint32_t charge_age = have_charge ? (xTaskGetTickCount() - charge_ticks) / configTICK_RATE_HZ : 0;
             const bool stably_asleep = self->vcsec_stably_asleep_(tk::kAsleepDebounceS);
+            const bool prev_saw_incomplete = wake_poll.saw_incomplete_charge;
+            const bool prev_incomplete_exhausted = wake_poll.incomplete_exhausted;
             tk::wake_poll_update(wake_poll,
-                                 {sample, stably_asleep, conn, have_charge, charge_age, now_s});
+                                 {sample, stably_asleep, conn, have_charge, charge_age, now_s,
+                                  charge_complete, charge_gen});
+            if (!prev_saw_incomplete && wake_poll.saw_incomplete_charge) {
+                log_incomplete_charge_bootstrap(charge_valid_mask, false, 0);
+            } else if (!prev_incomplete_exhausted && wake_poll.incomplete_exhausted) {
+                log_incomplete_charge_bootstrap(charge_valid_mask, true, wake_poll.incomplete_retries);
+            }
             charge_pause.observe(charging_state && have_charge && charge_age < tk::kChargeCacheFreshS,
                                  stopped, stably_asleep, now_s);
         } else {

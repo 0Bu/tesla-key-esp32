@@ -127,6 +127,27 @@ inline const char* vehicle_charging_state(const ChargeStateResult& cs, LinkState
     return cs.charging_state.empty() ? "Unknown" : cs.charging_state.c_str();
 }
 
+// Shared validity predicates for the three reachable-null control fields expected by evcc.
+// Kept together so emit_vehicle_charge_state() and wake/bootstrap completeness never drift.
+inline bool charge_battery_level_valid(const ChargeStateResult& cs) noexcept {
+    return cs.has_battery_level && cs.battery_level >= 0 && cs.battery_level <= 100;
+}
+
+inline bool charge_limit_soc_valid(const ChargeStateResult& cs) noexcept {
+    return cs.has_charge_limit_soc && cs.charge_limit_soc > 0 && cs.charge_limit_soc <= 100;
+}
+
+inline bool charge_amps_valid(const ChargeStateResult& cs) noexcept {
+    return cs.has_charging_amps && cs.charging_amps >= 0;
+}
+
+// A ChargeState snapshot is complete for wake/bootstrap quiescence only when every
+// reachable-null control field expected by evcc is present and within its valid range.
+inline bool charge_state_bootstrap_complete(const ChargeStateResult& cs) noexcept {
+    return cs.valid && charge_battery_level_valid(cs) &&
+           charge_limit_soc_valid(cs) && charge_amps_valid(cs);
+}
+
 // Serialize charge_state for GET /api/1/vehicles/{VIN}/vehicle_data. Keep every key.
 // On a reachable car, unreported or invalid control values emit JSON null so evcc's numeric
 // getters reject them without replacing real zero readings or hiding other known fields, and
@@ -141,7 +162,7 @@ template <typename Emitter>
 void emit_vehicle_charge_state(const ChargeStateResult& cs, LinkState link, Emitter& e) {
     const bool unreachable_cache = cs.valid && link == LinkState::Unreachable;
     e.str("charging_state", vehicle_charging_state(cs, link));
-    if (!unreachable_cache && (!cs.valid || (cs.has_battery_level && cs.battery_level >= 0 && cs.battery_level <= 100)))
+    if (!unreachable_cache && (!cs.valid || charge_battery_level_valid(cs)))
         e.num("battery_level", vehicle_data_number(cs.battery_level));
     else
         e.null("battery_level");
@@ -149,13 +170,13 @@ void emit_vehicle_charge_state(const ChargeStateResult& cs, LinkState link, Emit
         e.null("usable_battery_level");
     else
         e.num("usable_battery_level", vehicle_data_number(cs.has_usable_battery_level ? cs.usable_battery_level : cs.battery_level));
-    if (!unreachable_cache && (!cs.valid || (cs.has_charge_limit_soc && cs.charge_limit_soc > 0 && cs.charge_limit_soc <= 100)))
+    if (!unreachable_cache && (!cs.valid || charge_limit_soc_valid(cs)))
         e.num("charge_limit_soc", vehicle_data_number(cs.charge_limit_soc));
     else
         e.null("charge_limit_soc");
     e.num("charger_power",          unreachable_cache ? 0.0 : vehicle_data_number(cs.charger_power));
     e.num("charge_rate",            unreachable_cache ? 0.0 : vehicle_data_number(cs.charge_rate));
-    if (!unreachable_cache && (!cs.valid || (cs.has_charging_amps && cs.charging_amps >= 0)))
+    if (!unreachable_cache && (!cs.valid || charge_amps_valid(cs)))
         e.num("charge_amps", cs.charging_amps);
     else
         e.null("charge_amps");
