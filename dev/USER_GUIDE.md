@@ -31,7 +31,8 @@ the setup portal. Late Ethernet can coexist with station WiFi. See
 ## Provision without rebuilding
 
 Use `provision.py` over HTTP to preserve non-volatile storage (NVS). A partial NVS image replaces the entire partition,
-including private keys and sessions. On first boot, join `tesla-key-esp32-setup` and run the command below.
+including private keys and sessions. On first boot, join `tesla-key-esp32-setup`. Open
+`http://192.168.4.1/` in a browser if the setup form does not appear automatically, or run the command below.
 
 ```bash
 python3 provision.py --url http://192.168.4.1 --ssid MyNet --vin '<VIN>'
@@ -81,13 +82,14 @@ In **Firmware**, click the version to choose **Release** (default) or **Developm
 Click the download icon, confirm the update and wait for reboot. OTA preserves configuration and
 keys. If a channel change, another check or an updated candidate invalidates the offer, check again.
 
-In the USB installer, **Connect** restarts the board to read its chip, layout and firmware. Choose
-the write mode based on the result.
+In the USB installer, **Connect** restarts the board to read its chip, partition table and selected app header. The log shows the **Boot candidate** with its project, version and slot. The bootloader can fall back to another slot if the rest of that image fails validation. Choose the write mode based on the result.
 
 | Mode | Effect |
 |---|---|
 | **Flash** | Updates the bootloader, partition table, app and OTA selector. Preserves WiFi, VIN, MQTT, pairing and sessions on a compatible tesla-key-esp32 layout. If the log reports `Installed firmware unknown`, choose this only for a known tesla-key-esp32 installation. |
 | **Clean flash** | Erases all flash after confirmation. Use for first installation or intentional recovery. Back up NVS before erasing an existing configuration. |
+
+If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. The installer checks the table’s MD5 checksum when present, its end marker, the OTA slot numbering and the flash ranges. Compatible older layouts without a checksum or coredump partition can still keep their settings.
 
 - After an install the log shows `Booted <version>`, or a warning after 20 s.
 - A single authorized port can auto-reconnect and reset the board. After a board reset or with
@@ -118,7 +120,7 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device saves it in persistent configuration storage and reboots. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
 Use `mqtts://` for credentials and check `mqtt.tls` and `mqtt.error` in `/status`.
@@ -172,7 +174,8 @@ Failed or timed-out UI polls retain the last values and clear on the next succes
 actions from the button inside the gauge; tapping the surrounding card does nothing. Bottom lines
 show reported charging current/power; the snowflake reflects the last climate, preconditioning,
 overheat-protection or defrost state (possibly cached); the grey ring shows the last charge level
-while parked, asleep or waking.
+while parked, asleep or waking. If the car reports a charge level with a missing or unknown charging state,
+the gauge still shows the level and disables the charge action until the state is known.
 
 **Pairing paused** indicates a local storage or identity-recovery block; storage checks and
 saved-key cleanup retry automatically. If an automatic first-time key save cannot be immediately
