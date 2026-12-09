@@ -6,6 +6,7 @@
 #include "runtime_admission.hpp"
 #include "ota_update.hpp"
 #include "rtos_guard.hpp"
+#include "stack_watch.hpp"
 #include <freertos/task.h>
 #include <atomic>
 #include <array>
@@ -104,7 +105,14 @@ extern "C" void vTaskDelay(TickType_t ticks) {
     CHECK(ticks == pdMS_TO_TICKS(300) || ticks == pdMS_TO_TICKS(30000));
     if (delay_throws) throw std::bad_alloc();
 }
+static bool auto_pair_sampled = false;
+void tk::stack_watch_sample(tk::StackWatch lane) noexcept {
+    CHECK(lane == tk::StackWatch::AutoPair);
+    auto_pair_sampled = true;
+}
 void esp_restart() {
+    CHECK(auto_pair_sampled);
+    auto_pair_sampled = false;
     CHECK(!command_semaphore.held && s_operation_gate.state() == Owner::ConfigRestart);
     ++restarts; if (restart_throws) throw std::bad_alloc();
 }
@@ -142,6 +150,7 @@ public:
 #include "identity_recovery_adapter.generated.hpp"
 
 static void reset() {
+    auto_pair_sampled = false;
     CHECK(!command_semaphore.held);
     new (&s_operation_gate) tk::OtaIdentityOperationGate;
     new (&tk::s_runtime_admission) tk::RuntimeAdmissionGate;

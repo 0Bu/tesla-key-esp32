@@ -246,7 +246,7 @@ for target in $TARGETS; do
     --unsigned-app "$input/tesla-key-esp32.bin" \
     --projected-signed-size "$projected_signed_size" \
     --policy-limit "$APP_POLICY_LIMIT" \
-    --target "$target" > "$diagnostic/size-$target.md" || budget_failed=1
+    --target "$target" > "$diagnostic/size-$target.md"
   target_elapsed_seconds=$((SECONDS - target_started_seconds))
   # Elapsed wall time is useful log evidence but is intentionally not a distributable artifact:
   # embedding it in dist would make otherwise byte-identical builds produce different inventories.

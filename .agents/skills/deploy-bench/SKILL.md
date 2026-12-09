@@ -116,6 +116,10 @@ outside the repo) and exclude any board identified as production, paired, or non
      factory fallback) and verify that the selected app partition contains its first `0x70` bytes
      before reading them for `esp_app_desc_t` magic `0xabcd5432` and
      `project_name == "tesla-key-esp32"`. See the [installer's boot selection](../../../docs/web-installer.mjs).
+     The descriptor identifies the selected boot candidate. After the inspection’s normal hard reset,
+     confirm the running project from the same port’s fresh boot log (an exact ESP-IDF project name
+     of `tesla-key-esp32`). A damaged image can make the bootloader fall back to another slot.
+     If runtime identity is missing or differs, release the port and skip automatic bench acceptance.
   4. If the active firmware is NOT `tesla-key-esp32` (e.g., `daikin-altherma-esp32` or unknown), or
      the header is unreadable, non-ESP32, or `esptool` is unavailable: **never overwrite foreign
      firmware** — write nothing, ensure the board is cleanly booted (`--after hard-reset` if opened),

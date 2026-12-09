@@ -82,15 +82,14 @@ In **Firmware**, click the version to choose **Release** (default) or **Developm
 Click the download icon, confirm the update and wait for reboot. OTA preserves configuration and
 keys. If a channel change, another check or an updated candidate invalidates the offer, check again.
 
-In the USB installer, **Connect** restarts the board to read its chip, layout and firmware. Choose
-the write mode based on the result.
+In the USB installer, **Connect** restarts the board to read its chip, partition table and selected app header. The log shows the **Boot candidate** with its project, version and slot. The bootloader can fall back to another slot if the rest of that image fails validation. Choose the write mode based on the result.
 
 | Mode | Effect |
 |---|---|
 | **Flash** | Updates the bootloader, partition table, app and OTA selector. Preserves WiFi, VIN, MQTT, pairing and sessions on a compatible tesla-key-esp32 layout. If the log reports `Installed firmware unknown`, choose this only for a known tesla-key-esp32 installation. |
 | **Clean flash** | Erases all flash after confirmation. Use for first installation or intentional recovery. Back up NVS before erasing an existing configuration. |
 
-If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. Older layouts with the same NVS and safe selector and app ranges, including those without a coredump partition, can still keep their settings.
+If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. The installer checks the table’s MD5 checksum when present, its end marker, the OTA slot numbering and the flash ranges. Compatible older layouts without a checksum or coredump partition can still keep their settings.
 
 - After an install the log shows `Booted <version>`, or a warning after 20 s.
 - A single authorized port can auto-reconnect and reset the board. After a board reset or with

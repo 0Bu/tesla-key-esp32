@@ -524,10 +524,9 @@ static tk::MqttProbeResult mqtt_probe_connect(const MqttProbeJob& job) {
     const std::string& uri = job.uri;
     const bool tls = tk::mqtt_uri_is_tls(uri);
 
-    // Can we afford a second client beside the live bridge's? INTERNAL largest block, for the
-    // same reason the heap watchdog samples it: mbedTLS's buffers are contiguous internal DRAM
-    // and a plain 8BIT query would report any PSRAM as if it could satisfy them. Refusing here
-    // costs the user a retry; not refusing costs a bad_alloc on the HTTP task.
+    // The bridge retains its client object while paused. Check the INTERNAL largest block
+    // before allocating the temporary client and its TLS buffers. A plain 8BIT query can
+    // include PSRAM, which cannot satisfy these allocations.
     const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (!tk::mqtt_probe_affordable(largest, tls)) {
         ESP_LOGW(TAG, "set_mqtt: broker check skipped — largest block %u < %u needed; not saving",

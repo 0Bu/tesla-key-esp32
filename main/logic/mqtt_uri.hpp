@@ -113,17 +113,12 @@ inline bool mqtt_uri_is_tls(const std::string& uri) {
 // ── save-time pre-flight ────────────────────────────────────────────────────────────────────────
 // What the probe may cost, and when it must refuse to run.
 //
-// WHY THERE IS A MEMORY GATE AT ALL. The probe opens a SECOND mqtt client beside the live bridge's
-// own. On TLS that is a full mbedTLS session — roughly a 16 KB input buffer and a 4 KB output
-// buffer, each ONE contiguous block — on a device whose binding limit is the largest contiguous
-// free block and whose steady state is a few tens of KB. Attempting it on a fragmented heap is not
-// a failed probe, it is a bad_alloc on the HTTP task, which is the exact class of crash this
-// firmware spends the most effort avoiding. So the probe asks first, and a device that cannot
-// afford it answers 503 WITHOUT persisting: the user retries, and nothing was silently half-done.
-//
-// The thresholds are deliberately well above the raw buffer sizes. mbedTLS allocates the handshake
-// scratch, the certificate chain and the parsed CA on top of them, and the number that matters is
-// the LARGEST BLOCK — so a budget that merely equals the sum would still be a coin flip.
+// The worker creates a temporary MQTT client while the bridge's client object remains
+// allocated. It stops the live connection before connecting with the same client ID.
+// On TLS, the input and output buffers each require contiguous INTERNAL memory. The
+// handshake, certificate chain and parsed CA have additional costs. Check the largest
+// available block before allocating the probe so the HTTP request can return 503 and
+// leave the saved configuration intact when memory is tight.
 inline constexpr size_t kMqttProbeHeapTlsB   = kTlsAttemptPolicyFloorB;
 inline constexpr size_t kMqttProbeHeapPlainB = 12u * 1024u;
 
