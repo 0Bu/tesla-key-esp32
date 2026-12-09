@@ -423,6 +423,11 @@ function isChargingActive(v){
   var st=v&&typeof v.status==='string'?v.status:'';
   return st==='Charging'||st==='Starting';
 }
+function chargeStatusKnown(v){
+  var status=v&&v.status;
+  return isChargingActive(v) || status==='Stopped' || status==='Complete' || status==='Disconnected' ||
+    status==='NoPower' || status==='Idle' || status==='NotCharging';
+}
 function chargeValue(label,value,unit){
   var rounded=Math.round(value);
   return '<span class="hmetric"><span class="sr-only">'+esc(label)+' '+rounded+' '+esc(unit)+'</span>'+
@@ -454,7 +459,7 @@ function chargeLimit(v){
 function chargeComplete(v,charging){
   var limit=chargeLimit(v);
   var cur = (v && v.usable_soc!=null) ? v.usable_soc : (v ? v.soc : null);
-  return !charging && !!v && (v.status==='Complete' ||
+  return !charging && chargeStatusKnown(v) && (v.status==='Complete' ||
     (limit!=null && cur!=null && cur>=limit));
 }
 // Only the named gauge button invokes the primary action. The surrounding card is informational.
@@ -556,11 +561,12 @@ function render(s){
     // (the car would only reject a charge_start here as "complete"). See chargeComplete().
     var complete=chargeComplete(v,charging);
     g={mode:charging?'charging':(complete?'complete':'soc'), pct:soc, busy:chgBusy, limit:chargeLimit(v), glyph:(soc==null?'car':null)};
-    head=complete?'Charge complete':(v.status||'Idle');
+    var statusKnown=chargeStatusKnown(v);
+    head=complete?'Charge complete':(statusKnown?v.status:'Charge status unavailable');
     if(soc==null) sub='Battery level not reported yet';
     readings=chargeStats(v,charging)+climateStatus(s.tele&&s.tele.climate);
     if(chgBusy) busyText='Sending command…';
-    else if(!complete){ act=toggleCharge; actLabel=charging?'Stop charging':'Start charging'; }
+    else if(statusKnown && !complete){ act=toggleCharge; actLabel=charging?'Stop charging':'Start charging'; }
   } else if(paired){
     var lsoc=retainedSoc(s.last);
     if(s.link==='awake'){
@@ -794,7 +800,7 @@ function toggleCharge(){
   }
   var vin=state&&state.vin; if(!vin||vin==='UNKNOWN'){ toast('No VIN configured','err'); return; }
   var v=state.vehicle;
-  if(!v) return poll();
+  if(!chargeStatusKnown(v)) return poll();
   var isCharging=isChargingActive(v);
   // belt-and-suspenders: the start button is already disabled when complete, but never fire a
   // pointless charge_start at/above the charge limit even if this is reached another way.

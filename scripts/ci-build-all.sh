@@ -246,7 +246,7 @@ for target in $TARGETS; do
     --unsigned-app "$input/tesla-key-esp32.bin" \
     --projected-signed-size "$projected_signed_size" \
     --policy-limit "$APP_POLICY_LIMIT" \
-    --target "$target" > "$diagnostic/size-$target.md"
+    --target "$target" > "$diagnostic/size-$target.md" || budget_failed=1
   target_elapsed_seconds=$((SECONDS - target_started_seconds))
   # Elapsed wall time is useful log evidence but is intentionally not a distributable artifact:
   # embedding it in dist would make otherwise byte-identical builds produce different inventories.
@@ -258,6 +258,7 @@ done
 # Build and retain diagnostics for every supported target before enforcing reviewed resource
 # maxima. This keeps a failed baseline actionable without weakening the gate or silently skipping
 # later targets. Baseline updates remain explicit repository changes followed by a clean rerun.
+budget_failed=0
 # EXACT_FOUR_TARGETS_BEGIN budget
 for target in $TARGETS; do
   input="_unsigned/$target"
@@ -275,13 +276,14 @@ for target in $TARGETS; do
     --projected-signed-size "$projected_signed_size" \
     --policy-limit "$APP_POLICY_LIMIT" \
     --target "$target" \
-    "${budget_args[@]}" > "$diagnostic/size-$target.md"
+    "${budget_args[@]}" > "$diagnostic/size-$target.md" || budget_failed=1
   python3 scripts/check-stack-usage.py \
     --target "$target" \
     --observed-json "$diagnostic/stack-usage-$target.json" \
-    --baseline scripts/firmware-stack-baseline.json
+    --baseline scripts/firmware-stack-baseline.json || budget_failed=1
 done
 # EXACT_FOUR_TARGETS_END budget
+if (( budget_failed )); then exit 1; fi
 
 if [[ -z "$target_override" ]]; then
 {

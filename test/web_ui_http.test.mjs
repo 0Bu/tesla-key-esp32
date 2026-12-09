@@ -4490,6 +4490,34 @@ test("charge age proves freshness only from elapsed time before the request star
   assert.equal(context.chargeRefreshNeeded, false);
 });
 
+test("charge samples without a known charging status keep battery readings and offer no toggle", async () => {
+  const {context, element} = loadUi();
+  let frame;
+  const commands = [];
+  context.fetch = async url => {
+    if (url.startsWith("/status")) return {ok: true, json: async () => frame};
+    commands.push(url);
+    return {ok: true, status: 200, json: async () => ({response: {result: true}})};
+  };
+  for (const status of [undefined, "", "Unknown", "Calibrating"]) {
+    frame = {vin: "TESTVIN0000000001", paired: true, link: "awake",
+      vehicle: {soc: 80, charge_limit: 80, ...(status === undefined ? {} : {status})}};
+    await context.poll();
+    assert.match(element("hlabel").innerHTML, /Charge status unavailable/);
+    assert.match(element("hicon").innerHTML, /80/);
+    assert.equal(context.heroActFn, null);
+    await context.heroTap();
+    await context.toggleCharge();
+  }
+  assert.deepEqual(commands, []);
+  for (const status of ["Idle", "NotCharging", "Stopped", "Starting", "Charging"]) {
+    frame.vehicle = {status, soc: 40};
+    await context.poll();
+    assert.match(element("hicon").innerHTML,
+      ["Starting", "Charging"].includes(status) ? /Stop charging/ : /Start charging/, status);
+  }
+});
+
 test("an invalid charge limit never suppresses start or displays a completed charge", () => {
   const {context, element} = loadUi();
   for (const limit of [undefined, 0, -1, 101]) {

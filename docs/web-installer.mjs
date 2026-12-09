@@ -923,9 +923,35 @@ export function partitionTableLength(bytes) {
   return undefined;
 }
 
+// A table supplied by the device can describe foreign or damaged flash. Validate the entire
+// map before following even the first selector: neither a role nor its label proves ownership.
+function hasSafeProbeRanges(table, partitions) {
+  const marker = table.subarray(partitions.length * 32, partitions.length * 32 + 32);
+  if (marker.length !== 32 || !(marker.every((byte) => byte === 0xff) ||
+      (littleEndian(marker).getUint16(0, true) === PARTITION_MD5_MAGIC &&
+       marker.subarray(2, 16).every((byte) => byte === 0xff)))) return false;
+  if (!hasCompatibleNvs(partitions)) return false;
+  let previousEnd = FLASH_LAYOUT.nvs.offset;
+  const appSubtypes = new Set();
+  for (const partition of [...partitions].sort((a, b) => a.offset - b.offset)) {
+    const { type, subtype, offset, size } = partition;
+    const end = offset + size;
+    if (!size || offset < previousEnd || end > 0x100000000) return false;
+    previousEnd = end;
+    if (type === PARTITION_TYPE_DATA && subtype === 0 &&
+        (offset !== FLASH_LAYOUT.otadata.offset || size !== FLASH_LAYOUT.otadata.size)) return false;
+    if (type === 0) {
+      if (offset < FLASH_LAYOUT.ota0.offset || offset % 0x10000 !== 0 ||
+          size < APP_HEAD_BYTES || appSubtypes.has(subtype)) return false;
+      appSubtypes.add(subtype);
+    }
+  }
+  return true;
+}
+
 export async function inspectInstalledFirmware(loader, expectedTable, flashSize, guard = () => {}) {
   const limit = flashBytes(flashSize) || MIN_FLASH_BYTES;
-  const tableBytes = expectedTable?.length || MAX_PARTITION_TABLE_BYTES;
+  const tableBytes = MAX_PARTITION_TABLE_BYTES;
   // A read that is skipped or comes back short leaves the installed firmware unknown, never foreign:
   // an unusual flash ID must not push a valid installation into Clean flash.
   const read = async (offset, length) => {
@@ -953,6 +979,17 @@ export async function inspectInstalledFirmware(loader, expectedTable, flashSize,
   const expectedUsed = expectedTable ? partitionTableLength(expectedTable) ?? expectedTable.length : -1;
   const layoutMatches = used === expectedUsed && table.subarray(0, used).every((byte, index) => byte === expectedTable[index]);
   const partitions = parsePartitionTable(table);
+  const unidentified = { layoutMatches: false, nvsMatches: false, firmware: null, slot: "" };
+  if (!partitions.length && table.every((byte) => byte === 0xff)) return unidentified;
+  if (!hasSafeProbeRanges(table, partitions)) return { ...unidentified, unsafeLayout: true };
+  const outside = partitions.find(({ offset, size }) => offset + size > limit);
+  if (outside) {
+    // An unknown flash ID can belong to a larger board. Keep the existing manual choice,
+    // but do not follow the table on the assumption that the board has that capacity.
+    if (!flashBytes(flashSize)) throw errorWithName("FlashReadError",
+      `0x${Math.max(outside.offset, limit).toString(16)} lies beyond the assumed 4MB flash.`);
+    return { ...unidentified, unsafeLayout: true };
+  }
   const otadata = partitions.find((partition) => partition.type === PARTITION_TYPE_DATA && partition.subtype === 0);
   const entries = [];
   if (otadata) {
@@ -1571,6 +1608,7 @@ export function attachWebInstaller({
     }
   };
   const describeInstalled = (installed) => {
+    if (installed?.unsafeLayout) return "Installed: unsupported partition layout; firmware was not inspected";
     const firmware = installed?.firmware;
     const image = firmware?.project ? `${firmware.project} ${firmware.version} (${installed.slot})` : "no app";
     if (configurationKeepable(installed)) return `Installed: ${image}; configuration can be kept`;

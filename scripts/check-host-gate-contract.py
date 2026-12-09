@@ -212,7 +212,7 @@ if name == "python3":
 elif name == "cmake" and "-B" in args:
     build = Path(args[args.index("-B") + 1]); build.mkdir(parents=True, exist_ok=True)
     for target in ("logic_tests", "nvs_storage_tests", "runtime_boundary_tests", "clock_runtime_tests",
-                   "config_commit_tests", "syslog_runtime_tests", "eth_startup_cleanup_tests", "crash_runtime_xtensa_tests", "crash_runtime_riscv_tests", "heap_supervisor_tests", "stack_sample_tests"):
+                   "config_commit_tests", "mqtt_probe_runtime_tests", "syslog_runtime_tests", "eth_startup_cleanup_tests", "crash_runtime_xtensa_tests", "crash_runtime_riscv_tests", "heap_supervisor_tests", "stack_sample_tests"):
         output = build / target
         if target == os.environ["TESLA_FLOW_WATCHED_TARGET"]:
             output.write_text(HEAP_EXECUTABLE_PROGRAM)
@@ -944,8 +944,8 @@ add_test(NAME stack_sample_tests COMMAND stack_sample_tests)"""
                                                '-DCMAKE_C_COMPILER="$CC"',
                                                '-DCMAKE_CXX_COMPILER="$CXX"'))
                 for block in configure_blocks) and
-            '--target logic_tests nvs_storage_tests runtime_boundary_tests clock_runtime_tests config_commit_tests syslog_runtime_tests eth_startup_cleanup_tests crash_runtime_xtensa_tests crash_runtime_riscv_tests heap_supervisor_tests stack_sample_tests' in sanitizers and
-            'for target in logic_tests nvs_storage_tests runtime_boundary_tests clock_runtime_tests config_commit_tests syslog_runtime_tests eth_startup_cleanup_tests crash_runtime_xtensa_tests crash_runtime_riscv_tests heap_supervisor_tests stack_sample_tests; do' in sanitizers,
+            '--target logic_tests nvs_storage_tests runtime_boundary_tests clock_runtime_tests config_commit_tests mqtt_probe_runtime_tests syslog_runtime_tests eth_startup_cleanup_tests crash_runtime_xtensa_tests crash_runtime_riscv_tests heap_supervisor_tests stack_sample_tests' in sanitizers and
+            'for target in logic_tests nvs_storage_tests runtime_boundary_tests clock_runtime_tests config_commit_tests mqtt_probe_runtime_tests syslog_runtime_tests eth_startup_cleanup_tests crash_runtime_xtensa_tests crash_runtime_riscv_tests heap_supervisor_tests stack_sample_tests; do' in sanitizers,
             "config/SDK shell C and C++ sanitizer instrumentation/execution is incomplete")
     require("add_executable(syslog_runtime_tests test_syslog_runtime.cpp" in cmake and
             "COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/generate_syslog_adapters.py" in cmake and

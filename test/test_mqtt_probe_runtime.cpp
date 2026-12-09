@@ -20,7 +20,7 @@ constexpr int pdTRUE = 1, pdPASS = 1, ESP_OK = 0;
 #define ESP_LOGW(...) ((void)0)
 static TickType_t now;
 static int semaphores, starts, stops, probes;
-static bool late, refuse, no_reply, restart_ok = true, stop_ok = true, spawn_ok = true;
+static bool late, refuse, no_reply, slow_cleanup, restart_ok = true, stop_ok = true, spawn_ok = true;
 static int s_client;
 static std::atomic<bool> s_configured{false}, s_connected{false};
 static void (*pending)(void*);
@@ -92,12 +92,17 @@ static int esp_mqtt_client_register_event(ProbeClient* client, esp_mqtt_event_id
     return ESP_OK;
 }
 static int esp_mqtt_client_start(ProbeClient*);
-static int esp_mqtt_client_stop(ProbeClient*) { return ESP_OK; }
+static int esp_mqtt_client_stop(ProbeClient*);
 static int esp_mqtt_client_destroy(ProbeClient* client) { delete client; return ESP_OK; }
 
 #include "mqtt_probe_runtime.generated.hpp"
 
 using Result = tk::MqttProbeResult;
+static int esp_mqtt_client_stop(ProbeClient*) {
+    assert(!s_configured || s_bridge_state.load() == BridgeState::Paused);
+    if (slow_cleanup) now += kMqttProbeWindowMs + 1;
+    return ESP_OK;
+}
 static int esp_mqtt_client_start(ProbeClient* client) {
     assert(!s_configured || s_bridge_state.load() == BridgeState::Paused);
     ++probes;
@@ -138,8 +143,11 @@ int main() {
     no_reply = true;
     assert(mqtt_probe_broker("mqtt://candidate:1883") == Result::Timeout);
     assert(probes == 3 && semaphores == 0 && !mqtt_ha_ready_to_publish());
-    no_reply = false;
-    refuse = false; late = true;
+    no_reply = false; refuse = false; slow_cleanup = true;
+    // CONNACK arrived in time, but the SDK join completed past the request budget.
+    assert(mqtt_probe_broker("mqtt://candidate:1883") == Result::Timeout);
+    assert(probes == 4 && semaphores == 0 && !mqtt_ha_ready_to_publish());
+    slow_cleanup = false; late = true;
     const auto start = now;
     assert(mqtt_probe_broker("mqtt://candidate:1883") == Result::Timeout);
     assert(now - start == kMqttProbeWindowMs && semaphores == 1);

@@ -178,6 +178,7 @@ static void test_wifi_credentials() {
     CHECK(tk::wifi_credentials_error("raw", std::string(64, 'z')) == E::RawPskNotHex);
     std::string nul_ssid("a\0b", 3);
     CHECK(tk::wifi_credentials_error(nul_ssid, "12345678") == E::EmbeddedNul);
+    CHECK(tk::wifi_credentials_error("valid", std::string("12345678\0x", 10)) == E::EmbeddedNul);
 }
 
 static void test_clock_policy() {
@@ -7447,7 +7448,7 @@ static void test_wifi_rollback() {
     CHECK(!resumed.observe(260, 200, true, tk::DiscoClass::Auth));
     CHECK(!resumed.observe(300, 300, false, tk::DiscoClass::ApAbsent));
     CHECK(!resumed.observe(475, 475, false, tk::DiscoClass::ApAbsent)); // unseen wired flap
-    CHECK(!resumed.observe(625, 475, false, tk::DiscoClass::ApAbsent));
+    CHECK(!resumed.observe(654, 475, false, tk::DiscoClass::ApAbsent)); // last sample at 179s
     CHECK(resumed.observe(655, 475, false, tk::DiscoClass::ApAbsent));
 
     // Late Ethernet takeover during a WiFi rollback trial pauses WiFi retries; never judge stale

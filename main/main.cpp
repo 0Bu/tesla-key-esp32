@@ -278,9 +278,10 @@ bool wifi_credentials_proven(const ConfigBlob& stored) noexcept {
 }
 
 static bool deferred_wifi_rollback_due() {
+    const bool wired = net_kind() == NetLink::Eth;
     const auto loss_s = net_ethernet_last_loss_s();
     const auto now_s = static_cast<uint32_t>(esp_timer_get_time() / 1000000);
-    return s_deferred_window.observe(now_s, loss_s, net_kind() == NetLink::Eth,
+    return s_deferred_window.observe(now_s, loss_s, wired,
                                      net_wifi_disconnect_class());
 }
 
@@ -924,7 +925,7 @@ extern "C" void app_main() {
     // fallback to the setup portal so the user can reconfigure it.
     const tk::WifiStartResult wifi_start = on_wire
         ? tk::WifiStartResult::DeferredToEthernet
-        : tk::net_start_wifi(ssid.c_str(), password.c_str(), cfg_blob.wifi_rollback_active);
+        : tk::net_start_wifi(ssid, password, cfg_blob.wifi_rollback_active);
     const bool wifi_proven = !on_wire && wifi_start == tk::WifiStartResult::Connected;
     bool rollback_unpersisted = false;
     if (!on_wire && !wifi_proven) {

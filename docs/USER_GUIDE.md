@@ -90,6 +90,8 @@ the write mode based on the result.
 | **Flash** | Updates the bootloader, partition table, app and OTA selector. Preserves WiFi, VIN, MQTT, pairing and sessions on a compatible tesla-key-esp32 layout. If the log reports `Installed firmware unknown`, choose this only for a known tesla-key-esp32 installation. |
 | **Clean flash** | Erases all flash after confirmation. Use for first installation or intentional recovery. Back up NVS before erasing an existing configuration. |
 
+If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. Older layouts with the same NVS and safe selector and app ranges, including those without a coredump partition, can still keep their settings.
+
 - After an install the log shows `Booted <version>`, or a warning after 20 s.
 - A single authorized port can auto-reconnect and reset the board. After a board reset or with
   several authorized ports, follow the log's prompt to click **Connect**.
@@ -173,7 +175,8 @@ Failed or timed-out UI polls retain the last values and clear on the next succes
 actions from the button inside the gauge; tapping the surrounding card does nothing. Bottom lines
 show reported charging current/power; the snowflake reflects the last climate, preconditioning,
 overheat-protection or defrost state (possibly cached); the grey ring shows the last charge level
-while parked, asleep or waking.
+while parked, asleep or waking. If the car reports a charge level with a missing or unknown charging state,
+the gauge still shows the level and disables the charge action until the state is known.
 
 **Pairing paused** indicates a local storage or identity-recovery block; storage checks and
 saved-key cleanup retry automatically. If an automatic first-time key save cannot be immediately

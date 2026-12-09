@@ -354,7 +354,8 @@ def compare(frames: FrameInventory, baseline: dict[str, Any] | None = None) -> l
         expected_reviewed = expected[name]
         if set(actual_reviewed) != set(expected_reviewed):
             missing = sorted(set(expected_reviewed) - set(actual_reviewed))
-            unexpected = sorted(set(actual_reviewed) - set(expected_reviewed))
+            unexpected = {identity: actual_reviewed[identity].bytes
+                          for identity in sorted(set(actual_reviewed) - set(expected_reviewed))}
             failures.append(
                 f"{name} reviewed stack-frame set drifted: missing={missing} unexpected={unexpected}"
             )
@@ -451,7 +452,7 @@ def self_test() -> None:
             encoding="utf-8",
         )
         added = collect(stack)
-        assert any("unexpected=" in failure and "new_large" in failure
+        assert any("unexpected=" in failure and "new_large" in failure and "300" in failure
                    for failure in compare(added, baseline_target))
 
         # Repeated compiler names are retained as distinct deterministic occurrences.

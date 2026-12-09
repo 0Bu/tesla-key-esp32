@@ -1327,6 +1327,20 @@ static void test_wifi_rollback_status_cache(NvsStorageAdapter& storage) {
         auto proven_cb = +[](const tk::ConfigBlob& loaded) -> bool {
             return wifi_proven_flag && tk::wifi_credentials_match(loaded, "NetB", "pass-b-123");
         };
+        // A failed /set_wifi save can expose its new blob immediately. The old lease
+        // belongs to the previous password, even if the new pair kept the same SSID.
+        auto untried = deferred;
+        untried.wifi_pass = "untried-password";
+        next_set_blob_error = ESP_FAIL;
+        CHECK(!tk::cfg_save(storage, untried));
+        const auto unconfirmed = last_blob_written;
+        script_blob_reads({{ESP_OK, unconfirmed.size(), {}}, {ESP_OK, unconfirmed.size(), unconfirmed}});
+        wifi_proven_flag = true;
+        CHECK(tk::cfg_update_ota_channel(storage, 1, proven_cb) == tk::ConfigUpdateResult::Saved);
+        tk::ConfigBlob after_ota;
+        CHECK(tk::config_blob_decode(last_blob_written.data(), last_blob_written.size(), after_ota));
+        CHECK(after_ota.wifi_rollback_active && after_ota.wifi_ssid_backup == "NetA");
+        CHECK(after_ota.wifi_pass == "untried-password" && after_ota.wifi_pass_backup == "pass-a-123");
         wifi_proven_flag = false;
         script_blob_reads({{ESP_OK, staged_blob.size(), {}},
                            {ESP_OK, staged_blob.size(), staged_blob}});

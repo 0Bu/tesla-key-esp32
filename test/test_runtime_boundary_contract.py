@@ -2076,14 +2076,14 @@ def require_telemetry_poll_schedule(telemetry_source: str) -> None:
         if selector and f"CarServer_GetVehicleData_{selector}_tag" not in tail:
             raise AssertionError(f"{domain} requests the wrong protobuf selector")
     enqueue = scrub_cpp(function_body_in(telemetry_source, "enqueue_background_poll_"))
-    for rejection in ("if (cmd_in_flight_.load()) return false;", "if (!command_identity_ready_()) return false;",
-                      "if (command_runner_.is_queue_full()) return false;"):
+    for rejection in ("if (cmd_in_flight_.load()) return 0;", "if (!command_identity_ready_()) return 0;",
+                      "if (command_runner_.is_queue_full()) return 0;"):
         if rejection not in enqueue:
             raise AssertionError("background admission must report identity/queue refusal")
     if "tk::WakePolicy::NoWakeSkip, 10000" not in enqueue:
         raise AssertionError("background telemetry must retain NO_WAKE_SKIP and its bounded expiry")
     admitted = re.search(r"if \(cmd_id > 0\)\s*\{(.*?)\}", enqueue, re.DOTALL)
-    if not admitted or "return true;" not in admitted.group(1) or not re.search(r"return false;\s*\}$", enqueue):
+    if not admitted or "return cmd_id;" not in admitted.group(1) or not re.search(r"return 0;\s*\}$", enqueue):
         raise AssertionError("background admission must report success only for a queued command")
 
 
@@ -3856,6 +3856,9 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
                    "net_boot_require(err, failed_component);")
 
     wifi = function_body_in(net_source, "net_start_wifi")
+    require_before("validate complete stored credentials before copying to IDF fields", wifi,
+                   "tk::wifi_credentials_error(ssid, password);",
+                   "memcpy(wifi_cfg.sta.password, password.data(), password.size());")
     for token in (
         'if (!s_wifi_events.load()) boot_fatal("WiFi event group");',
         'const esp_netif_config_t sta_config = ESP_NETIF_DEFAULT_WIFI_STA();',
@@ -3983,7 +3986,7 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
     if boot.count("provisioning_run_with_retry(config_store);") != 2:
         raise AssertionError("the boot must recover both missing-WiFi Ethernet and stored-WiFi failures")
     wired_start = boot.find("if (!on_wire && ssid.empty()) {")
-    wifi_start = boot.find("const tk::WifiStartResult wifi_start = on_wire ? tk::WifiStartResult::DeferredToEthernet : tk::net_start_wifi(ssid.c_str(), password.c_str(), cfg_blob.wifi_rollback_active);")
+    wifi_start = boot.find("const tk::WifiStartResult wifi_start = on_wire ? tk::WifiStartResult::DeferredToEthernet : tk::net_start_wifi(ssid, password, cfg_blob.wifi_rollback_active);")
     wired_recovery = boot[wired_start:wifi_start]
     for token in ("provisioning_run_with_retry(config_store);", "on_wire = tk::net_kind() == tk::NetLink::Eth;"):
         if wired_start < 0 or token not in wired_recovery:

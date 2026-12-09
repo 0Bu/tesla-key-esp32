@@ -103,7 +103,8 @@ static const esp_app_desc_t* esp_app_get_description() { static const esp_app_de
 static uint32_t esp_random() { static uint32_t calls=0; return ++calls; }
 #define pdMS_TO_TICKS(x) (x)
 constexpr int SHUT_RD=0;
-static void vTaskDelay(int) noexcept {}
+static int one_tick_delays = 0;
+static void vTaskDelay(int ticks) noexcept { if (ticks == 1) ++one_tick_delays; }
 static void esp_restart();
 static int httpd_req_to_sockfd(httpd_req_t*) noexcept { return 0; }
 static int shutdown(int,int) noexcept { ++body_retirements; return 0; }
@@ -801,7 +802,7 @@ int main() {
         for (bool proven : {false, true}) {
             reset(handler);
             wifi_ever_up_stub = proven;
-            if (handler == handle_set_ota) ota_update_busy_remaining = 2;
+            if (handler == handle_set_ota) { ota_update_busy_remaining = 2; one_tick_delays = 0; }
             stored.wifi_ssid = "net-b"; stored.wifi_pass = "pass-b-123";
             stored.wifi_ssid_backup = "net-a"; stored.wifi_pass_backup = "pass-a-123";
             stored.wifi_rollback_active = true;
@@ -814,7 +815,7 @@ int main() {
             CHECK(captured_cfg.wifi_rollback_active == !proven);
             CHECK(captured_cfg.wifi_ssid_backup == (proven ? "" : "net-a"));
             CHECK(captured_cfg.wifi_pass_backup == (proven ? "" : "pass-a-123"));
-            if (handler == handle_set_ota) CHECK(ota_update_busy_remaining == 0);
+            if (handler == handle_set_ota) CHECK(ota_update_busy_remaining == 0 && one_tick_delays == 2);
         }
     }
     // If an unconfirmed save is visible this boot, only the previous pair has proved a lease.
@@ -833,8 +834,10 @@ int main() {
     {
         reset(handle_set_ota);
         ota_update_busy_remaining = 10;
+        one_tick_delays = 0;
         req.input = "{\"channel\":\"dev\"}";
         CHECK(handle_all(&req) == 0 && response_status == 409 && saves == 0);
+        CHECK(one_tick_delays == 4);
     }
     // Busy config_restart lease must reject /set_mqtt with HTTP 409 BEFORE dialing mqtt_probe_broker().
     {

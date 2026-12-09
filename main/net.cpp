@@ -313,11 +313,7 @@ static void wifi_event_handler(void*, esp_event_base_t base, int32_t event_id, v
     }
 }
 
-WifiStartResult net_start_wifi(const char* ssid, const char* password, bool rollback_pending) {
-    if (!ssid || !password) {
-        ESP_LOGE(TAG, "WiFi credentials missing");
-        return WifiStartResult::Failed;
-    }
+WifiStartResult net_start_wifi(const std::string& ssid, const std::string& password, bool rollback_pending) {
     const tk::WifiCredentialError credential_error =
         tk::wifi_credentials_error(ssid, password);
     if (credential_error != tk::WifiCredentialError::None) {
@@ -356,24 +352,12 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
         "WiFi IP-lost handler registration");
 
     wifi_config_t wifi_cfg{};
-    const size_t ssid_len = strlen(ssid);
-    if (ssid_len == sizeof(wifi_cfg.sta.ssid)) {
-        // Like the password field, ESP-IDF stores the maximum-length value in the full fixed
-        // array without a terminator. A size-1 strncpy would silently turn a valid 32-byte SSID
-        // into a different 31-byte network name.
-        memcpy(wifi_cfg.sta.ssid, ssid, sizeof(wifi_cfg.sta.ssid));
-    } else {
-        strncpy((char*)wifi_cfg.sta.ssid, ssid, sizeof(wifi_cfg.sta.ssid) - 1);
-    }
-    const size_t password_len = strlen(password);
-    if (password_len == sizeof(wifi_cfg.sta.password)) {
-        // ESP-IDF accepts a 64-hex raw PSK in the full fixed-width field; it is intentionally
-        // not NUL-terminated. Validation before persistence guarantees all 64 bytes are hex.
-        memcpy(wifi_cfg.sta.password, password, sizeof(wifi_cfg.sta.password));
-    } else {
-        strncpy((char*)wifi_cfg.sta.password, password, sizeof(wifi_cfg.sta.password) - 1);
-    }
-    wifi_cfg.sta.threshold.authmode = password_len == 0 ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    // The validator checks the complete stored strings. Maximum-width SSIDs and raw
+    // PSKs fill their field; shorter inputs keep the terminator from zero-initialization.
+    static_assert(sizeof(wifi_cfg.sta.ssid) == 32 && sizeof(wifi_cfg.sta.password) == 64);
+    memcpy(wifi_cfg.sta.ssid, ssid.data(), ssid.size());
+    memcpy(wifi_cfg.sta.password, password.data(), password.size());
+    wifi_cfg.sta.threshold.authmode = password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
     // Pick the STRONGEST AP for the SSID, not the first one heard. The default WIFI_FAST_SCAN
     // stops at the first matching BSSID (channel-order/timing dependent), so on a multi-AP
     // network this device — stationary near the car — would latch onto whatever answers first,
@@ -410,7 +394,7 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
             pdMS_TO_TICKS(tk::kWifiBootWindowS * 1000));
 
         if (bits & WIFI_CONNECTED_BIT) {
-            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid);
+            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid.c_str());
             return WifiStartResult::Connected;
         }
         if (s_eth_lease.load()) {
@@ -438,7 +422,7 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
             WIFI_CONNECTED_BIT | WIFI_ETH_UP_BIT, pdFALSE, pdFALSE,
             pdMS_TO_TICKS(tk::kWifiBootWindowS * 1000));
         if (bits & WIFI_CONNECTED_BIT) {
-            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid);
+            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid.c_str());
             return WifiStartResult::Connected;
         }
         if (s_eth_lease.load()) {

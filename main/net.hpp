@@ -5,6 +5,7 @@
 #include "logic/wifi_rollback.hpp"
 
 #include <optional>
+#include <string>
 
 // The firmware's ONE network-transport seam. Everything above it — the HTTP server, MQTT,
 // Syslog, mDNS, SNTP and OTA — asks these questions and never touches
@@ -59,7 +60,7 @@ bool net_eth_started();
 // Returns Connected once a WiFi IP arrived, DeferredToEthernet if Ethernet took the link during
 // the probe (trial inconclusive; keep any rollback backup), or Failed when the boot window (or
 // reason-aware rollback deadline) elapsed without a lease.
-WifiStartResult net_start_wifi(const char* ssid, const char* password, bool rollback_pending);
+WifiStartResult net_start_wifi(const std::string& ssid, const std::string& password, bool rollback_pending);
 
 // Disarm the running WiFi station's automatic reconnect callbacks before switching the already-
 // initialized WiFi driver to the terminal AP-only setup portal (unpersisted rollback fallback).

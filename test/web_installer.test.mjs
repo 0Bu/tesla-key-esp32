@@ -503,6 +503,52 @@ test("installed firmware inspection follows the ESP-IDF partition, otadata and a
   assert.equal((await inspectInstalledFirmware(loader, PARTITION_TABLE, "")).slot, "ota_1", "an undetected size reads within 4 MB");
 });
 
+test("USB inspection follows only complete, exclusive partition ranges", async () => {
+  const rows = partitionRows();
+  const change = (name, offset, size) => rows.map((row) =>
+    row[0] === name ? [...row.slice(0, 3), offset, size] : row);
+  const badEnd = Buffer.from(PARTITION_TABLE);
+  badEnd.writeUInt16LE(0x1234, rows.length * 32);
+  // Fill all 96 rows with disjoint ranges so only the missing end marker makes this invalid.
+  const truncated = partitionTableBytes([...change("ota_1", 0x210000, 0x190000),
+    ...Array.from({ length: 96 - rows.length }, (_, i) =>
+      [`data${i}`, "data", "phy", 0x3a0000 + i * 0x1000, 0x1000])]);
+  for (const [label, table] of [
+    ["selector pointing into NVS", partitionTableBytes(change("otadata", 0x9000, 0x2000))],
+    ["second selector record outside its partition", partitionTableBytes(change("otadata", 0xf000, 0x1000))],
+    ["relocated selector", partitionTableBytes(change("otadata", 0x1e000, 0x2000))],
+    ["app in protected storage", partitionTableBytes(change("ota_0", 0x9000, 0x70))],
+    ["truncated app header", partitionTableBytes(change("ota_0", 0x20000, 0x60))],
+    ["second NVS overlaps app", partitionTableBytes([...rows, ["private", "data", "nvs", 0x210000, 0x1000]])],
+    ["ambiguous app subtype", partitionTableBytes(rows.map((row) => row[0] === "ota_1" ?
+      [row[0], row[1], "ota_0", ...row.slice(3)] : row))],
+    ["range past known capacity", partitionTableBytes(change("ota_1", 0x210000, 0x200000))],
+    ["malformed terminator", badEnd], ["no table terminator", truncated],
+    ["moved NVS", partitionTableBytes(change("nvs", 0x9000, 0x5000))]
+  ]) {
+    const flash = flashImage({ 0x8000: table, 0x20000: appHead(), 0x210000: appHead() });
+    const reads = [];
+    const installed = await inspectInstalledFirmware({ async readFlash(offset, length) {
+      reads.push([offset, length]);
+      return flash(offset, length);
+    } }, PARTITION_TABLE, "4MB");
+    assert.equal(installed.unsafeLayout, true, label);
+    assert.equal(configurationKeepable(installed), false, label);
+    assert.ok(reads.length && reads.every(([offset, length]) => offset >= 0x8000 && offset + length <= 0x8c00),
+      `${label}: table-only reads, including before selector inspection`);
+  }
+
+  const flash = flashImage({ 0x8000: OLDER_TABLE, 0xf000: otadataEntry(2), 0x210000: appHead() });
+  const reads = [];
+  const installed = await inspectInstalledFirmware({ async readFlash(offset, length) {
+    reads.push([offset, length]);
+    return flash(offset, length);
+  } }, PARTITION_TABLE, "4MB");
+  assert.equal(configurationKeepable(installed), true);
+  assert.equal(installed.slot, "ota_1");
+  assert.deepEqual(reads, [[0x8000, 0x100], [0xf000, 32], [0x10000, 32], [0x210000, 0x70]]);
+});
+
 test("Flash keeps the configuration only for this firmware on an nvs-compatible layout", () => {
   const rows = partitionRows();
   const moved = partitionTableBytes(rows.map((row) => row[0] === "nvs" ? [...row.slice(0, 3), "0x9000", "0x5000"] : row));
@@ -1394,12 +1440,17 @@ test("the subtitle shows version, channel and source commit once the offer is ve
   assert.equal(release.fixture.seen.length, 5, "the manifest and the four offered partition tables");
 });
 
-test("other firmware, a moved nvs or an erased chip offer only Clean flash", async (t) => {
+test("foreign firmware, incompatible layouts and erased chips offer only Clean flash", async (t) => {
   const moved = partitionTableBytes(partitionRows().map((row) => row[0] === "nvs" ? [...row.slice(0, 3), "0x9000", "0x5000"] : row));
   for (const [name, flash, installed] of [
     ["other firmware", flashImage({ 0x8000: PARTITION_TABLE, 0x20000: appHead("micropython", "v1.24.1") }),
       "micropython v1.24.1 \\(ota_0\\); other firmware"],
-    ["moved nvs", flashImage({ 0x8000: moved, 0x20000: appHead() }), "tesla-key-esp32 1\\.6\\.2 \\(ota_0\\); NVS layout differs"],
+    ["moved nvs", flashImage({ 0x8000: moved, 0x20000: appHead() }), "unsupported partition layout; firmware was not inspected"],
+    ["overlapping selector", (offset, length) => {
+      assert.ok(offset >= 0x8000 && offset + length <= 0x8c00, "only partition-table reads before Clean flash");
+      const rows = [...partitionRows(), ["private", "data", "nvs", 0x10000, 0x1000]];
+      return flashImage({ 0x8000: partitionTableBytes(rows) })(offset, length);
+    }, "unsupported partition layout; firmware was not inspected"],
     ["erased chip", flashImage({}), "no app; NVS layout differs"]
   ]) {
     await t.test(name, async (st) => {
