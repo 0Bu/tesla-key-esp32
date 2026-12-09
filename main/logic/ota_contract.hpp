@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -14,6 +15,32 @@ namespace tk {
 
 inline constexpr std::size_t kOtaVersionMaxBytes = 31;
 inline constexpr std::size_t kOtaManifestMaxBytes = 8192;
+
+// Same numeric IDF release tags accepted by the USB compatibility checker: vM.m[.p].
+using OtaIdfVersion = std::array<uint16_t, 3>;
+inline std::optional<OtaIdfVersion> ota_idf_version(std::string_view text) noexcept {
+    if (text.empty() || text.front() != 'v') return {};
+    text.remove_prefix(1);
+    OtaIdfVersion version{};
+    for (size_t component = 0; component < version.size(); ++component) {
+        const auto separator = text.find('.');
+        const auto digits = text.substr(0, separator);
+        if (digits.empty() || digits.size() > 5) return {};
+        unsigned value = 0;
+        for (char digit : digits) {
+            if (digit < '0' || digit > '9') return {};
+            value = value * 10 + static_cast<unsigned>(digit - '0');
+        }
+        if (value > UINT16_MAX) return {};
+        version[component] = static_cast<uint16_t>(value);
+        if (separator == text.npos) {
+            if (component == 0) return {};
+            return version;
+        }
+        text.remove_prefix(separator + 1);
+    }
+    return {};
+}
 
 // Round any positive pause duration up to at least one RTOS tick so sub-tick delays (e.g. 1 ms at
 // 100 Hz) block and yield the CPU to lower-priority tasks on single-core targets (C3/C6).

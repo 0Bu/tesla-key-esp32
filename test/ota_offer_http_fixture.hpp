@@ -47,18 +47,18 @@ namespace tk {
 static bool cfg_load_for_update(PassiveConfigStore&,ConfigBlob& out){
  out=fixture::stored_config;return true;
 }
-static bool net_wifi_ever_up(){return false;}
+static bool wifi_credentials_proven(const ConfigBlob&){return false;}
 static bool cfg_save(PassiveConfigStore&,const ConfigBlob& cfg){
  ++fixture::config_saves;if(!fixture::config_save_ok)return false;
  fixture::stored_config=cfg;return true;
 }
 enum class ConfigUpdateResult : uint8_t { Saved, Busy, Error };
-static ConfigUpdateResult cfg_update_ota_channel(PassiveConfigStore& store,uint8_t ota_channel,bool (*wifi_proven_fn)()){
+static ConfigUpdateResult cfg_update_ota_channel(PassiveConfigStore& store,uint8_t ota_channel,bool (*wifi_proven_fn)(const ConfigBlob&)){
  ConfigBlob loaded;
  if(!cfg_load_for_update(store,loaded)) return ConfigUpdateResult::Error;
  loaded.ota_channel=ota_channel;
  loaded.has_ota=true;
- if(wifi_proven_fn) (void)clear_proven_wifi_trial(loaded,wifi_proven_fn(),false);
+ if(wifi_proven_fn) (void)clear_proven_wifi_trial(loaded,wifi_proven_fn(loaded),false);
  return cfg_save(store,loaded)?ConfigUpdateResult::Saved:ConfigUpdateResult::Error;
 }
 }

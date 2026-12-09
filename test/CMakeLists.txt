@@ -120,6 +120,17 @@ if(Python3_Interpreter_FOUND)
                    ${CMAKE_CURRENT_BINARY_DIR}/clock_adapters.generated.hpp)
     target_include_directories(clock_runtime_tests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../main ${CMAKE_CURRENT_SOURCE_DIR}/stubs ${CMAKE_CURRENT_BINARY_DIR})
+    add_custom_command(
+        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/mqtt_probe_runtime.generated.hpp
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/generate_mqtt_probe_adapter.py
+                ${CMAKE_CURRENT_BINARY_DIR}/mqtt_probe_runtime.generated.hpp
+        DEPENDS generate_mqtt_probe_adapter.py ../main/http_config.cpp ../main/mqtt_ha.cpp
+        VERBATIM)
+    add_executable(mqtt_probe_runtime_tests test_mqtt_probe_runtime.cpp
+                   ${CMAKE_CURRENT_BINARY_DIR}/mqtt_probe_runtime.generated.hpp)
+    target_include_directories(mqtt_probe_runtime_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../main ${CMAKE_CURRENT_BINARY_DIR})
+    add_test(NAME mqtt_probe_runtime_tests COMMAND mqtt_probe_runtime_tests)
     add_test(NAME clock_runtime_tests COMMAND clock_runtime_tests)
     add_test(NAME runtime_boundary_contract
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_runtime_boundary_contract.py)

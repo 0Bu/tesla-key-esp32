@@ -25,6 +25,11 @@ class NvsStorageAdapter;
 // false return must NOT stop boot; the primary BLE/HTTP proxy runs on regardless.
 bool mqtt_ha_start(VehicleController& vehicle, NvsStorageAdapter& config_store);
 
+// The transient probe exclusively borrows the SDK client ID. Its worker resumes the
+// existing client after the probe has retired, including failed and timed-out probes.
+bool mqtt_ha_pause_for_probe() noexcept;
+void mqtt_ha_resume_after_probe() noexcept;
+
 // Status accessors for GET /status (the web-UI "Connection" block).
 bool        mqtt_ha_configured();  // a broker URI is set (bridge enabled)
 bool        mqtt_ha_connected();   // a live MQTT session is up

@@ -29,6 +29,8 @@
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
 #include "esp_wifi.h"
+#include "esp_wifi_default.h"
+#include "esp_netif_defaults.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -126,6 +128,11 @@ static std::atomic<bool> s_wifi_ever_up{false};
 // while a healthy WiFi lease was still in hand.
 static std::atomic<bool> s_wifi_lease{false};
 static std::atomic<bool> s_eth_lease{false};
+static std::atomic<uint32_t> s_eth_last_loss_s{0};
+// The reason code of the most recent WIFI_EVENT_STA_DISCONNECTED. Written on the event task,
+// read by the boot window below — atomic, because the credential-rollback decision reads it
+// while associations are still churning. 0 = nothing has failed yet.
+static std::atomic<int> s_last_disco_reason{0};
 // Two 16-bit generations share one lock-free 32-bit atomic. Narrow atomic fetch_add can pull
 // in a runtime helper and consume static RAM on C3; the lane update avoids cross-lane carry.
 // A wrap could alias previous proof only after 65,536 link events without an effective sample.
@@ -194,7 +201,15 @@ static void link_up(NetLink kind) {
 
 static void link_down(NetLink kind) {
     advance_lease_generation(kind);
-    if (kind == NetLink::Eth) s_eth_lease.store(false); else s_wifi_lease.store(false);
+    if (kind == NetLink::Eth) {
+        if (s_eth_lease.load()) {
+            s_eth_last_loss_s.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000));
+            s_last_disco_reason.store(0);
+        }
+        s_eth_lease.store(false);
+    } else {
+        s_wifi_lease.store(false);
+    }
     recompute_link();
 }
 
@@ -204,7 +219,8 @@ void net_init() {
     // Both are idempotent-by-error: provisioning_run() may already have created them on the
     // setup-AP path, and ESP_ERR_INVALID_STATE means exactly "already done".
     const char* failed_component = nullptr;
-    net_boot_require(net_init_substrate(&failed_component), failed_component);
+    const esp_err_t err = net_init_substrate(&failed_component);
+    net_boot_require(err, failed_component);
 }
 
 // ── WiFi station ──────────────────────────────────────────────────────────────
@@ -222,10 +238,6 @@ static esp_event_handler_instance_t s_wifi_ev_handle = nullptr;
 static esp_event_handler_instance_t s_ip_got_handle  = nullptr;
 static esp_event_handler_instance_t s_ip_lost_handle = nullptr;
 
-// The reason code of the most recent WIFI_EVENT_STA_DISCONNECTED. Written on the event task,
-// read by the boot window below — atomic, because the credential-rollback decision reads it
-// while associations are still churning. 0 = nothing has failed yet.
-static std::atomic<int> s_last_disco_reason{0};
 static std::atomic<bool> s_rollback_active{false};
 // Set once net_start_wifi() has the station running. Rejected credentials return before the
 // driver exists, and the retrying setup portal (provisioning.cpp) can only join a running one.
@@ -303,11 +315,7 @@ static void wifi_event_handler(void*, esp_event_base_t base, int32_t event_id, v
     }
 }
 
-WifiStartResult net_start_wifi(const char* ssid, const char* password, bool rollback_pending) {
-    if (!ssid || !password) {
-        ESP_LOGE(TAG, "WiFi credentials missing");
-        return WifiStartResult::Failed;
-    }
+WifiStartResult net_start_wifi(const std::string& ssid, const std::string& password, bool rollback_pending) {
     const tk::WifiCredentialError credential_error =
         tk::wifi_credentials_error(ssid, password);
     if (credential_error != tk::WifiCredentialError::None) {
@@ -320,8 +328,11 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
     s_sta_disarmed.store(false);
 
     net_init();
-    s_sta_netif = esp_netif_create_default_wifi_sta();
+    const esp_netif_config_t sta_config = ESP_NETIF_DEFAULT_WIFI_STA();
+    s_sta_netif = esp_netif_new(&sta_config);
     if (!s_sta_netif) boot_fatal("WiFi station netif");
+    net_boot_require(esp_netif_attach_wifi_station(s_sta_netif), "WiFi station netif");
+    net_boot_require(esp_wifi_set_default_wifi_sta_handlers(), "WiFi station netif");
 
     // DHCP client hostname: set BEFORE the lease is requested so the router can register it in
     // its local DNS. Setting it later (at mDNS init, after WiFi is up) is too late — the DHCP
@@ -343,24 +354,12 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
         "WiFi IP-lost handler registration");
 
     wifi_config_t wifi_cfg{};
-    const size_t ssid_len = strlen(ssid);
-    if (ssid_len == sizeof(wifi_cfg.sta.ssid)) {
-        // Like the password field, ESP-IDF stores the maximum-length value in the full fixed
-        // array without a terminator. A size-1 strncpy would silently turn a valid 32-byte SSID
-        // into a different 31-byte network name.
-        memcpy(wifi_cfg.sta.ssid, ssid, sizeof(wifi_cfg.sta.ssid));
-    } else {
-        strncpy((char*)wifi_cfg.sta.ssid, ssid, sizeof(wifi_cfg.sta.ssid) - 1);
-    }
-    const size_t password_len = strlen(password);
-    if (password_len == sizeof(wifi_cfg.sta.password)) {
-        // ESP-IDF accepts a 64-hex raw PSK in the full fixed-width field; it is intentionally
-        // not NUL-terminated. Validation before persistence guarantees all 64 bytes are hex.
-        memcpy(wifi_cfg.sta.password, password, sizeof(wifi_cfg.sta.password));
-    } else {
-        strncpy((char*)wifi_cfg.sta.password, password, sizeof(wifi_cfg.sta.password) - 1);
-    }
-    wifi_cfg.sta.threshold.authmode = password_len == 0 ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    // The validator checks the complete stored strings. Maximum-width SSIDs and raw
+    // PSKs fill their field; shorter inputs keep the terminator from zero-initialization.
+    static_assert(sizeof(wifi_cfg.sta.ssid) == 32 && sizeof(wifi_cfg.sta.password) == 64);
+    memcpy(wifi_cfg.sta.ssid, ssid.data(), ssid.size());
+    memcpy(wifi_cfg.sta.password, password.data(), password.size());
+    wifi_cfg.sta.threshold.authmode = password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
     // Pick the STRONGEST AP for the SSID, not the first one heard. The default WIFI_FAST_SCAN
     // stops at the first matching BSSID (channel-order/timing dependent), so on a multi-AP
     // network this device — stationary near the car — would latch onto whatever answers first,
@@ -397,7 +396,7 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
             pdMS_TO_TICKS(tk::kWifiBootWindowS * 1000));
 
         if (bits & WIFI_CONNECTED_BIT) {
-            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid);
+            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid.c_str());
             return WifiStartResult::Connected;
         }
         if (s_eth_lease.load()) {
@@ -425,7 +424,7 @@ WifiStartResult net_start_wifi(const char* ssid, const char* password, bool roll
             WIFI_CONNECTED_BIT | WIFI_ETH_UP_BIT, pdFALSE, pdFALSE,
             pdMS_TO_TICKS(tk::kWifiBootWindowS * 1000));
         if (bits & WIFI_CONNECTED_BIT) {
-            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid);
+            ESP_LOGI(TAG, "WiFi connected to '%s'", ssid.c_str());
             return WifiStartResult::Connected;
         }
         if (s_eth_lease.load()) {
@@ -463,6 +462,9 @@ void net_wifi_retry_station() {
 
 bool net_wifi_station_started() { return s_sta_started.load(); }
 bool net_wifi_ever_up()         { return s_wifi_ever_up.load(); }
+
+uint32_t net_ethernet_last_loss_s() { return s_eth_last_loss_s.load(); }
+DiscoClass net_wifi_disconnect_class() { return disco_class(s_last_disco_reason.load()); }
 
 void net_wifi_enable_runtime_retry() {
     s_wifi_runtime_retry.store(true);

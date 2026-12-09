@@ -95,6 +95,22 @@ class Exchange(unittest.TestCase):
             self.assertNotIn('/dev/',result_path.read_text())
             self.assertNotIn('synthetic',result_path.read_text())
 
+    def test_repair_encoder_service_targets(self):
+        encoder = load('synthetic_encoder', HOST.parent / 'encode_request.py')
+        config = dict(wifi_ssid='', wifi_pass='', vin='A' * 17, mqtt_uri='', syslog_uri='', ota_channel=0)
+        for key, good, bad in (
+            ('mqtt_uri', ('', 'MQTTS://user:pass@broker:8883', 'broker:1'),
+             ('broker', 'broker:0', 'broker:65536', 'https://broker:8883', 'bad host:1')),
+            ('syslog_uri', ('', 'logger', 'logger:65535'),
+             ('logger:', 'logger:65536', 'log/path', 'udp://logger:514', 'a:b:514')),
+        ):
+            for value in good:
+                with self.subTest(key=key, value=value):
+                    self.assertTrue(encoder.blob({**config, key: value}))
+            for value in bad:
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    encoder.blob({**config, key: value})
+
     def test_actual_exchange_boundaries(self):
         # Keep all seven V2 cases, then exercise attempted/partial/throwing/lost/terminal writes
         # with close failure, plus open, persistence and diagnostic failures. No serial access.

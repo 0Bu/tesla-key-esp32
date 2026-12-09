@@ -113,6 +113,8 @@ private:
 // State the vehicle loop carries across iterations. Zero-initialized is the correct
 // "just booted, nothing observed yet, not armed" starting point.
 struct WakePollState {
+    uint32_t queued_retry_id = 0;           // scheduler withdraws this unsent FIFO entry on episode reset/completion
+    bool drive_refreshed = false;           // one companion Drive request per awake/connected episode
     bool armed = false;                      // debounced-asleep or bootstrap arm; next AWAKE fires one poll
     bool pending = false;                    // latched fire request until connected & queue-idle
     bool bootstrap_dispatched = false;       // bootstrap one-shot has already armed for this connection
@@ -127,7 +129,13 @@ struct WakePollState {
     uint32_t observed_charge_gen = 0;        // ChargeState generation already accounted for by this episode
 
     inline void note_asleep(bool stably_asleep) {
+        if (pending) {
+            pending = false;
+            armed = true;  // Wait for a new explicit AWAKE sample before queueing.
+        }
         if (stably_asleep) {
+            queued_retry_id = 0;
+            drive_refreshed = false;
             armed = true;
             pending = false;
             episode_fresh = false;
@@ -157,6 +165,7 @@ struct WakePollState {
             return;
         }
         if (cache_fresh) {
+            queued_retry_id = 0;
             episode_fresh = true;
             if (armed_for_incomplete) {
                 armed = false;
@@ -170,6 +179,7 @@ struct WakePollState {
             observed_charge_gen = charge_generation;
             return;
         }
+        if (queued_retry_id) return;
         if (episode_fresh) {
             // Once a fresh complete cache is acquired (or bounded incomplete retries are
             // exhausted) for this awake episode, stay quiescent while continuously connected
@@ -254,6 +264,8 @@ struct WakePollState {
     }
 
     inline void note_disconnected() {
+        queued_retry_id = 0;
+        drive_refreshed = false;
         pending = false;
         armed = false;
         bootstrap_dispatched = false;
@@ -268,27 +280,36 @@ struct WakePollState {
         observed_charge_gen = 0;
     }
 
-    inline bool take_pending(uint32_t now_s = 0) {
-        const bool p = pending;
-        pending = false;
-        if (p) {
-            if (armed_for_incomplete) {
-                armed_for_incomplete = false;
-                if (incomplete_retries < kIncompleteBootstrapMaxRetries) {
-                    ++incomplete_retries;
-                }
-                incomplete_retry_in_flight = true;
-                if (incomplete_retries >= kIncompleteBootstrapMaxRetries) {
-                    next_bootstrap_retry_s = now_s + kIncompleteRetryResponseWaitS;
-                    return p;
-                }
-            }
-            if (bootstrap_backoff_s == 0) {
-                bootstrap_backoff_s = kBootstrapInitialBackoffS;
-            }
+    void observe_queued_retry(bool transmitted, bool still_queued, uint32_t now_s) noexcept {
+        if (!queued_retry_id) return;
+        if (transmitted) {
+            ++incomplete_retries;
+            incomplete_retry_in_flight = true;
+            const uint32_t wait_s = incomplete_retries >= kIncompleteBootstrapMaxRetries
+                ? kIncompleteRetryResponseWaitS : bootstrap_backoff_s;
+            next_bootstrap_retry_s = now_s + wait_s;
+        } else if (still_queued) {
+            return;
+        } else {
+            // Local skip, cancellation or expiry before payload submission. Retry on a later
+            // awake sample with backoff, even during persistent local/transport failure.
+            bootstrap_backoff_s = kBootstrapInitialBackoffS;
             next_bootstrap_retry_s = now_s + bootstrap_backoff_s;
         }
-        return p;
+        queued_retry_id = 0;
+    }
+
+    bool take_pending(uint32_t now_s, uint32_t command_id) noexcept {
+        if (!pending || !command_id) return false;
+        pending = false;
+        if (armed_for_incomplete) {
+            armed_for_incomplete = false;
+            queued_retry_id = command_id;
+        } else {
+            if (bootstrap_backoff_s == 0) bootstrap_backoff_s = kBootstrapInitialBackoffS;
+            next_bootstrap_retry_s = now_s + bootstrap_backoff_s;
+        }
+        return true;
     }
 };
 
@@ -366,18 +387,17 @@ inline bool charge_poll_due(const ChargePollGateInputs& in, const WakePollState&
 // Commit wake/bootstrap request consumption and backoff timing ONLY after queue insertion
 // actually succeeded. If a foreground command took ownership while waiting for the Vehicle mutex
 // or the command queue was full, enqueued is false and st.pending / retry timing stay intact.
-inline void charge_poll_commit(WakePollState& st, uint32_t now_s, bool enqueued) noexcept {
-    if (enqueued) {
-        st.take_pending(now_s);
-    }
+inline void charge_poll_commit(WakePollState& st, uint32_t now_s, uint32_t command_id) noexcept {
+    st.take_pending(now_s, command_id);
 }
 
-// Single-step helper combining charge_poll_due + charge_poll_commit(true) for tests that assume
+// Single-step helper combining admission and immediate transmission for tests that assume
 // immediate queue acceptance. Production scheduling calls charge_poll_due() before locking and
-// charge_poll_commit(..., enqueued) after enqueue_background_poll_() returns.
+// charge_poll_commit(..., command_id) after enqueue_background_poll_() returns.
 inline bool charge_poll_should_fire(const ChargePollGateInputs& in, WakePollState& st) {
     if (charge_poll_due(in, st)) {
-        charge_poll_commit(st, in.now_s, true);
+        charge_poll_commit(st, in.now_s, 1);
+        st.observe_queued_retry(true, true, in.now_s);  // simulated immediate transport success
         return true;
     }
     return false;

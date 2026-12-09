@@ -364,6 +364,26 @@ public:
         }
         return false;
     }
+    bool contains_command(uint32_t id) const noexcept {
+        for (size_t i = 0; i < queue_count_; ++i) {
+            if (queue_[(queue_head_ + i) % kMaxQueueSize].id == id) return true;
+        }
+        return false;
+    }
+
+    // Retire one obsolete scheduler-owned read without disturbing the current head or
+    // shifting FIFO/builders. Normal draining will pop the terminal entry when it reaches head.
+    void cancel_queued_background_read(uint32_t id) {
+        for (size_t i = 0; i < queue_count_; ++i) {
+            auto& cmd = queue_[(queue_head_ + i) % kMaxQueueSize];
+            if (cmd.id != id) continue;
+            if (cmd.effect == CommandEffect::ReadOnly && cmd.wake_policy == WakePolicy::NoWakeSkip &&
+                !cmd.on_complete && cmd.state != CommandState::AwaitingResponse)
+                finish_command_(&cmd, false, nullptr, TerminalReason::Cancelled);
+            return;
+        }
+    }
+
     CommandFailureInfo failure_info(uint32_t id) const noexcept {
         for (size_t i = 0; i < queue_count_; ++i) {
             const auto& cmd = queue_[(queue_head_ + i) % kMaxQueueSize];

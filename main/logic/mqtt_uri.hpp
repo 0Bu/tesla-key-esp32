@@ -113,17 +113,12 @@ inline bool mqtt_uri_is_tls(const std::string& uri) {
 // ── save-time pre-flight ────────────────────────────────────────────────────────────────────────
 // What the probe may cost, and when it must refuse to run.
 //
-// WHY THERE IS A MEMORY GATE AT ALL. The probe opens a SECOND mqtt client beside the live bridge's
-// own. On TLS that is a full mbedTLS session — roughly a 16 KB input buffer and a 4 KB output
-// buffer, each ONE contiguous block — on a device whose binding limit is the largest contiguous
-// free block and whose steady state is a few tens of KB. Attempting it on a fragmented heap is not
-// a failed probe, it is a bad_alloc on the HTTP task, which is the exact class of crash this
-// firmware spends the most effort avoiding. So the probe asks first, and a device that cannot
-// afford it answers 503 WITHOUT persisting: the user retries, and nothing was silently half-done.
-//
-// The thresholds are deliberately well above the raw buffer sizes. mbedTLS allocates the handshake
-// scratch, the certificate chain and the parsed CA on top of them, and the number that matters is
-// the LARGEST BLOCK — so a budget that merely equals the sum would still be a coin flip.
+// The worker creates a temporary MQTT client while the bridge's client object remains
+// allocated. It stops the live connection before connecting with the same client ID.
+// On TLS, the input and output buffers each require contiguous INTERNAL memory. The
+// handshake, certificate chain and parsed CA have additional costs. Check the largest
+// available block before allocating the probe so the HTTP request can return 503 and
+// leave the saved configuration intact when memory is tight.
 inline constexpr size_t kMqttProbeHeapTlsB   = kTlsAttemptPolicyFloorB;
 inline constexpr size_t kMqttProbeHeapPlainB = 12u * 1024u;
 
@@ -140,6 +135,10 @@ inline constexpr bool mqtt_probe_affordable(size_t largest_free_b, bool tls) {
 
 // How the probe ended. Mapped to an HTTP status by mqtt_probe_http_status() so the browser and a
 // curl caller cannot disagree about which failures are the user's input and which are the device's.
+constexpr bool mqtt_tls_error_present(int stack_error, unsigned verify_flags) noexcept {
+    return stack_error != 0 || verify_flags != 0;
+}
+
 enum class MqttProbeResult {
     Ok,             // CONNECT accepted (and authenticated, where credentials were sent)
     Unreachable,    // DNS or TCP never got there
@@ -147,6 +146,7 @@ enum class MqttProbeResult {
     Refused,        // the broker answered and rejected us — bad credentials, or not authorised
     Timeout,        // it neither accepted nor refused within the window
     NoHeap,         // the probe could not be afforded (see above) — nothing was attempted
+    Busy,           // another probe is cleaning up, or the live client cannot be paused
     Internal,       // client/semaphore creation failed
 };
 
@@ -156,7 +156,7 @@ enum class MqttProbeResult {
 inline constexpr int mqtt_probe_http_status(MqttProbeResult r) {
     return r == MqttProbeResult::Ok          ? 200
          : r == MqttProbeResult::Refused     ? 400
-         : r == MqttProbeResult::NoHeap      ? 503
+         : (r == MqttProbeResult::NoHeap || r == MqttProbeResult::Busy) ? 503
          : r == MqttProbeResult::Internal    ? 500
                                              : 502;   // Unreachable, Timeout
 }
@@ -171,33 +171,10 @@ inline const char* mqtt_probe_reason(MqttProbeResult r) {
         case MqttProbeResult::Timeout:     return "broker did not answer in time — not saved";
         case MqttProbeResult::NoHeap:      return "device busy — not enough contiguous memory to "
                                                   "verify the broker; retry";
+        case MqttProbeResult::Busy:         return "MQTT connection is busy; retry";
         case MqttProbeResult::Internal:    return "could not start the broker check — not saved";
     }
     return "not saved";
-}
-
-// Deterministic, board-scoped client ID distinct from esp-mqtt's default ESP32_<MAC3..5> live
-// bridge ID so probing the same broker (URI/TLS/port edits or rejected saves) cannot evict the
-// active bridge session under MQTT §3.1.4-2. Allocation-free (writes into a caller buffer).
-inline bool mqtt_format_probe_client_id(const uint8_t* mac, bool has_mac,
-                                        char* out, size_t cap) noexcept {
-    if (!out || cap < 19) return false;
-    if (!has_mac || !mac) {
-        static constexpr char kFallback[] = "ESP32_probe";
-        for (size_t i = 0; i < sizeof(kFallback); ++i) out[i] = kFallback[i];
-        return true;
-    }
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    static constexpr char kPrefix[] = "ESP32_";
-    static constexpr char kSuffix[] = "_probe";
-    size_t pos = 0;
-    for (size_t i = 0; i < sizeof(kPrefix) - 1; ++i) out[pos++] = kPrefix[i];
-    for (size_t i = 3; i < 6; ++i) {
-        out[pos++] = kHex[(mac[i] >> 4) & 0x0F];
-        out[pos++] = kHex[mac[i] & 0x0F];
-    }
-    for (size_t i = 0; i < sizeof(kSuffix); ++i) out[pos++] = kSuffix[i]; // includes NUL
-    return true;
 }
 
 }  // namespace tk

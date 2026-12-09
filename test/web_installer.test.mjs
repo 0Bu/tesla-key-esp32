@@ -46,7 +46,7 @@ const noDelay = async () => {};
 
 // partitions.csv in the ESP-IDF entry format, padded like gen_esp32part.py output (without its MD5 entry).
 const PARTITION_TYPES = { app: 0, data: 1 };
-const PARTITION_SUBTYPES = { nvs: 0x02, ota: 0x00, phy: 0x01, coredump: 0x03, ota_0: 0x10, ota_1: 0x11 };
+const PARTITION_SUBTYPES = { nvs: 0x02, ota: 0x00, phy: 0x01, coredump: 0x03, ota_0: 0x10, ota_1: 0x11, ota_2: 0x12 };
 function partitionRows() {
   return fs.readFileSync(new URL("../partitions.csv", import.meta.url), "utf8").split("\n")
     .map((raw) => raw.trim()).filter((line) => line && !line.startsWith("#"))
@@ -64,6 +64,13 @@ function partitionTableBytes(rows = partitionRows()) {
     table.fill(0, at + 12, at + 32);
     table.write(name, at + 12, 16, "latin1");
   });
+  return table;
+}
+function checksummedPartitionTable(rows = partitionRows()) {
+  const table = partitionTableBytes(rows);
+  const marker = rows.length * 32;
+  table.writeUInt16LE(0xebeb, marker);
+  createHash("md5").update(table.subarray(0, marker)).digest().copy(table, marker + 16);
   return table;
 }
 const PARTITION_TABLE = partitionTableBytes();
@@ -472,10 +479,9 @@ test("installed firmware inspection follows the ESP-IDF partition, otadata and a
   });
   assert.deepEqual(reads, [[0x8000, 0x100], [0xf000, 32], [0x10000, 32], [0x210000, 0x70]],
     "the table is read in small steps up to its end, then otadata and the app head");
-  // gen_esp32part.py ends the table with an MD5 entry; nothing after it is compared or read.
+  // gen_esp32part.py writes a digest then an erased end marker. The marker is excluded from layout comparison.
   const rowsBytes = partitionRows().length * 32;
-  const withMd5 = Buffer.from(PARTITION_TABLE);
-  withMd5.writeUInt16LE(0xebeb, rowsBytes);
+  const withMd5 = checksummedPartitionTable();
   assert.equal(partitionTableLength(withMd5), rowsBytes + 32);
   assert.equal(partitionTableLength(PARTITION_TABLE), rowsBytes);
   assert.equal(partitionTableLength(PARTITION_TABLE.subarray(0, rowsBytes)), undefined, "the end is not reached yet");
@@ -501,6 +507,102 @@ test("installed firmware inspection follows the ESP-IDF partition, otadata and a
     "unread is unknown, not foreign");
   assert.equal((await inspectInstalledFirmware(highLoader, PARTITION_TABLE, "8MB")).firmware.project, "tesla-key-esp32");
   assert.equal((await inspectInstalledFirmware(loader, PARTITION_TABLE, "")).slot, "ota_1", "an undetected size reads within 4 MB");
+});
+
+test("USB validates the checksum of the received table and requires its end marker across chunk boundaries", async () => {
+  const rows = [...partitionRows(), ["diagnostic", "data", "phy", 0x1e000, 0x1000]];
+  const table = checksummedPartitionTable(rows);
+  const marker = rows.length * 32;
+  assert.equal(marker + 32, 0x100);
+  assert.equal(partitionTableLength(table.subarray(0, marker + 32)), undefined);
+  assert.equal(partitionTableLength(table.subarray(0, marker + 64)), marker + 32);
+  async function inspect(installed, expected) {
+    const reads = [];
+    const flash = flashImage({ 0x8000: installed, 0xf000: otadataEntry(2), 0x210000: appHead() });
+    const result = await inspectInstalledFirmware({ async readFlash(offset, length) {
+      reads.push([offset, length]);
+      return flash(offset, length);
+    } }, expected, "4MB");
+    return { result, reads };
+  }
+  const tableReads = [[0x8000, 0x100], [0x8100, 0x100]];
+  const wrongExpectedEnd = Buffer.from(table);
+  wrongExpectedEnd[marker + 32] ^= 1;
+  assert.equal((await inspect(table, wrongExpectedEnd)).result.layoutMatches, false);
+  const valid = await inspect(table, table.subarray(0, marker + 64));
+  assert.equal(valid.result.layoutMatches, true);
+  assert.equal(configurationKeepable(valid.result), true);
+  assert.deepEqual(valid.reads, [...tableReads, [0xf000, 32], [0x10000, 32], [0x210000, 0x70]]);
+  for (const [label, offset] of [
+    ["stored MD5 changed", marker + 18],
+    ["otherwise valid partition label changed", 12],
+    ["invalid terminator after valid MD5", marker + 32],
+    ["wrong MD5 row prefix", marker + 5]
+  ]) {
+    const corrupted = Buffer.from(table);
+    corrupted[offset] ^= 1;
+    const { result, reads } = await inspect(corrupted, corrupted);
+    assert.equal(result.unsafeLayout, true, label);
+    assert.equal(configurationKeepable(result), false, label);
+    assert.deepEqual(reads, tableReads, label);
+  }
+  const full = partitionRows().map((row) => row[0] === "ota_1" ?
+    [...row.slice(0, 4), 0x190000] : row);
+  for (let i = 0; full.length < 95; i++) full.push([`data${i}`, "data", "phy", 0x3a0000 + i * 0x1000, 0x1000]);
+  const noEnd = checksummedPartitionTable(full); // The digest occupies the final permitted row.
+  const refused = await inspect(noEnd, noEnd);
+  assert.equal(refused.result.unsafeLayout, true);
+  assert.equal(refused.reads.length, 12);
+  assert.deepEqual(refused.reads.at(-1), [0x8b00, 0x100]);
+});
+
+test("USB inspection follows only complete, exclusive partition ranges", async () => {
+  const rows = partitionRows();
+  const change = (name, offset, size) => rows.map((row) =>
+    row[0] === name ? [...row.slice(0, 3), offset, size] : row);
+  const badEnd = Buffer.from(PARTITION_TABLE);
+  badEnd.writeUInt16LE(0x1234, rows.length * 32);
+  // Fill all 96 rows with disjoint ranges so only the missing end marker makes this invalid.
+  const truncated = partitionTableBytes([...change("ota_1", 0x210000, 0x190000),
+    ...Array.from({ length: 96 - rows.length }, (_, i) =>
+      [`data${i}`, "data", "phy", 0x3a0000 + i * 0x1000, 0x1000])]);
+  for (const [label, table] of [
+    ["selector pointing into NVS", partitionTableBytes(change("otadata", 0x9000, 0x2000))],
+    ["second selector record outside its partition", partitionTableBytes(change("otadata", 0xf000, 0x1000))],
+    ["relocated selector", partitionTableBytes(change("otadata", 0x1e000, 0x2000))],
+    ["app in protected storage", partitionTableBytes(change("ota_0", 0x9000, 0x70))],
+    ["truncated app header", partitionTableBytes(change("ota_0", 0x20000, 0x60))],
+    ["second NVS overlaps app", partitionTableBytes([...rows, ["private", "data", "nvs", 0x210000, 0x1000]])],
+    ["only ota_1", checksummedPartitionTable(rows.filter((row) => row[0] !== "ota_0"))],
+    ["missing ota_1", partitionTableBytes(rows.map((row) => row[0] === "ota_1" ?
+      ["ota_2", "app", "ota_2", ...row.slice(3)] : row))],
+    ["ambiguous app subtype", partitionTableBytes(rows.map((row) => row[0] === "ota_1" ?
+      [row[0], row[1], "ota_0", ...row.slice(3)] : row))],
+    ["range past known capacity", partitionTableBytes(change("ota_1", 0x210000, 0x200000))],
+    ["malformed terminator", badEnd], ["no table terminator", truncated],
+    ["moved NVS", partitionTableBytes(change("nvs", 0x9000, 0x5000))]
+  ]) {
+    const flash = flashImage({ 0x8000: table, 0x20000: appHead(), 0x210000: appHead() });
+    const reads = [];
+    const installed = await inspectInstalledFirmware({ async readFlash(offset, length) {
+      reads.push([offset, length]);
+      return flash(offset, length);
+    } }, PARTITION_TABLE, "4MB");
+    assert.equal(installed.unsafeLayout, true, label);
+    assert.equal(configurationKeepable(installed), false, label);
+    assert.ok(reads.length && reads.every(([offset, length]) => offset >= 0x8000 && offset + length <= 0x8c00),
+      `${label}: table-only reads, including before selector inspection`);
+  }
+
+  const flash = flashImage({ 0x8000: OLDER_TABLE, 0xf000: otadataEntry(2), 0x210000: appHead() });
+  const reads = [];
+  const installed = await inspectInstalledFirmware({ async readFlash(offset, length) {
+    reads.push([offset, length]);
+    return flash(offset, length);
+  } }, PARTITION_TABLE, "4MB");
+  assert.equal(configurationKeepable(installed), true);
+  assert.equal(installed.slot, "ota_1");
+  assert.deepEqual(reads, [[0x8000, 0x100], [0xf000, 32], [0x10000, 32], [0x210000, 0x70]]);
 });
 
 test("Flash keeps the configuration only for this firmware on an nvs-compatible layout", () => {
@@ -1278,7 +1380,7 @@ test("connect follows the firmware log, reset restarts it and an install hands i
     [false, false, false], "the live log yields the port to every action");
   const status = logLines(dom, "status").join("\n");
   assert.match(status, /\] ESP32-S3 · 4MB · Web Serial$/m);
-  assert.match(status, /\] Installed: tesla-key-esp32 1\.6\.2 \(ota_0\); configuration can be kept$/m);
+  assert.match(status, /\] Boot candidate: tesla-key-esp32 1\.6\.2 \(ota_0\); configuration can be kept$/m);
   assert.ok(ownLines(dom).every((line) => /^\[[^\]]+\] /.test(line)), "only the installer's own lines are marked");
   assert.ok(ownLines(dom).length > 3);
 
@@ -1394,20 +1496,31 @@ test("the subtitle shows version, channel and source commit once the offer is ve
   assert.equal(release.fixture.seen.length, 5, "the manifest and the four offered partition tables");
 });
 
-test("other firmware, a moved nvs or an erased chip offer only Clean flash", async (t) => {
+test("foreign firmware, incompatible layouts and erased chips offer only Clean flash", async (t) => {
   const moved = partitionTableBytes(partitionRows().map((row) => row[0] === "nvs" ? [...row.slice(0, 3), "0x9000", "0x5000"] : row));
   for (const [name, flash, installed] of [
     ["other firmware", flashImage({ 0x8000: PARTITION_TABLE, 0x20000: appHead("micropython", "v1.24.1") }),
-      "micropython v1.24.1 \\(ota_0\\); other firmware"],
-    ["moved nvs", flashImage({ 0x8000: moved, 0x20000: appHead() }), "tesla-key-esp32 1\\.6\\.2 \\(ota_0\\); NVS layout differs"],
-    ["erased chip", flashImage({}), "no app; NVS layout differs"]
+      "Boot candidate: micropython v1.24.1 \\(ota_0\\); other firmware"],
+    ["moved nvs", flashImage({ 0x8000: moved, 0x20000: appHead() }), "Installed: unsupported partition layout; firmware was not inspected"],
+    ["bad MD5", (offset, length) => {
+      assert.ok(offset >= 0x8000 && offset + length <= 0x8c00, "no follow-up reads before Clean flash");
+      const table = checksummedPartitionTable();
+      table[partitionRows().length * 32 + 16] ^= 1;
+      return flashImage({ 0x8000: table })(offset, length);
+    }, "Installed: unsupported partition layout; firmware was not inspected"],
+    ["overlapping selector", (offset, length) => {
+      assert.ok(offset >= 0x8000 && offset + length <= 0x8c00, "only partition-table reads before Clean flash");
+      const rows = [...partitionRows(), ["private", "data", "nvs", 0x10000, 0x1000]];
+      return flashImage({ 0x8000: partitionTableBytes(rows) })(offset, length);
+    }, "Installed: unsupported partition layout; firmware was not inspected"],
+    ["erased chip", flashImage({}), "Installed: no app; NVS layout differs"]
   ]) {
     await t.test(name, async (st) => {
       const a = lifecyclePort("A");
       a.flash = flash;
       const { controller, dom } = await attachedLifecycle(st, [a]);
       await controller.connect();
-      assert.match(logLines(dom, "status").join("\n"), new RegExp(`\\] Installed: ${installed}$`, "m"));
+      assert.match(logLines(dom, "status").join("\n"), new RegExp(`\\] ${installed}$`, "m"));
       assert.match(logLines(dom, "warning").at(-1), /\] Clean flash required$/);
       assert.deepEqual([dom.element("flash-button").hidden, dom.element("flash-button").disabled], [true, true],
         "only Clean flash is offered");
@@ -1464,7 +1577,7 @@ test("an older layout with the same nvs keeps Flash and says the table will be r
   a.flash = flashImage({ 0x8000: OLDER_TABLE, 0x20000: appHead("tesla-key-esp32", "1.4.9") });
   const { controller, dom } = await attachedLifecycle(t, [a]);
   await controller.connect();
-  assert.match(logLines(dom, "status").join("\n"), /\] Installed: tesla-key-esp32 1\.4\.9 \(ota_0\); configuration can be kept$/m);
+  assert.match(logLines(dom, "status").join("\n"), /\] Boot candidate: tesla-key-esp32 1\.4\.9 \(ota_0\); configuration can be kept$/m);
   assert.match(logLines(dom, "warning").at(-1), /\] Partition table differs; Flash also writes the current table$/);
   assert.deepEqual(["flash-button", "clean-flash-button"].map((id) => [dom.element(id).hidden, dom.element(id).disabled]),
     [[false, false], [false, false]]);

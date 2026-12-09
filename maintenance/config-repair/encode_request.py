@@ -52,6 +52,28 @@ def vin(value):
     return raw
 
 
+def service_target(value, *, mqtt):
+    """Match the firmware's repair-time MQTT and Syslog predicates before encoding."""
+    raw = text(value, 64)
+    if not raw:
+        return raw
+    if b' ' in raw:
+        raise ValueError('invalid service address')
+    authority = raw
+    if b'://' in raw:
+        scheme, authority = raw.split(b'://', 1)
+        if not mqtt or scheme.lower() not in (b'mqtt', b'mqtts'):
+            raise ValueError('invalid service scheme')
+    host, separator, port = authority.rpartition(b':')
+    if not separator and not mqtt:
+        host = authority
+    elif not (host and 1 <= len(port) <= 5 and port.isdigit() and 1 <= int(port) <= 65535):
+        raise ValueError('invalid service host or port')
+    if not mqtt and (b'/' in host or b':' in host):
+        raise ValueError('invalid syslog host')
+    return raw
+
+
 def blob(config):
     if type(config) is not dict or set(config)!=FIELDS:raise ValueError('complete exact configuration required')
     ssid=text(config['wifi_ssid'],32);password=text(config['wifi_pass'],64)
@@ -65,7 +87,9 @@ def blob(config):
     # Mirror of existing TKC1/v1 codec: no new format, trial backups or legacy authority.
     raw=b'TKC1\x01'+field(ssid)+field(password)+field(b'')+field(b'')
     raw+=bytes([4|(8 if config['ota_channel'] else 0)])
-    raw+=field(vin(config['vin']))+field(text(config['mqtt_uri'],64))+field(text(config['syslog_uri'],64))
+    raw += field(vin(config['vin']))
+    raw += field(service_target(config['mqtt_uri'], mqtt=True))
+    raw += field(service_target(config['syslog_uri'], mqtt=False))
     raw+=struct.pack('<I',zlib.crc32(raw)&0xffffffff)
     if len(raw)>512:raise ValueError('replacement exceeds existing codec buffer')
     return raw

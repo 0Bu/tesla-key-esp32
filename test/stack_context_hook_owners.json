@@ -4,6 +4,16 @@
   "rows": [
     {
       "kind": "task",
+      "path": "main/http_config.cpp",
+      "entry": "mqtt_probe_task",
+      "context": "MqttProbeEvent",
+      "entrySample": true,
+      "iteration": null,
+      "boundaryScope": true,
+      "terminalDeleteExplicit": true
+    },
+    {
+      "kind": "task",
       "path": "main/main.cpp",
       "entry": "ota_health_gate_task",
       "context": "OtaGate",

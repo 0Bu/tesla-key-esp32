@@ -3074,6 +3074,8 @@ test("degraded command outcomes are not rewritten as vehicle success or range fa
   for (const action of ['toggleCharge','wakeCar','genKey']) {
     const {context}=loadUi(); const messages=[],calls=[];
     context.state={vin:'TESTVIN0000000001',key_present:false}; context.poll=()=>{};
+    if(action==='toggleCharge') context.state.vehicle={status:'Stopped'};
+    if(action==='wakeCar') context.state.link='asleep';
     context.toast=(message,kind)=>messages.push({message,kind});
     const payload={result:false,outcome:'unknown',reply_degraded:true,reason:'operation outcome unknown; reply degraded'};
     context.fetch=async (url)=>{calls.push(url);return {ok:true,status:200,async json(){return action==='genKey'?payload:{response:payload};}};};
@@ -3181,6 +3183,8 @@ test("failed and stalled status polls label cached values, disable stale charge 
 
 test("lost charge command reply reports unknown outcome and requires a fresh status poll before retrying", async () => {
   const { context, element } = loadUi();
+  let now = 1000;
+  context.performance = { now: () => now };
   const frame = {paired: true, key_present: true, vin: "5YJ3E1EB8NF123456", vehicle: {status: "Stopped", soc: 50}};
   context.render(frame);
   const calls = [];
@@ -3198,15 +3202,19 @@ test("lost charge command reply reports unknown outcome and requires a fresh sta
   // Another click before fresh status arrives must only refresh /status, never re-send the command.
   await context.toggleCharge();
   assert.equal(calls.filter((u) => u.includes("/command/")).length, 1);
-  // Once a fresh /status succeeds, the charge button reflects fresh state and is active again.
+  // A legacy frame has no sequence, age or uptime. Its live vehicle field is bounded to
+  // 30 whole seconds. A successful poll alone cannot show that the reading is post-command.
   context.fetch = async () => ({ok: true, status: 200, async json() { return frame; }});
+  await context.poll();
+  assert.equal(context.heroActFn, null);
+  now += 31001;
   await context.poll();
   assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
 });
 
 test("5xx non-JSON charge reply marks outcome unknown and pre-command in-flight poll cannot clear it", async () => {
   const { context, element } = loadUi();
-  const frame = {paired: true, key_present: true, vin: "5YJ3E1EB8NF123456", vehicle: {status: "Stopped", soc: 50}};
+  const frame = {charge_seq: 10, paired: true, key_present: true, vin: "5YJ3E1EB8NF123456", vehicle: {status: "Stopped", soc: 50}};
   context.render(frame);
   let resolveOldPoll;
   const oldPollPromise = new Promise((resolve) => { resolveOldPoll = resolve; });
@@ -3237,6 +3245,9 @@ test("5xx non-JSON charge reply marks outcome unknown and pre-command in-flight 
   await Promise.resolve();
   assert.equal(statusCalls, 2, "stale pre-command poll triggers a fresh post-command status fetch");
   await context.statusPoll;
+  assert.equal(context.chargeRefreshNeeded, true, "first post-command frame anchors the measurement");
+  context.fetch = async () => ({ok: true, json: async () => ({...frame, charge_seq: 11})});
+  await context.poll();
   assert.equal(context.chargeRefreshNeeded, false);
   assert.match(element("hicon").innerHTML, /onclick="heroTap\(\)"/);
 
@@ -3377,8 +3388,10 @@ test("cached gauge SOC rejects nonnumeric values, falls back and preserves zero"
   assert.equal(context.retainedSoc({usable_soc: "bad", soc: 0}), 0);
   assert.equal(context.retainedSoc({usable_soc: 0, soc: 93}), 0);
   assert.equal(context.retainedSoc({soc: "64.6"}), 65);
-  assert.equal(context.retainedSoc({soc: 200}), 100);
-  assert.equal(context.retainedSoc({soc: -9}), 0);
+  assert.equal(context.retainedSoc({soc: 200}), null);
+  assert.equal(context.retainedSoc({soc: -9}), null);
+  assert.equal(context.retainedSoc({usable_soc: 101, soc: 40}), 40);
+  assert.equal(context.retainedSoc({usable_soc: -1, soc: 100}), 100);
 });
 
 
@@ -3666,7 +3679,7 @@ test("all six mutating UI actions enforce per-action fetch deadlines and release
     context.state = {
       vin: "5YJ3E1EA1JF000001",
       key_present: false,
-      vehicle: { status: "Stopped", soc: 40 },
+      ...(name === "wakeCar" ? {link: "asleep"} : {vehicle: {status: "Stopped", soc: 40}}),
       mqtt: { broker: "" },
       syslog: { host: "" }
     };
@@ -4288,7 +4301,7 @@ test("[#516 #6] empty MQTT or Syslog submission still clears persisted target af
   }
 });
 
-test("chargeSampleIsNewer handles reboot seq reset, transient link flap, in-flight poll advance, and wake degraded reply", async () => {
+test("charge refresh handles reboot seq reset, transient link flap, in-flight poll advance, and wake degraded reply", async () => {
   // 1. Device reboot mid-command resets charge_seq to 1 with lower uptime_s: must unlock.
   {
     const { context, element } = loadUi();
@@ -4412,5 +4425,217 @@ test("chargeSampleIsNewer handles reboot seq reset, transient link flap, in-flig
     await context.statusPoll;
     assert.equal(context.waking, false);
     assert.equal(polls, 1);
+  }
+});
+
+test("a newly seen measurement taken before the charge command does not release its button", async () => {
+  for (const outcome of ["confirmed", "lost"]) {
+    const {context, element} = loadUi();
+    const vehicle = {status: "Stopped", soc: 40};
+    let frame = {vin: "TESTVIN0000000001", paired: true, link: "awake", vehicle,
+      charge_seq: 88, charge_age_s: 9, sys: {uptime_s: 500}};
+    let commands = 0;
+    context.fetch = async url => {
+      if (url.startsWith("/status")) return {ok: true, json: async () => frame};
+      commands++;
+      if (outcome === "lost") throw new Error("lost reply");
+      return {ok: true, status: 200, json: async () => ({response: {result: true}})};
+    };
+    await context.poll();
+    // Seq 89 arrived on the device at uptime 501. At the click (502) only seq 88 was on screen.
+    frame = {...frame, charge_seq: 89, charge_age_s: 1, sys: {uptime_s: 502}};
+    await context.heroTap();
+    await context.statusPoll;
+    await context.heroTap();
+    assert.equal(commands, 1, outcome);
+    assert.match(element("hicon").innerHTML, /disabled/, outcome);
+    frame = {...frame, charge_seq: 90, charge_age_s: 0, sys: {uptime_s: 512},
+      vehicle: {status: "Charging", soc: 40}};
+    await context.poll();
+    assert.match(element("hicon").innerHTML, /Stop charging/);
+  }
+});
+
+test("charge age proves freshness only from elapsed time before the request started", async () => {
+  for (const [start, expectedLock] of [[1000, true], [3000, true], [3001, false]]) {
+    const {context} = loadUi();
+    let now = 0;
+    context.performance = {now: () => now};
+    context.awaitChargeMeasurement();
+    const frame = {vin: "TESTVIN0000000001", paired: true, link: "awake",
+      vehicle: {status: "Stopped", soc: 40}, charge_seq: 42, charge_age_s: 2};
+    let deliver;
+    const response = new Promise(resolve => { deliver = resolve; });
+    context.fetch = async () => ({ok: true, json: () => response});
+    now = start;
+    const pending = context.poll();
+    now = start + 5000;
+    deliver(frame);
+    await pending;
+    assert.equal(context.chargeRefreshNeeded, expectedLock, "request started at " + start);
+  }
+
+  // A sample recorded 550 ms after the reply can keep the same sequence and rounded age
+  // while a later request gains enough elapsed time to prove when it was recorded.
+  const {context} = loadUi();
+  let now = 0;
+  context.performance = {now: () => now};
+  context.awaitChargeMeasurement();
+  const frame = {vin: "TESTVIN0000000001", paired: true, link: "awake",
+    vehicle: {status: "Stopped", soc: 40}, charge_seq: 42, charge_age_s: 0};
+  context.fetch = async () => ({ok: true, json: async () => frame});
+  now = 600;
+  await context.poll();
+  assert.equal(context.chargeRefreshNeeded, true);
+  now = 1200;
+  await context.poll();
+  assert.equal(context.chargeRefreshNeeded, false);
+});
+
+test("charge samples without a known charging status keep battery readings and offer no toggle", async () => {
+  const {context, element} = loadUi();
+  let frame;
+  const commands = [];
+  context.fetch = async url => {
+    if (url.startsWith("/status")) return {ok: true, json: async () => frame};
+    commands.push(url);
+    return {ok: true, status: 200, json: async () => ({response: {result: true}})};
+  };
+  for (const status of [undefined, "", "Unknown", "Calibrating"]) {
+    frame = {vin: "TESTVIN0000000001", paired: true, link: "awake",
+      vehicle: {soc: 80, charge_limit: 80, ...(status === undefined ? {} : {status})}};
+    await context.poll();
+    assert.match(element("hlabel").innerHTML, /Charge status unavailable/);
+    assert.match(element("hicon").innerHTML, /80/);
+    assert.equal(context.heroActFn, null);
+    await context.heroTap();
+    await context.toggleCharge();
+  }
+  assert.deepEqual(commands, []);
+  for (const status of ["Idle", "NotCharging", "Stopped", "Starting", "Charging"]) {
+    frame.vehicle = {status, soc: 40};
+    await context.poll();
+    assert.match(element("hicon").innerHTML,
+      ["Starting", "Charging"].includes(status) ? /Stop charging/ : /Start charging/, status);
+  }
+});
+
+test("legacy live charge samples use a valid SOC for the gauge and the charge decision", async () => {
+  const {context, element} = loadUi();
+  let frame;
+  const commands = [];
+  context.fetch = async url => {
+    if (url.startsWith("/status")) return {ok: true, json: async () => frame};
+    commands.push(url.split("/").pop());
+    return {ok: true, status: 200, json: async () => ({response: {result: true}})};
+  };
+  for (const [usable_soc, soc, expected] of [[101, 40, 40], [NaN, 0, 0], [-1, 100, 100],
+    [0, 100, 0], [100, 40, 100], [NaN, 101, null]]) {
+    frame = {vin: "TESTVIN0000000001", paired: true, link: "awake",
+      vehicle: {status: "Stopped", charge_limit: 80, usable_soc, soc}};
+    await context.poll();
+    assert.equal(context.chargeSoc(frame.vehicle), expected);
+    if (expected === 100) {
+      assert.match(element("hlabel").innerHTML, /Charge complete/);
+      assert.equal(context.heroActFn, null);
+    } else {
+      assert.match(element("hicon").innerHTML, /Start charging/);
+      assert.doesNotMatch(element("hlabel").innerHTML, /complete/i);
+      if (expected == null) assert.equal(element("hsub").textContent, "Battery level not reported yet");
+      else assert.ok(element("hicon").innerHTML.includes("battery " + expected + " %"));
+    }
+  }
+  frame.vehicle = {status: "Stopped", charge_limit: 80, usable_soc: 101, soc: 40};
+  await context.poll();
+  await context.toggleCharge();
+  await context.statusPoll;
+  assert.deepEqual(commands, ["charge_start"]);
+});
+
+test("an invalid charge limit never suppresses start or displays a completed charge", () => {
+  const {context, element} = loadUi();
+  for (const limit of [undefined, 0, -1, 101]) {
+    context.render({paired: true, link: "awake", vehicle: {status: "Stopped", soc: 40, charge_limit: limit}});
+    assert.match(element("hlabel").innerHTML, /Stopped/);
+    assert.match(element("hicon").innerHTML, /Start charging/);
+    assert.equal(element("hlimit").textContent, "");
+  }
+  context.render({paired: true, link: "awake", vehicle: {status: "Stopped", soc: 40, charge_limit: 40}});
+  assert.match(element("hlabel").innerHTML, /Charge complete/);
+  assert.equal(context.heroActFn, null);
+});
+
+test("offline wake stays disabled and a confirmed wake followed by lost status does not advise retry", async () => {
+  const {context, element} = loadUi();
+  const frame = {vin: "TESTVIN0000000001", paired: true, link: "asleep"};
+  let online = true, wakes = 0, expire;
+  context.setTimeout = (fn, delay) => { if (delay === 90000) expire = fn; return 1; };
+  context.fetch = async url => {
+    if (url.startsWith("/status")) {
+      if (!online) throw new Error("offline");
+      return {ok: true, json: async () => frame};
+    }
+    wakes++;
+    online = false;
+    return {ok: true, status: 200, json: async () => ({response: {result: true}})};
+  };
+  await context.poll();
+  online = false;
+  await context.poll();
+  assert.match(element("hicon").innerHTML, /disabled/);
+  await context.heroTap();
+  await context.wakeCar();
+  assert.equal(wakes, 0);
+  online = true;
+  await context.poll();
+  await context.heroTap();
+  await context.statusPoll;
+  expire();
+  await context.statusPoll;
+  const wakeToast = element("toasts").children.find(t => t.dataset.key === "wake");
+  assert.match(wakeToast.innerHTML, /No updated awake status/);
+  assert.doesNotMatch(wakeToast.innerHTML, /still asleep|try again/i);
+  assert.equal(wakes, 1);
+});
+
+test("OTA pauses both vehicle actions until a status fetch started after the pause succeeds", async () => {
+  for (const asleep of [false, true]) {
+    const {context, element} = loadUi();
+    const frame = {vin: "TESTVIN0000000001", paired: true, link: asleep ? "asleep" : "awake",
+      ...(asleep ? {} : {vehicle: {status: "Stopped", soc: 40}})};
+    const commands = [];
+    let nextStatus = Promise.resolve(frame);
+    context.fetch = async url => {
+      if (url.startsWith("/status")) return {ok: true, json: () => nextStatus};
+      if (url === "/ota/status") return {ok: true, json: async () => ({...offered(), state: "downloading"})};
+      commands.push(url);
+      return {ok: true, status: 200, json: async () => ({response: {result: true}})};
+    };
+    await context.poll();
+    let finishOld;
+    nextStatus = new Promise(resolve => { finishOld = resolve; });
+    const oldRequest = context.poll();
+    await context.resumeOta();
+    assert.equal(context.isOtaBusy(), true);
+    assert.match(element("hicon").innerHTML, /disabled/);
+    await context.heroTap();
+    const direct = asleep ? context.wakeCar() : context.toggleCharge();
+    assert.equal(direct, oldRequest, "direct invocation only reuses the pending status fetch");
+    assert.deepEqual(commands, []);
+    context.otaFail("download interrupted");
+    finishOld(frame);
+    await oldRequest;
+    assert.equal(context.isOtaBusy(), false);
+    assert.equal(context.heroActFn, null, "late pre-OTA data cannot re-enable the gauge");
+    nextStatus = Promise.resolve({vin: frame.vin, paired: true, link: "awake", last: {soc: 40}});
+    await context.poll();
+    assert.equal(context.heroActFn, null, "fresh status can still lack a charge measurement");
+    await context.toggleCharge();
+    await context.wakeCar();
+    assert.deepEqual(commands, [], "a retained handler cannot act on an awake car without charge data");
+    nextStatus = Promise.resolve(frame);
+    await context.poll();
+    assert.match(element("hicon").innerHTML, asleep ? /Wake the car/ : /Start charging/);
+    assert.deepEqual(commands, []);
   }
 });

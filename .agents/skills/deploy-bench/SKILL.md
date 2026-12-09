@@ -107,12 +107,19 @@ outside the repo) and exclude any board identified as production, paired, or non
   3. If **exactly 1** physical candidate remains, bind its explicit `PORT`, assume local USB
      bench-isolation under `$deploy` unless inventory, session context, or observed boot/runtime logs
      indicate a production or VIN-configured board in BLE range, and perform one bounded, read-only,
-     NVS-excluding `esptool` check on that single `PORT`: read chip/MAC, partition table at `0x8000`
-     (`<= 0x1000` bytes), `otadata` (`0xf000/0x1000` and `0x10000/0x1000`, or the `otadata` partition
-     sectors), and the active boot partition's first `0x70` bytes to verify `esp_app_desc_t` magic
-     `0xabcd5432` and `project_name == "tesla-key-esp32"` (matching
-     [the web installer layout check](../../../docs/web-installer.mjs), strictly excluding
-     `nvs@0x9000/0x6000`).
+     NVS-excluding `esptool` check on that single `PORT`. Read chip/MAC and the partition table
+     at `0x8000` (at most `0x1000` bytes) first. Validate its integrity, types, sizes, bounds
+     and non-overlap. If the layout is ambiguous or invalid, stop the inspection here.
+     Derive every subsequent read from that validated table, strictly excluding `nvs@0x9000/0x6000`
+     and every NVS partition declared by the board. Read only the 32-byte selection records
+     inside the declared OTA-data partition. Use the bootloader's selection rules (including
+     factory fallback) and verify that the selected app partition contains its first `0x70` bytes
+     before reading them for `esp_app_desc_t` magic `0xabcd5432` and
+     `project_name == "tesla-key-esp32"`. See the [installer's boot selection](../../../docs/web-installer.mjs).
+     The descriptor identifies the selected boot candidate. After the inspection’s normal hard reset,
+     confirm the running project from the same port’s fresh boot log (an exact ESP-IDF project name
+     of `tesla-key-esp32`). A damaged image can make the bootloader fall back to another slot.
+     If runtime identity is missing or differs, release the port and skip automatic bench acceptance.
   4. If the active firmware is NOT `tesla-key-esp32` (e.g., `daikin-altherma-esp32` or unknown), or
      the header is unreadable, non-ESP32, or `esptool` is unavailable: **never overwrite foreign
      firmware** — write nothing, ensure the board is cleanly booted (`--after hard-reset` if opened),

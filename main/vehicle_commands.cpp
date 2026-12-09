@@ -377,7 +377,7 @@ VehicleController::CommandOutcome VehicleController::send_vcsec_outcome_(
     // Real commands open the active window so loop_task resumes polling; the background
     // health poll passes Background (else the window never expires and the
     // car never gets to idle/sleep).
-    if (foreground) last_cmd_ticks_.store(xTaskGetTickCount());
+    if (foreground) last_cmd_s_.store(activity_seconds_());
     out = send_vcsec_locked_(name, std::move(builder), wp, deadline,
                              origin, auth_fail_is_health_probe, timeout_policy,
                              completes_on_transmit, 3, effect, kind);
@@ -482,7 +482,7 @@ bool VehicleController::send_infotainment_(const std::string& name, Builder buil
         return false;
     }
     tk::InFlightGuard inflight(cmd_in_flight_);
-    last_cmd_ticks_.store(xTaskGetTickCount());
+    last_cmd_s_.store(activity_seconds_());
     out = send_infotainment_locked_(name, std::move(builder), deadline, wp, tk::CommandEffect::Mutating, policy);
     if (no_op && out.success) *no_op = out.no_op;
     publish_command_outcome_(out);
@@ -681,7 +681,7 @@ bool VehicleController::set_charging_amps(int amps, int timeout_ms) {
         return false;
     }
     tk::InFlightGuard inflight(cmd_in_flight_);
-    last_cmd_ticks_.store(xTaskGetTickCount());
+    last_cmd_s_.store(activity_seconds_());
 
     outcome = send_infotainment_locked_(
             "Set Charging Amps",

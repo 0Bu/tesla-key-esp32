@@ -154,21 +154,35 @@ bool cfg_save(NvsStorageAdapter& cfg, const ConfigBlob& in) {
     return cfg_commit_encoded_blob_(cfg, in, buf.data(), n);
 }
 
-bool cfg_clear_deferred_wifi_trial(NvsStorageAdapter& cfg) {
+WifiTrialResolution cfg_resolve_wifi_trial(NvsStorageAdapter& cfg,
+        WifiTrialResolution (*decide)(const ConfigBlob&), bool verify_previous_restore) {
     ConfigEncodeLease lease;
-    if (!lease.held) return false;
+    if (!lease.held) return WifiTrialResolution::Wait;
     ConfigBlob loaded;
-    if (!cfg_load_for_update(cfg, loaded)) return false;
-    if (!clear_proven_wifi_trial(loaded, /*wifi_proven=*/true, /*rollback_unpersisted=*/false)) {
-        return true;
+    if (!cfg_load_for_update(cfg, loaded)) return WifiTrialResolution::Wait;
+    if (!loaded.wifi_rollback_active && (!verify_previous_restore || !loaded.wifi_rolled_back)) {
+        return WifiTrialResolution::Inactive;
     }
+    const auto action = decide(loaded);
+    if (loaded.wifi_rollback_active) {
+        if (action == WifiTrialResolution::Restore) restore_wifi_trial(loaded);
+        else if (action == WifiTrialResolution::Clear) clear_proven_wifi_trial(loaded, true, false);
+        else return action;
+    } else if (action != WifiTrialResolution::Restore) {
+        return action == WifiTrialResolution::Wait ? WifiTrialResolution::Wait
+                                                   : WifiTrialResolution::Inactive;
+    }
+    // Only the rollback writer sets wifi_rolled_back. If its previous write returned an
+    // error after taking effect, reconfirm that snapshot before authorizing a reboot.
     auto& buf = s_encode_buffer;
     const size_t n = config_blob_encode(loaded, buf.data(), buf.size());
-    return cfg_commit_encoded_blob_(cfg, loaded, buf.data(), n);
+    if (cfg_commit_encoded_blob_(cfg, loaded, buf.data(), n)) return action;
+    return action == WifiTrialResolution::Restore ? WifiTrialResolution::RestoreUnconfirmed
+                                                 : WifiTrialResolution::Wait;
 }
 
 ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& cfg, uint8_t ota_channel,
-                                          bool (*wifi_proven_fn)()) {
+                                          bool (*wifi_proven_fn)(const ConfigBlob&)) {
     ConfigEncodeLease lease;
     if (!lease.held) return ConfigUpdateResult::Busy;
     ConfigBlob loaded;
@@ -176,7 +190,7 @@ ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& cfg, uint8_t ota_ch
     loaded.ota_channel = ota_channel;
     loaded.has_ota = true;
     if (wifi_proven_fn) {
-        (void)clear_proven_wifi_trial(loaded, wifi_proven_fn(), /*rollback_unpersisted=*/false);
+        (void)clear_proven_wifi_trial(loaded, wifi_proven_fn(loaded), /*rollback_unpersisted=*/false);
     }
     auto& buf = s_encode_buffer;
     const size_t n = config_blob_encode(loaded, buf.data(), buf.size());

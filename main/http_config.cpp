@@ -10,6 +10,8 @@
 
 #include "http_handlers.hpp"
 #include "mqtt_probe_owner.hpp"
+#include "mqtt_ha.hpp"
+#include "task_config.hpp"
 #include "config_blob.hpp"
 #include "logic/config_request.hpp"
 #include "logic/http_route.hpp"
@@ -23,7 +25,6 @@
 #include "ota_update.hpp"   // request-owned save/restart and typed image confirmation
 #include "net.hpp"
 #include <esp_log.h>
-#include <esp_mac.h>
 #include <esp_system.h>
 #include <esp_crt_bundle.h>
 #include <esp_heap_caps.h>
@@ -31,6 +32,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include <atomic>
+#include <new>
+#include <utility>
 #include <cstdlib>
 #include <cctype>
 #include <memory>
@@ -310,7 +314,7 @@ esp_err_t handle_set_vin(GuardedReq rq) {
 
     // Clear any deferred WiFi trial already proven on this boot while holding the operation gate
     // so neither staged nor rolled-back ConfigBlob writes can re-arm a retired backup.
-    (void)tk::clear_proven_wifi_trial(current, tk::net_wifi_ever_up(), /*rollback_unpersisted=*/false);
+    (void)tk::clear_proven_wifi_trial(current, tk::wifi_credentials_proven(current), /*rollback_unpersisted=*/false);
 
     // Stage the complete configuration and rotate the identity inside ONE controller transaction.
     // The callback runs while command_mutex_ binds the previous fingerprint to this request, so
@@ -474,8 +478,8 @@ static void on_mqtt_probe(void* handler_args, esp_event_base_t, int32_t id, void
             // (the network, 502). Collapsing them into one message is what makes a broker
             // outage look like a typo.
             if (e->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
-                ctx->result = (e->error_handle->esp_tls_stack_err != 0 ||
-                               e->error_handle->esp_tls_cert_verify_flags != 0)
+                ctx->result = tk::mqtt_tls_error_present(e->error_handle->esp_tls_stack_err,
+                                                         e->error_handle->esp_tls_cert_verify_flags)
                     ? tk::MqttProbeResult::TlsFailed : tk::MqttProbeResult::Unreachable;
             } else {
                 ctx->result = tk::MqttProbeResult::Refused;
@@ -492,22 +496,37 @@ static void on_mqtt_probe(void* handler_args, esp_event_base_t, int32_t id, void
     }
 }
 
-// Connect to `uri` once and report how it went. Never persists anything. All throwing request
-// preparation happens before resource acquisition; acquired C handles are RAII-owned so an
-// exception added later cannot leak the semaphore/client or leave a callback racing its stack ctx.
-//
-// It blocks the httpd task for up to 8 s, which also blocks every other request — evcc's poll
-// included. That is accepted rather than overlooked: this endpoint already ends in a reboot, a BLE
-// command on the same task routinely takes 3-5 s, and the alternative (answering 202 and reporting
-// the verdict somewhere else) would give the browser no way to show the user why their broker was
-// rejected at the moment they typed it.
-static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
+constexpr unsigned kMqttProbeWindowMs = 8000;
+static std::atomic<bool> s_mqtt_probe_busy{false};
+
+// Once launched, HTTP and the worker each own one reference. The worker exclusively owns
+// the temporary MQTT client and its callback storage. Even a late SDK stop can never
+// dereference the request stack or turn a timed-out request into a configuration write.
+struct MqttProbeJob {
+    explicit MqttProbeJob(std::string&& broker) noexcept : uri(std::move(broker)) {}
+    ~MqttProbeJob() { if (done) vSemaphoreDelete(done); }
+    void release() noexcept {
+        if (refs.fetch_sub(1) == 1) delete this;
+    }
+    TickType_t remaining() const noexcept {
+        const auto elapsed = xTaskGetTickCount() - start;
+        const auto window = pdMS_TO_TICKS(kMqttProbeWindowMs);
+        return elapsed < window ? window - elapsed : 0;
+    }
+    std::string uri;
+    const TickType_t start = xTaskGetTickCount();
+    std::atomic<unsigned> refs{2};
+    SemaphoreHandle_t done = nullptr;
+    tk::MqttProbeResult result = tk::MqttProbeResult::Internal;
+};
+
+static tk::MqttProbeResult mqtt_probe_connect(const MqttProbeJob& job) {
+    const std::string& uri = job.uri;
     const bool tls = tk::mqtt_uri_is_tls(uri);
 
-    // Can we afford a second client beside the live bridge's? INTERNAL largest block, for the
-    // same reason the heap watchdog samples it: mbedTLS's buffers are contiguous internal DRAM
-    // and a plain 8BIT query would report any PSRAM as if it could satisfy them. Refusing here
-    // costs the user a retry; not refusing costs a bad_alloc on the HTTP task.
+    // The bridge retains its client object while paused. Check the INTERNAL largest block
+    // before allocating the temporary client and its TLS buffers. A plain 8BIT query can
+    // include PSRAM, which cannot satisfy these allocations.
     const size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
     if (!tk::mqtt_probe_affordable(largest, tls)) {
         ESP_LOGW(TAG, "set_mqtt: broker check skipped — largest block %u < %u needed; not saving",
@@ -524,21 +543,19 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
         cfg.credentials.username = CONFIG_TESLA_MQTT_USERNAME;
     if (CONFIG_TESLA_MQTT_PASSWORD[0] != '\0')
         cfg.credentials.authentication.password = CONFIG_TESLA_MQTT_PASSWORD;
-    // Derive a deterministic, board-scoped client ID distinct from mqtt_ha.cpp's live
-    // ESP32_<MAC> session so probing the same broker cannot evict the active bridge under MQTT
-    // §3.1.4-2. Formatted into a fixed stack buffer before semaphore/client acquisition.
-    uint8_t mac[6] = {0};
-    char probe_client_id[24] = {};
-    const bool has_mac = esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK;
-    if (!tk::mqtt_format_probe_client_id(mac, has_mac, probe_client_id, sizeof(probe_client_id)))
-        return tk::MqttProbeResult::Internal;
-    cfg.credentials.client_id = probe_client_id;
+    // Both clients use the SDK default ID. Only one can be connected at a time, even
+    // when the new URI uses another address for the same broker.
+    cfg.network.timeout_ms = kMqttProbeWindowMs;
     cfg.session.keepalive     = 15;
     // One attempt, not a retry loop: this is a question, and esp-mqtt's default reconnect would
     // keep dialling a wrong broker in the background after the answer was already reported.
     cfg.network.disable_auto_reconnect = true;
 
-    MqttProbeResources resources;
+    struct RestoreBridge {
+        bool paused = false;
+        ~RestoreBridge() { if (paused) mqtt_ha_resume_after_probe(); }
+    } bridge;
+    MqttProbeResources resources; // destroyed before resuming the live client
     resources.owner.sem = xSemaphoreCreateBinary();
     resources.ctx.sem = resources.owner.sem;
     if (!resources.ctx.sem) return tk::MqttProbeResult::Internal;
@@ -552,11 +569,15 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
 
     // A failed start emits no event at all, so waiting would burn the whole window and then
     // blame a timeout. Nothing was started, so nothing is stopped.
+    if (!job.remaining()) return tk::MqttProbeResult::Timeout;
+    if (!mqtt_ha_pause_for_probe()) return tk::MqttProbeResult::Busy;
+    bridge.paused = true;
+    if (!job.remaining()) return tk::MqttProbeResult::Timeout;
     if (esp_mqtt_client_start(resources.owner.client) != ESP_OK)
         return tk::MqttProbeResult::Internal;
     resources.owner.started = true;
 
-    const bool answered = xSemaphoreTake(resources.ctx.sem, pdMS_TO_TICKS(8000)) == pdTRUE;
+    const bool answered = xSemaphoreTake(resources.ctx.sem, job.remaining()) == pdTRUE;
 
     if (!answered) return tk::MqttProbeResult::Timeout;
     // Join the callback task before reading the shared verdict. The owner still destroys the
@@ -565,6 +586,44 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
         return tk::MqttProbeResult::Internal;
     resources.owner.started = false;
     return resources.ctx.result;
+}
+
+// SDK stop joins its own network task and may outlast the HTTP budget. This worker
+// keeps exclusive probe ownership until all SDK callbacks and handles have retired.
+static void finish_mqtt_probe(void* arg, tk::MqttProbeResult result) noexcept {
+    auto* job = static_cast<MqttProbeJob*>(arg);
+    job->result = result;
+    s_mqtt_probe_busy.store(false);
+    xSemaphoreGive(job->done);
+    job->release();
+    tk::stack_watch_sample(tk::StackWatch::MqttProbeEvent);
+    vTaskDelete(nullptr);
+}
+
+static void mqtt_probe_task(void* arg) {
+    tk::stack_watch_sample(tk::StackWatch::MqttProbeEvent);
+    tk::StackWatchScope f135_task_exit(tk::StackWatch::MqttProbeEvent);
+    try {
+        finish_mqtt_probe(arg, mqtt_probe_connect(*static_cast<MqttProbeJob*>(arg)));
+    } catch (...) {
+        finish_mqtt_probe(arg, tk::MqttProbeResult::Internal);
+    }
+}
+
+static tk::MqttProbeResult mqtt_probe_broker(std::string uri) {
+    if (s_mqtt_probe_busy.exchange(true)) return tk::MqttProbeResult::Busy;
+    auto* job = new (std::nothrow) MqttProbeJob(std::move(uri));
+    if (job) job->done = xSemaphoreCreateBinary();
+    if (!job || !job->done || xTaskCreate(mqtt_probe_task, "mqtt_probe", 4096, job,
+                                          tk::kPrioMqttPub, nullptr) != pdPASS) {
+        delete job;
+        s_mqtt_probe_busy.store(false);
+        return tk::MqttProbeResult::NoHeap;
+    }
+    const bool done = xSemaphoreTake(job->done, job->remaining()) == pdTRUE;
+    const auto result = done && job->remaining() ? job->result : tk::MqttProbeResult::Timeout;
+    job->release();
+    return result;
 }
 
 [[gnu::noinline]] static esp_err_t apply_mqtt_submission_(
@@ -583,10 +642,10 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
             }
             // Only a non-empty broker is probed — an empty value explicitly disables the bridge.
             if (!broker.empty()) {
-                const std::string uri = tk::mqtt_effective_uri(
+                std::string uri = tk::mqtt_effective_uri(
                     broker,
                     (CONFIG_TESLA_MQTT_USERNAME[0] != '\0' || CONFIG_TESLA_MQTT_PASSWORD[0] != '\0'));
-                const tk::MqttProbeResult result = mqtt_probe_broker(uri);
+                const tk::MqttProbeResult result = mqtt_probe_broker(std::move(uri));
                 if (result != tk::MqttProbeResult::Ok) {
                     ESP_LOGW(TAG, "set_mqtt: broker check failed (%s) — not saving",
                              tk::mqtt_probe_reason(result));
@@ -598,7 +657,7 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
         },
         [&](const std::string& broker) {
             cfg.mqtt_uri = broker;
-            (void)tk::clear_proven_wifi_trial(cfg, tk::net_wifi_ever_up(), /*rollback_unpersisted=*/false);
+            (void)tk::clear_proven_wifi_trial(cfg, tk::wifi_credentials_proven(cfg), /*rollback_unpersisted=*/false);
             rq.reply()->state.attempting(tk::RequestEffect::Configuration);
             const bool stored = tk::cfg_save(*g_config, cfg);
             if (stored) finish_config_save(rq);
@@ -656,7 +715,7 @@ esp_err_t handle_set_mqtt(GuardedReq rq) {
         },
         [&](const std::string& server) {
             cfg.syslog_uri = server;
-            (void)tk::clear_proven_wifi_trial(cfg, tk::net_wifi_ever_up(), /*rollback_unpersisted=*/false);
+            (void)tk::clear_proven_wifi_trial(cfg, tk::wifi_credentials_proven(cfg), /*rollback_unpersisted=*/false);
             rq.reply()->state.attempting(tk::RequestEffect::Configuration);
             const bool stored = tk::cfg_save(*g_config, cfg);
             if (stored) finish_config_save(rq);
@@ -731,8 +790,8 @@ esp_err_t handle_set_syslog(GuardedReq rq) {
     // Arm the one-shot rollback only when there is something to roll back TO, and keep the last
     // PROVEN pair as the backup while an earlier change is still on trial (a deferred restart):
     // the host-tested logic/wifi_rollback.hpp. If a deferred boot trial subsequently succeeded on
-    // WiFi (net_wifi_ever_up()), the current pair is proven and becomes the new backup.
-    tk::stage_wifi_change(cfg, ssid, pass, tk::net_wifi_ever_up());
+    // WiFi using the exact stored pair, those credentials become the new backup.
+    tk::stage_wifi_change(cfg, ssid, pass, tk::wifi_credentials_proven(cfg));
 
     return save_wifi_submission_(rq, cfg);
 }
@@ -815,9 +874,13 @@ esp_err_t handle_set_ota(GuardedReq rq) {
     tk::ConfigUpdateResult save_result = tk::ConfigUpdateResult::Busy;
     for (int attempt = 0; attempt < 5; ++attempt) {
         save_result = tk::cfg_update_ota_channel(*g_config, tk::ota_channel_to_int(want),
-                                                 &tk::net_wifi_ever_up);
+                                                 &tk::wifi_credentials_proven);
         if (save_result != tk::ConfigUpdateResult::Busy) break;
-        vTaskDelay(pdMS_TO_TICKS(5));
+        if (attempt < 4) vTaskDelay(1);
+    }
+    if (save_result == tk::ConfigUpdateResult::Busy) {
+        rq.reply()->state = {};
+        return send_json(req, 409, make_response(false, "set_ota", "", tk::kConfigRestartBusyReason));
     }
     if (save_result != tk::ConfigUpdateResult::Saved) {
         return send_effect_json(rq, 500, make_response(false, "set_ota", "", "failed to save config"));

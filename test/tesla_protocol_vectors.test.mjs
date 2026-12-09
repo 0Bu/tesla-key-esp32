@@ -247,7 +247,7 @@ test('B1: TX path builds through the harness-tested helper and refuses malformed
   // the real tesla-ble by test/test_tesla_ble_harness.cpp and in test_logic.cpp. This pins the
   // IDF call site to those helpers so the harness keeps covering the production path.
   const telemetry = readFileSync('main/vehicle_telemetry.cpp', 'utf8');
-  const body = functionBody(telemetry, 'void VehicleController::drive_command_runner_()',
+  const body = functionBody(telemetry, 'void VehicleController::drive_command_runner_(uint32_t queued_retry_id)',
                             'void VehicleController::loop_task_fn_(');
   const build = body.indexOf('tk::build_ble_tx_frame(');
   const guard = body.indexOf('tk::is_well_formed_ble_frame(tx_buffer_)');

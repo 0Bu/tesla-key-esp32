@@ -84,6 +84,7 @@ static bool automatic_identity_reload_once(tk::IdentityReloadOnce& once,
         catch (...) {}
         try {
             vTaskDelay(pdMS_TO_TICKS(300));
+            tk::stack_watch_sample(tk::StackWatch::AutoPair);
             esp_restart();
         } catch (...) {}
         return true; // caller parks after any sealed attempt, including a throw/return
@@ -733,14 +734,14 @@ bool VehicleController::clear_session_and_cache_() {
         last_known_drive_    = {};
         last_known_tires_    = {};
         last_known_closures_ = {};
-        last_contact_ticks_.store(0);    // no live data anymore → "asleep" card has nothing to show
+        last_contact_s_.store(0);    // no live data anymore → "asleep" card has nothing to show
         // Clear generation before ticks so lock-free readers observe generation 0 first.
         charge_state_generation_.store(0);
-        last_charge_ticks_.store(0);
-        last_climate_ticks_.store(0);
+        last_charge_s_.store(0);
+        last_climate_s_.store(0);
         climate_state_generation_.store(0);
         charge_cache_stale_reported_.store(false);
-        last_reachable_ticks_.store(0);  // and no proven reachability → link_state() back to Unknown
+        last_reachable_s_.store(0);  // and no proven reachability → link_state() back to Unknown
         mark_vcsec_unknown_();  // forget the old pairing's debounced sleep run
     }
     ESP_LOGI(TAG, "pairing/session cleanup %s", cleanup_ok ? "complete" : "incomplete");

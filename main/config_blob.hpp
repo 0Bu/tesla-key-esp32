@@ -54,9 +54,13 @@ void cfg_init_wifi_rollback_status(bool rolled_back) noexcept;
 // Allocation-free snapshot for cyclic status consumers; never reads NVS.
 bool cfg_wifi_rolled_back() noexcept;
 
-// Clear an armed one-shot WiFi rollback backup durably after a deferred trial proves itself.
-// Returns true if no backup remained armed or clearing was committed durably; false on read/save error.
-bool cfg_clear_deferred_wifi_trial(NvsStorageAdapter& cfg);
+// A lease proves only the pair actually configured in the station during this boot.
+bool wifi_credentials_proven(const ConfigBlob& stored) noexcept;
+
+enum class WifiTrialResolution : uint8_t { Wait, Inactive, Clear, Restore, RestoreUnconfirmed };
+// Reload and resolve under one encode lease so another configuration writer cannot interleave.
+WifiTrialResolution cfg_resolve_wifi_trial(NvsStorageAdapter& cfg,
+    WifiTrialResolution (*decide)(const ConfigBlob&), bool verify_previous_restore);
 
 enum class ConfigUpdateResult : uint8_t { Saved, Busy, Error };
 
@@ -64,10 +68,10 @@ enum class ConfigUpdateResult : uint8_t { Saved, Busy, Error };
 // and persist under ConfigEncodeLease so live /set_ota cannot race or overwrite a concurrent
 // deferred-trial commit on heap_supervisor.
 ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& cfg, uint8_t ota_channel,
-                                          bool (*wifi_proven_fn)());
+                                          bool (*wifi_proven_fn)(const ConfigBlob&));
 
-// Periodic runtime hook (called from heap_supervisor_task): persists clearing a deferred WiFi
-// credential trial once WiFi obtains a DHCP lease after Ethernet took over the boot trial.
+// The heap supervisor clears a proven deferred trial or restores its backup after
+// the wired lease is lost and the resumed WiFi trial expires.
 void wifi_service_deferred_trial_commit() noexcept;
 
 }  // namespace tk

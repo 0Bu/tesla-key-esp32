@@ -76,11 +76,12 @@ odometer:
 status:
   source: http
   uri: http://DEVICE_HOST/api/1/vehicles/REPLACE_WITH_VIN/vehicle_data?endpoints=charge_state
-  jq: (if (.response.response.charge_state.charging_state == "Charging") then "C"
-    elif (.response.response.charge_state.charging_state == "Starting") then "B"
-    elif (.response.response.charge_state.charging_state == "Stopped") then "B"
-    elif (.response.response.charge_state.charging_state == "NoPower") then "B"
-    elif (.response.response.charge_state.charging_state == "Complete") then "B"
-    else "A" end)
+  jq: >-
+    .response.response.charge_state |
+    if .charging_state == "Charging" then "C"
+    elif .charging_state == "Starting" then "B"
+    elif .charging_state == "Stopped" or .charging_state == "NoPower" or .charging_state == "Complete" then "B"
+    elif .charging_state == "Disconnected" or (.charging_state == "Unknown" and .link == "unreachable") then "A"
+    else error("charging status not available") end
   timeout: 30s
   cache: 1s

@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Exact F135 owner/hook source contract. Unexecuted author draft; not runtime HWM proof.
+"""Check stack-sampling hooks and their task or callback owners in the source tree.
 
-Run only after applying Root's core, these .cpp postimages and both exact delta patches to
-an owned complete source tree: python3 test/test_stack_context_hooks.py ROOT [--self-test].
-The runtime-boundary contract remains a separate mandatory gate. Its mapped noexcept sampling
-prefixes and typed ping delegation are checked transitively, not accepted by name or checksum.
+Run python3 test/test_stack_context_hooks.py ROOT --self-test for mutation controls.
+The runtime-boundary suite also checks the noexcept sampling prefixes and ping delegation.
 """
 from pathlib import Path
 import copy
@@ -14,6 +12,7 @@ import runpy
 import sys
 
 TASKS = {
+    'mqtt_probe_task': ('main/http_config.cpp', 'MqttProbeEvent', None),
     'publisher_task': ('main/mqtt_ha.cpp', 'Mqtt', 'while (true) {'),
     'ota_health_gate_task': ('main/main.cpp', 'OtaGate', 'for (;;) {'),
     'heap_supervisor_task': ('main/heap_supervisor.cpp', 'HeapSupervisor', 'for (;;) {'),
@@ -60,6 +59,17 @@ CALLBACKS = {
 
 }
 NESTED = {'ble_link_event_cb_', 'ble_rx_event_cb_'}
+RESTART_OWNERS = {
+    'main/main.cpp': {'app_main': 'Main', 'fatal_startup_rollback': 'Main',
+                      'wifi_service_deferred_trial_commit': 'HeapSupervisor'},
+    'main/heap_supervisor.cpp': {'attempt_heap_restart': 'HeapSupervisor'},
+    'main/ota_update.cpp': {'ota_task_impl': 'OtaWriter', 'ota_upload_impl': 'OtaWriter'},
+    'main/provisioning.cpp': {'portal_save_continue': 'CaptiveHttp'},
+    'main/http_common.cpp': {'run_effect_continuation': 'Httpd'},
+    'main/vehicle_pairing.cpp': {'automatic_identity_reload_once': 'AutoPair'},
+}
+RESTART = re.compile(r'(?:(?:const\s+)?esp_err_t\s+\w+\s*=\s*)?'
+                     r'\b(?:esp_restart|esp_ota_mark_app_invalid_rollback_and_reboot)\s*\(')
 CONTEXTS = ['Httpd', 'Vehicle', 'AutoPair', 'Mqtt', 'Main', 'HeapSupervisor',
             'OtaCheck', 'OtaWriter', 'OtaGate', 'NetWatchdog', 'Syslog',
             'CaptiveDns', 'CaptiveHttp', 'WifiEvent', 'EthEvent', 'MqttEvent',
@@ -114,8 +124,8 @@ def contract(parts, owners, helpers):
         ('ble_link_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost'),
         ('ble_rx_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost')}
     actual = {(r['entry'], r['path'], r['context']) for r in owners['rows']}
-    require(actual == expected and len(owners['rows']) == len(expected) == 44,
-            'exact 44 owner rows, no duplicate/missing route')
+    require(actual == expected and len(owners['rows']) == len(expected) == 45,
+            'exact 45 owner rows, no duplicate/missing route')
     require({r['context'] for r in owners['rows']} == set(CONTEXTS), 'all 25 lanes mapped')
     enum = re.search(r'enum class StackContext[^\{]*\{(.*?)\};',
                      parts['main/logic/stack_context.hpp'], re.S)
@@ -145,14 +155,31 @@ def contract(parts, owners, helpers):
         body = scrub(body_in(parts['main/vehicle_ctrl.cpp'], entry))
         require('stack_watch' not in body and 'StackWatchScope' not in body,
                 'inner enqueue callback stays fixed POD only: ' + entry)
-    for path, context in [('main/main.cpp', 'Main'), ('main/heap_supervisor.cpp', 'HeapSupervisor'),
-                          ('main/ota_update.cpp', 'OtaWriter'), ('main/provisioning.cpp', 'CaptiveHttp'),
-                          ('main/http_common.cpp', 'Httpd')]:
-        code = scrub(parts[path])
-        for match in re.finditer(r'(?m)^\s*(?:(?:const\s+)?esp_err_t\s+\w+\s*=\s*)?(?:esp_restart|esp_ota_mark_app_invalid_rollback_and_reboot)\([^\n;]*\);', code):
-            before = code[:match.start()].rstrip()
-            require(before.endswith('tk::stack_watch_sample(tk::StackWatch::' + context + ');'),
-                    'sample immediately before restart effect: ' + path)
+    for path, text in parts.items():
+        if not path.endswith('.cpp') or (path not in RESTART_OWNERS and
+                'esp_restart' not in text and 'esp_ota_mark_app_invalid_rollback_and_reboot' not in text):
+            continue
+        code = scrub(text)
+        discovered = {match.start() for match in RESTART.finditer(code)}
+        mapped = set()
+        for entry, context in RESTART_OWNERS.get(path, {}).items():
+            raw_body = body_in(text, entry)
+            start = text.index(raw_body)
+            body = scrub(raw_body)
+            sites = list(RESTART.finditer(body))
+            require(sites, 'missing restart in ' + entry)
+            sample = 'tk::stack_watch_sample(tk::StackWatch::' + context + ');'
+            for site in sites:
+                require(body[:site.start()].rstrip().endswith(sample),
+                        'sample immediately before restart effect: ' + entry)
+                mapped.add(start + site.start())
+        require(discovered == mapped, 'unassigned restart effect in ' + path)
+    supervisor = body_in(parts['main/heap_supervisor.cpp'], 'supervisor_iteration')
+    deferred_call = re.compile(r'\bwifi_service_deferred_trial_commit\s*\(\s*\)\s*;')
+    require(len(deferred_call.findall(scrub(supervisor))) == 1 and
+            sum(len(deferred_call.findall(scrub(text))) for path, text in parts.items()
+                if path.endswith('.cpp') and 'wifi_service_deferred_trial_commit' in text) == 1,
+            'deferred WiFi trial owner must be the heap supervisor')
     nimble = scrub(body_in(parts['main/ble_client.cpp'], 'nimble_host_task'))
     require(re.search(r'stack_watch_sample\(tk::StackWatch::NimbleHost\);\s*nimble_port_freertos_deinit\(\)', nimble),
             'sample before SDK host self-deletion')
@@ -242,6 +269,16 @@ def main(root, self_test):
             body = helpers['function_body_in'](parts[path], entry)
             changed = body.replace(old, '', 1)
             mutations.append((entry + ':iteration-omitted', {**parts, path: parts[path].replace(body, changed, 1)}, owners))
+        for path, entry, context in (
+            ('main/main.cpp', 'wifi_service_deferred_trial_commit', 'HeapSupervisor'),
+            ('main/vehicle_pairing.cpp', 'automatic_identity_reload_once', 'AutoPair'),
+        ):
+            body = helpers['function_body_in'](parts[path], entry)
+            sample = 'tk::stack_watch_sample(tk::StackWatch::' + context + ');'
+            for label, replacement in [('missing', ''), ('wrong-task', sample.replace(context, 'Main'))]:
+                changed = body.replace(sample, replacement, 1)
+                mutations.append((entry + ':' + label,
+                                  {**parts, path: parts[path].replace(body, changed, 1)}, owners))
         extra_ping = parts['main/net.cpp'] + (
             '\nvoid f135_unassigned_ping_probe(tk::PingProbeControl& control, '
             'const esp_ping_config_t& config) {\n'
@@ -262,7 +299,7 @@ def main(root, self_test):
             except AssertionError:
                 continue
             raise AssertionError('valid source omission passed: ' + label)
-    print('stack context source contract: exact 25 lanes/44 owner rows; source-only PASS')
+    print('stack context source contract: exact 25 lanes/45 owner rows; source-only PASS')
 
 
 if __name__ == '__main__':

@@ -282,7 +282,8 @@ struct VehicleController {
     struct CommandOutcome {bool success=false;std::string error;tk::CommandNoOp no_op=tk::CommandNoOp::None;};
     struct CommandCompletion {void* sem=reinterpret_cast<void*>(1);uint32_t command_id=0;CommandOutcome outcome;};
     int command_mutex_=1,vehicle_mutex_=2;
-    std::atomic<bool> cmd_in_flight_{false};std::atomic<uint32_t> last_cmd_ticks_{0};
+    static uint32_t activity_seconds_(){ return now_ms / 1000 + 1; }
+    std::atomic<bool> cmd_in_flight_{false};std::atomic<uint32_t> last_cmd_s_{0};
     tk::CommandRunner command_runner_;
     std::array<Builder,tk::CommandRunner::kMaxQueueSize> command_builders_;
     TeslaBLE::Client client;

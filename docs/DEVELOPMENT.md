@@ -16,7 +16,7 @@ Targets are strictly `esp32`, `esp32s3`, `esp32c3` and `esp32c6`. `main/idf_comp
 
 Host gates run via `scripts/with-host-python.sh` (resolves Python ≥3.11 for `tomllib` via single `exec`). [AGENTS.md](../AGENTS.md#documentation) owns canonical agent configuration, skills, reviewers and hook policy; see [development tooling trust](SECURITY.md#development-tooling-trust-boundary).
 
-Wrapper-allowed local acceleration env vars: `IDF_FAST_BUILD=1` (container-native volume), `IDF_PY_BUILD_JOBS`, and `CCACHE_DISABLE=1` (non-authoritative local builds; authoritative gates force `IDF_CCACHE_ENABLE=0` and reject caller `CCACHE_*`). `scripts/idf-docker.sh daemon start|stop` manages a warm container under the same limits/toolchain and recreates stale daemons whose mount inventory, image, limits or mount-policy label differ. Git metadata mounts read-only (`.git` overlay on primary checkouts; external Git common dir only on linked worktrees). USB flashing runs on the host, not inside Docker Desktop.
+Wrapper-allowed local acceleration env vars: `IDF_FAST_BUILD=1` (container-native volume), `IDF_PY_BUILD_JOBS`, and `CCACHE_DISABLE=1` (non-authoritative local builds; authoritative gates force `IDF_CCACHE_ENABLE=0` and reject caller `CCACHE_*`). `scripts/idf-docker.sh daemon start|stop` manages a warm container under the same limits/toolchain and recreates stale daemons whose mount inventory, image, limits or mount-policy label differ. Each build in that container applies its own job and cache overrides after loading the saved toolchain environment. Git metadata mounts read-only (`.git` overlay on primary checkouts; external Git common dir only on linked worktrees). USB flashing runs on the host, not inside Docker Desktop.
 
 ## Exact dependency source admission
 

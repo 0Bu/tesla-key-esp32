@@ -48,6 +48,7 @@
 #include "test_constants.h"
 
 #include "logic/command_runner.hpp"
+#include "logic/wake_poll.hpp"
 #include "logic/session_availability.hpp"
 #include "crypto_warmup.hpp"
 #include "rtos_guard.hpp"
@@ -243,7 +244,9 @@ public:
     void handle_signed_message_fault_(const UniversalMessage_RoutableMessage& msg, bool authenticated);
     void handle_session_info_frame_(const UniversalMessage_RoutableMessage& msg);
     void process_rx_frame_(const uint8_t* data, size_t size);
-    void drive_command_runner_();
+    void drive_command_runner_(uint32_t queued_retry_id = 0);
+    bool pending_charge_sample{false};
+    bool charge_sample_pending_() noexcept { return pending_charge_sample; }
 };
 template <typename... Args> static void native_log_arguments(const Args&...) noexcept {}
 #define ESP_LOGE(tag,format,...) (native_require_unlocked(), ++native_errors, native_log_arguments(__VA_ARGS__))
@@ -568,8 +571,8 @@ public:
         telemetry_pending_drive_{true}, telemetry_pending_tires_{true}, telemetry_pending_closures_{true},
         charging_amps_feedback_{true}, last_known_charge_{true}, last_known_status_{true},
         last_known_climate_{true}, last_known_drive_{true}, last_known_tires_{true}, last_known_closures_{true};
-    std::atomic<uint32_t> last_contact_ticks_{10}, last_charge_ticks_{10}, charge_state_generation_{10},
-        last_climate_ticks_{10}, climate_state_generation_{10}, last_reachable_ticks_{10};
+    std::atomic<uint32_t> last_contact_s_{10}, last_charge_s_{10}, charge_state_generation_{10},
+        last_climate_s_{10}, climate_state_generation_{10}, last_reachable_s_{10};
     std::atomic<bool> charge_cache_stale_reported_{true}, key_created_untrusted_{false},
         pairing_cleanup_pending_{true}, key_reload_required_{false}, key_runtime_safe_{false},
         pairing_recovery_hint_{true};
@@ -701,7 +704,7 @@ static void check_native_pairing_cleanup() {
                    !controller.telemetry_pending_drive_.valid && !controller.telemetry_pending_tires_.valid &&
                    !controller.telemetry_pending_closures_.valid && !controller.charging_amps_feedback_.valid &&
                    controller.telemetry_pending_mask_ == 0 && controller.sleep_unknown &&
-                   controller.last_contact_ticks_ == 0 && controller.last_reachable_ticks_ == 0,
+                   controller.last_contact_s_ == 0 && controller.last_reachable_s_ == 0,
                "native cleanup discards old-identity cached and pending telemetry",
                "native cleanup retained old-identity telemetry");
         if (should_complete) {
@@ -1094,6 +1097,49 @@ static_assert(Errors_GenericError_E_GENERICERROR_NOT_ALLOWED_OVER_TRANSPORT == 7
 
 static void check_native_command_faults() {
     using namespace vcsec_native;
+    // BLE delivery can populate the Charge mailbox while a completed head still
+    // precedes the tracked retry. Pump the native driver before publishing this sample,
+    // just as the vehicle loop does. An incomplete result allows the next pump to send.
+    for (bool complete : {false, true}) {
+        Fixture f;
+        auto& c = f.controller;
+        auto& runner = c.command_runner_;
+        const auto preceding = runner.enqueue("Previous background", tk::BleDomain::Infotainment,
+                                               tk::WakePolicy::NoWakeSkip);
+        runner.cancel_current();
+        const auto id = runner.enqueue("Charge State Poll", tk::BleDomain::Infotainment,
+                                       tk::WakePolicy::NoWakeSkip, 10000, native_ticks);
+        runner.set_command_effect(id, tk::CommandEffect::ReadOnly);
+        c.command_builders_[id % tk::CommandRunner::kMaxQueueSize] =
+            [](Client* client, uint8_t* bytes, size_t* length) {
+                return client->build_car_server_get_vehicle_data_message(
+                    bytes, length, CarServer_GetVehicleData_getChargeState_tag);
+            };
+        tk::WakePollState wake;
+        wake.armed_for_incomplete = wake.pending = true;
+        tk::charge_poll_commit(wake, 10, id);
+        c.pending_charge_sample = true;
+        c.drive_command_runner_(wake.queued_retry_id);
+        expect(!runner.contains_command(preceding) && c.ble.writes == 0 &&
+               !runner.current_command()->payload_maybe_sent,
+               "pending charge publication precedes a tracked retry's first payload",
+               "tracked retry sent before processing the charge mailbox");
+        c.pending_charge_sample = false;
+        tk::wake_poll_update(wake, {tk::WakeSample::Awake, false, true, true, 0, 10, complete, 2});
+        if (!wake.queued_retry_id) runner.cancel_queued_background_read(id);
+        c.drive_command_runner_(wake.queued_retry_id);
+        expect(c.ble.writes == (complete ? 0u : 1u),
+               "complete publication cancels the unsent retry; partial publication permits it",
+               "incorrect payload count after charge publication");
+    }
+    {
+        Fixture f;
+        const auto other = f.enqueue();
+        f.controller.pending_charge_sample = true;
+        f.controller.drive_command_runner_(other + 1);
+        expect(f.controller.ble.writes == 1, "an unrelated foreground request is never held by charge telemetry",
+               "unrelated command postponed by the charge mailbox");
+    }
     const auto fault = [](Message message, unsigned code) {
         message.has_signedMessageStatus = true;
         message.signedMessageStatus.operation_status = UniversalMessage_OperationStatus_E_OPERATIONSTATUS_ERROR;

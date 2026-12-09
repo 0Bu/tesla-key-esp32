@@ -116,6 +116,24 @@ def reference_catalog():
     return references
 
 
+def firmware_reference_table():
+    """Render the target-specific OTA table from the same reviewed USB catalog."""
+    lines = ['// Generated from scripts/bootloader-references.json by check-bootloader-compat.py.',
+             '// Refresh with --print-ota-references when the reviewed catalog changes.',
+             '#pragma once', '#include "ota_writer.hpp"', '#include <sdkconfig.h>', '',
+             'namespace tk::ota {', 'inline constexpr BootloaderReference kBootloaderReferences[] = {']
+    for index, (target, entries) in enumerate(reference_catalog().items()):
+        lines.append(('#if' if index == 0 else '#elif') + ' CONFIG_IDF_TARGET_' + target.upper())
+        for item, version in entries:
+            digest = bytes.fromhex(item['imageSha256'])
+            lines.append('    {' + str(item['imageBytes']) + ', {' + ', '.join(map(str, version)) + '}, {')
+            for pos in range(0, len(digest), 16):
+                lines.append('        ' + ', '.join(f'0x{x:02x}' for x in digest[pos:pos + 16]) + ',')
+            lines.append('    }},')
+    lines += ['#else', '#error "Unrecognized OTA bootloader target"', '#endif', '};', '} // namespace tk::ota']
+    return '\n'.join(lines) + '\n'
+
+
 def descriptorless_bootloader(path, target):
     references = reference_catalog()
     limit = 0x7000 if target == 'esp32' else 0x8000
@@ -142,7 +160,9 @@ def require_compatible(boot, app, target):
 
 
 def self_test():
-    reference_catalog()
+    header = REFERENCES.parents[1] / "main/ota_bootloader_references.hpp"
+    if header.read_text(encoding="utf-8") != firmware_reference_table():
+        raise ValueError("firmware OTA references differ from the reviewed bootloader catalog")
     checks = 0
     for target, family in FAMILIES.items():
         boot = parse_info(f'Detected image type: {family}\nESP-IDF: v6.1.0\n')
@@ -194,7 +214,11 @@ def main():
     parser.add_argument('--bootloader', type=pathlib.Path)
     parser.add_argument('--app', type=pathlib.Path)
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--print-ota-references', action='store_true')
     args = parser.parse_args()
+    if args.print_ota_references:
+        print(firmware_reference_table(), end='')
+        return 0
     if args.self_test:
         self_test()
         return 0

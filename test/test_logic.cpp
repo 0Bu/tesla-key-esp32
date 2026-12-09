@@ -178,6 +178,7 @@ static void test_wifi_credentials() {
     CHECK(tk::wifi_credentials_error("raw", std::string(64, 'z')) == E::RawPskNotHex);
     std::string nul_ssid("a\0b", 3);
     CHECK(tk::wifi_credentials_error(nul_ssid, "12345678") == E::EmbeddedNul);
+    CHECK(tk::wifi_credentials_error("valid", std::string("12345678\0x", 10)) == E::EmbeddedNul);
 }
 
 static void test_clock_policy() {
@@ -1682,6 +1683,8 @@ static void test_identity_recovery() {
     CHECK(safe_claim.mark_safe_mode() && !safe_claim.try_claim_identity_reload());
     CHECK(tk::runtime_fatal_component(nullptr) == Component::Unknown);
     CHECK(tk::runtime_fatal_component("HTTP server") == Component::Http);
+    CHECK(tk::runtime_fatal_component("network interface substrate") == Component::Network);
+    CHECK(tk::runtime_fatal_component("network event loop") == Component::Network);
     CHECK(tk::runtime_fatal_component("NimBLE host") == Component::Bluetooth);
     CHECK(tk::runtime_fatal_component("future component") == Component::Unknown);
     CHECK(tk::identity_recovery_state(nullptr, State::Ready) == tk::IdentityRecoveryState::Ok);
@@ -2470,6 +2473,51 @@ static void test_status_model() {
         }
     }
 
+    // A bad usable reading must not obscure the independently reported nominal SoC
+    // or make a stopped car at 40% look full against its 80% limit.
+    for (float invalid : {-1.0f, 101.0f, std::numeric_limits<float>::quiet_NaN(),
+                          std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
+        Inputs sample;
+        sample.link = tk::LinkState::Awake;
+        sample.have_charge_age = sample.charge.valid = true;
+        sample.charge.charging_state = "Stopped";
+        sample.charge.has_charge_limit_soc = true;
+        sample.charge.charge_limit_soc = 80;
+        sample.charge.has_battery_level = sample.charge.has_usable_battery_level = true;
+        sample.charge.battery_level = 40;
+        sample.charge.usable_battery_level = invalid;
+        CollectEmitter nominal;
+        tk::status::emit_status(sample, nominal);
+        CHECK(nominal.out.find("usable_soc=") == std::string::npos);
+        CHECK(nominal.out.find("vehicle.soc=40\n") != std::string::npos);
+        CHECK(nominal.out.find("last.soc=40\n") != std::string::npos);
+        CHECK(nominal.out.find("vehicle.charge_limit=80\n") != std::string::npos);
+        CHECK(tk::effective_usable_soc(sample.charge) == 40.0f);
+
+        sample.charge.battery_level = invalid;
+        sample.charge.usable_battery_level = 0;
+        CollectEmitter usable;
+        tk::status::emit_status(sample, usable);
+        CHECK(usable.out.find(".soc=") == std::string::npos);
+        CHECK(usable.out.find("vehicle.usable_soc=0\n") != std::string::npos);
+        CHECK(usable.out.find("last.usable_soc=0\n") != std::string::npos);
+        CHECK(tk::effective_usable_soc(sample.charge) == 0.0f);
+    }
+
+    for (float invalid_limit : {0.0f, -1.0f, 101.0f, std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
+        Inputs sample;
+        sample.link = tk::LinkState::Awake;
+        sample.have_charge_age = sample.charge.valid = true;
+        sample.charge.charging_state = "Stopped";
+        sample.charge.has_charge_limit_soc = true;
+        sample.charge.charge_limit_soc = invalid_limit;
+        CHECK(!tk::charge_limit_soc_valid(sample.charge));
+        CollectEmitter limit_out;
+        tk::status::emit_status(sample, limit_out);
+        CHECK(limit_out.out.find("charge_limit=") == std::string::npos);
+    }
+
     // Scenario 1 — awake + charging, BLE link up, full telemetry with a deliberate mix
     // of present/absent fields (float-exact values so the golden is bit-stable).
     Inputs in;
@@ -3172,6 +3220,13 @@ static void test_vehicle_data() {
         CHECK(tk::charge_state_bootstrap_complete(cs1) == true);
         CHECK(tk::charge_state_bootstrap_complete(partial) == false);
 
+        auto missing_status = cs1;
+        missing_status.charging_state = "Unknown";
+        CHECK(!tk::charge_state_bootstrap_complete(missing_status));
+        CollectEmitter unknown;
+        tk::emit_vehicle_charge_state(missing_status, tk::LinkState::Idle, unknown);
+        CHECK(unknown.out.find("link=\"idle\"") != std::string::npos);
+
         auto invalid_flag = cs1;
         invalid_flag.valid = false;
         CHECK(tk::charge_state_bootstrap_complete(invalid_flag) == false);
@@ -3272,6 +3327,7 @@ static void test_vehicle_data() {
         tk::emit_vehicle_charge_state(away, tk::LinkState::Unreachable, e_away);
         CHECK(golden_eq(e_away.out,
             "charging_state=\"Unknown\"\n"
+            "link=\"unreachable\"\n"
             "battery_level=null\n"
             "usable_battery_level=null\n"
             "charge_limit_soc=null\n"
@@ -5564,7 +5620,8 @@ static void test_wake_poll() {
         }
         // Accepted at t=44 -> incomplete_retries advances to 1.
         wake_poll_update(st, {WakeSample::Awake, false, true, true, 31, 44, false, 7});
-        charge_poll_commit(st, 44, true);
+        charge_poll_commit(st, 44, 1);
+        st.observe_queued_retry(true, true, 44);
         CHECK(st.pending == false && st.incomplete_retries == 1 && st.incomplete_retry_in_flight == true);
     }
 
@@ -6679,18 +6736,6 @@ static void test_health_gate() {
     const bool lost_ip_before_event = tk::transport_has_live_ip(true, true, true, 0u);
     CHECK(tk::health_gate_decide(base, base, cap, true, lost_ip_before_event, true) == V::Wait);
 
-    // MQTT broker probe client ID is board-scoped and distinct from esp-mqtt's default ESP32_<MAC> ID.
-    {
-        const uint8_t mac[6] = {0xAA, 0xBB, 0xCC, 0x12, 0x34, 0xEF};
-        char cid[24] = {};
-        CHECK(tk::mqtt_format_probe_client_id(mac, true, cid, sizeof(cid)));
-        CHECK(std::string(cid) == "ESP32_1234EF_probe");
-        CHECK(std::string(cid) != "ESP32_1234EF");
-        CHECK(tk::mqtt_format_probe_client_id(nullptr, false, cid, sizeof(cid)));
-        CHECK(std::string(cid) == "ESP32_probe");
-        CHECK(!tk::mqtt_format_probe_client_id(mac, true, cid, 18));
-    }
-
     // Retired HA discovery entries must emit exact config topics matching the active topic layout.
     {
         CHECK(tk::mqtt::kRetiredDiscoveryEntries.size() == 1);
@@ -6949,6 +6994,10 @@ static void test_mqtt_uri() {
     CHECK(tk::mqtt_probe_http_status(R::Refused)     == 400);
     CHECK(tk::mqtt_probe_http_status(R::Unreachable) == 502);
     CHECK(tk::mqtt_probe_http_status(R::Timeout)     == 502);
+    CHECK(tk::mqtt_probe_http_status(R::Busy)        == 503);
+    CHECK(!tk::mqtt_tls_error_present(0, 0));  // TCP/DNS even for an mqtts URI
+    CHECK(tk::mqtt_tls_error_present(-1, 0));
+    CHECK(tk::mqtt_tls_error_present(0, 1));
     CHECK(tk::mqtt_probe_http_status(R::NoHeap)      == 503);
     CHECK(tk::mqtt_probe_http_status(R::Internal)    == 500);
     // Every outcome says something, and only success says success.
@@ -7432,6 +7481,20 @@ static void test_wifi_rollback() {
     Cfg fresh{};
     tk::stage_wifi_change(fresh, std::string("first"), std::string("pass"));
     CHECK(!fresh.wifi_rollback_active && fresh.wifi_ssid_backup.empty() && fresh.wifi_ssid == "first");
+
+    // A resumed trial measures only uninterrupted time on WiFi after cable loss.
+    tk::DeferredWifiTrial resumed;
+    CHECK(!resumed.observe(100, 0, true, tk::DiscoClass::Auth));
+    CHECK(!resumed.observe(200, 200, false, tk::DiscoClass::Auth));
+    CHECK(!resumed.observe(230, 200, false, tk::DiscoClass::Auth));
+    CHECK(!resumed.observe(231, 200, false, tk::DiscoClass::Auth));
+    CHECK(resumed.observe(260, 200, false, tk::DiscoClass::Auth));
+    CHECK(!resumed.observe(260, 200, false, tk::DiscoClass::None));
+    CHECK(!resumed.observe(260, 200, true, tk::DiscoClass::Auth));
+    CHECK(!resumed.observe(300, 300, false, tk::DiscoClass::ApAbsent));
+    CHECK(!resumed.observe(475, 475, false, tk::DiscoClass::ApAbsent)); // unseen wired flap
+    CHECK(!resumed.observe(654, 475, false, tk::DiscoClass::ApAbsent)); // last sample at 179s
+    CHECK(resumed.observe(655, 475, false, tk::DiscoClass::ApAbsent));
 
     // Late Ethernet takeover during a WiFi rollback trial pauses WiFi retries; never judge stale
     // disconnect evidence or roll back credentials while Ethernet carries the link.
@@ -8212,7 +8275,7 @@ static void test_captive() {
     CHECK(tk::captive_reply_for("/generate_204", false) == CaptiveReply::Page);
     CHECK(tk::captive_reply_for("/", false)             == CaptiveReply::Page);
 
-    // ONE place writes the portal address, so the DNS answer, the DHCP option and the Location
+    // ONE place writes the portal address, so the DNS answer and the Location
     // header cannot drift apart.
     CHECK(std::string(tk::CAPTIVE_PORTAL_URI).find(tk::CAPTIVE_PORTAL_IP) != std::string::npos);
 
@@ -8657,21 +8720,21 @@ static void test_status_sys_and_redaction() {
 // ─── Vehicle data logic (tag 115 usable_battery_level fallback) ──────────────
 static void test_vehicle_data_logic() {
     ChargeStateResult cs;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 0.0);
+    CHECK(!tk::effective_usable_soc(cs).has_value());
 
     // Only nominal present -> fallback
     cs.has_battery_level = true;
     cs.battery_level = 75.0f;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 75.0);
+    CHECK(tk::effective_usable_soc(cs) == 75.0f);
 
     // Both present -> prefer usable
     cs.has_usable_battery_level = true;
     cs.usable_battery_level = 71.0f;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 71.0);
+    CHECK(tk::effective_usable_soc(cs) == 71.0f);
 
     // Only usable present
     cs.has_battery_level = false;
-    CHECK_NEAR(tk::effective_usable_soc(cs), 71.0);
+    CHECK(tk::effective_usable_soc(cs) == 71.0f);
 
     // Identity epoch gating: snapshot taken before pairing cleanup must not publish
     CHECK(tk::telemetry_epoch_matches(0, 0));
@@ -11783,7 +11846,7 @@ static void test_uptime_rollovers() {
     tk::WakePollState retry;
     retry.note_bootstrap(true, false, start);
     retry.note_awake();
-    CHECK(retry.take_pending(start));
+    CHECK(retry.take_pending(start, 1));
     retry.note_bootstrap(true, false, uptime_seconds(tick_wrap_us + 19000000));
     CHECK(!retry.armed);
     retry.note_bootstrap(true, false, uptime_seconds(tick_wrap_us + 20000000));
@@ -11795,7 +11858,7 @@ static void test_uptime_rollovers() {
     const uint32_t near_wrap = UINT32_MAX - 10;
     wrapped.note_bootstrap(true, false, near_wrap);
     wrapped.note_awake();
-    CHECK(wrapped.take_pending(near_wrap));
+    CHECK(wrapped.take_pending(near_wrap, 1));
     wrapped.note_bootstrap(true, false, near_wrap + 9u);
     CHECK(!wrapped.armed);
     wrapped.note_bootstrap(true, false, near_wrap + 29u);
@@ -11809,7 +11872,7 @@ static void test_uptime_rollovers() {
     for (uint32_t offset = 0; offset <= 900; offset += 5) {
         fresh.note_bootstrap(true, true, start + offset);
         fresh.note_awake();
-        if (fresh.take_pending(start + offset)) ++extra_polls;
+        if (fresh.take_pending(start + offset, 1)) ++extra_polls;
     }
     CHECK(extra_polls == 0);
     CHECK(!fresh.armed && !fresh.pending);

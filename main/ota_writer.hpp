@@ -8,6 +8,18 @@
 #include <array>
 
 namespace tk::ota {
+struct BootloaderReference {
+    size_t bytes;
+    OtaIdfVersion idf;
+    Digest sha256;
+    bool matches(const uint8_t* region, size_t region_bytes) const noexcept;
+};
+
+// Published manifests identify the bootloader produced alongside the app. A known digest
+// can suppress an incompatible offer early. Every actual app still passes the prefix check.
+const OtaIdfVersion* offered_bootloader_idf(size_t bytes, const Digest& digest) noexcept;
+const char* bootloader_compatibility_error(const OtaIdfVersion& candidate) noexcept;
+
 struct ImagePolicy {
     char expected[32]{}, current[32]{};
     unsigned target_pr{0};
@@ -32,9 +44,13 @@ public:
     bool configure(ImagePolicy policy) noexcept {
         if (handle_ || partition_ || uncertain_ || validated_ || hash_live_) return false;
         policy_ = policy;
+        compatibility_error_ = nullptr;
         installed_elf_sha256_.fill(0);
         has_installed_elf_sha256_ = false;
         return true;
+    }
+    const char* validation_error(const char* fallback) const noexcept {
+        return compatibility_error_ ? compatibility_error_ : fallback;
     }
     const Digest* installed_elf_sha256() const noexcept {
         return has_installed_elf_sha256_ ? &installed_elf_sha256_ : nullptr;
@@ -49,6 +65,7 @@ private:
     static bool abort(void*) noexcept;
     static bool quiescent(void*) noexcept;
     static bool release(void*) noexcept;
+    const char* compatibility_error_{nullptr};
     ImagePolicy policy_;
     const esp_partition_t* partition_{nullptr};
     esp_ota_handle_t handle_{0};

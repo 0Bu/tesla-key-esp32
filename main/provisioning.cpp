@@ -6,7 +6,6 @@
 #include <array>
 #include <atomic>
 #include <cstring>
-#include <cstdio>
 #include <cstdlib>
 #include <cctype>
 #include <cerrno>
@@ -18,7 +17,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_wifi.h"
-#include "esp_event.h"
+#include "esp_wifi_default.h"
+#include "esp_netif_defaults.h"
 #include "esp_netif.h"
 #include "esp_log.h"
 #include "esp_http_server.h"
@@ -120,8 +120,7 @@ static esp_err_t form_get(httpd_req_t* req) {
     // leave the network "no internet" and never open anything. A 302 + Location is the one answer
     // all three understand, so the probe paths get that and the browser that follows it gets the
     // page. The decision is the host-tested logic/captive.hpp; the portal address is written in
-    // exactly one place there, so the DNS answer, the DHCP option and this Location header cannot
-    // drift apart.
+    // one place there for both the DNS answer and this Location header.
     if (tk::captive_reply_for(req->uri, /*setup_mode=*/true) == tk::CaptiveReply::Redirect) {
         httpd_resp_set_status(req, "302 Found");
         httpd_resp_set_hdr(req, "Location", tk::CAPTIVE_PORTAL_URI);
@@ -430,7 +429,7 @@ struct SetupPortal {
     httpd_handle_t server   = nullptr;
 };
 
-// Bring up the setup AP, its DHCP option, the HTTP form and the captive DNS.
+// Bring up the setup AP, its HTTP form and captive DNS.
 //
 // keep_station: the WiFi driver already runs the station from net_start_wifi(), with its netif and
 // event handlers. The portal then joins it as APSTA, so the stored credentials can be retried in
@@ -451,45 +450,12 @@ static SetupPortal portal_open(NvsStorageAdapter& config_store, bool keep_statio
         }
     }
 
-    const esp_err_t netif_err = esp_netif_init();
-    if (netif_err != ESP_OK && netif_err != ESP_ERR_INVALID_STATE) {
-        provisioning_boot_require(netif_err, "setup network interface substrate");
-    }
-    esp_err_t loop_err = esp_event_loop_create_default();
-    if (loop_err != ESP_OK && loop_err != ESP_ERR_INVALID_STATE) {
-        provisioning_boot_require(loop_err, "setup network event loop");
-    }
-    esp_netif_t* ap_netif = esp_netif_create_default_wifi_ap();
-    if (!ap_netif) boot_fatal("setup AP network interface");
-    portal.ap_netif = ap_netif;
-
-    // RFC 8910 (DHCP option 114): hand the joining client the portal URI in its DHCP lease. Recent
-    // iOS and Android prefer this over probing at all, so the portal opens without depending on the
-    // probe-redirect heuristic below; a client that ignores the option still finds it that way, so
-    // the two are belt and braces rather than alternatives.
-    //
-    // The buffer is STATIC on purpose: esp_netif stores the POINTER it is handed, not a copy, so a
-    // stack buffer here would leave the DHCP server reading freed memory for the life of the AP.
-    {
-        // Copied at runtime rather than brace-initialised: CAPTIVE_PORTAL_URI is a `const char*`
-        // (one definition shared with the DNS answer and the Location header), and a char array
-        // cannot be initialised from a pointer. The COPY is what matters anyway — esp_netif wants a
-        // mutable buffer and keeps the pointer it is given.
-        static char portal_uri[64];
-        std::snprintf(portal_uri, sizeof(portal_uri), "%s", tk::CAPTIVE_PORTAL_URI);
-        esp_netif_dhcps_stop(ap_netif);
-        esp_err_t opt = esp_netif_dhcps_option(ap_netif, ESP_NETIF_OP_SET,
-                                               ESP_NETIF_CAPTIVEPORTAL_URI,
-                                               portal_uri, (int)strlen(portal_uri));
-        if (opt != ESP_OK) {
-            // Named rather than discarded: "the portal doesn't pop" is the report this whole path
-            // exists to prevent, and a silently-dropped option is exactly the evidence that was
-            // missing when it did.
-            ESP_LOGW(TAG, "captive-portal DHCP option not set (%s) — the portal will rely on the "
-                          "probe redirect only", esp_err_to_name(opt));
-        }
-        esp_netif_dhcps_start(ap_netif);
-    }
+    tk::net_init();
+    const esp_netif_config_t ap_config = ESP_NETIF_DEFAULT_WIFI_AP();
+    portal.ap_netif = esp_netif_new(&ap_config);
+    if (!portal.ap_netif) boot_fatal("setup AP network interface");
+    provisioning_boot_require(esp_netif_attach_wifi_ap(portal.ap_netif), "setup AP network interface");
+    provisioning_boot_require(esp_wifi_set_default_wifi_ap_handlers(), "setup AP network interface");
 
     if (wifi_plan == tk::PortalWifiPlan::InitAndStartAp) {
         wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();

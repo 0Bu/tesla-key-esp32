@@ -202,7 +202,8 @@ public:
     using LinkState = tk::LinkState;
     SemaphoreHandle_t command_mutex_{xSemaphoreCreateMutex()};
     std::atomic<bool> cmd_in_flight_{false};
-    std::atomic<uint32_t> last_cmd_ticks_{0};
+    static uint32_t activity_seconds_() { return native_wake_tick() / 1000 + 1; }
+    std::atomic<uint32_t> last_cmd_s_{0};
     tk::LinkInputs link_inputs{};
     CommandOutcome observed;
     unsigned sends{0};

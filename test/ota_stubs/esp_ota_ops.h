@@ -6,7 +6,7 @@
 using esp_err_t = int;
 using esp_ota_handle_t = std::uint32_t;
 using esp_partition_type_t = unsigned;
-struct esp_partition_t { unsigned type, subtype; std::uint32_t address, size; };
+struct esp_partition_t { unsigned type, subtype; std::uint32_t address, size; void* flash_chip{}; };
 #define ESP_OK 0
 #define ESP_FAIL (-1)
 #define ESP_ERR_NO_MEM 0x101
@@ -26,3 +26,11 @@ esp_err_t esp_ota_set_boot_partition(const esp_partition_t*);
 enum esp_ota_img_states_t : unsigned { ESP_OTA_IMG_NEW, ESP_OTA_IMG_PENDING_VERIFY,
     ESP_OTA_IMG_VALID, ESP_OTA_IMG_INVALID, ESP_OTA_IMG_ABORTED, ESP_OTA_IMG_UNDEFINED=~0u };
 esp_err_t esp_ota_get_state_partition(const esp_partition_t*,esp_ota_img_states_t*);
+
+struct esp_bootloader_desc_t { char idf_ver[32]; };
+esp_err_t esp_ota_get_bootloader_description(const esp_partition_t*, esp_bootloader_desc_t*);
+using esp_partition_mmap_handle_t = unsigned;
+constexpr unsigned ESP_PARTITION_MMAP_DATA = 0;
+esp_err_t esp_partition_mmap(const esp_partition_t*, std::size_t, std::size_t, unsigned,
+                             const void**, esp_partition_mmap_handle_t*);
+void esp_partition_munmap(esp_partition_mmap_handle_t);

@@ -1281,7 +1281,8 @@ static void test_wifi_rollback_status_cache(NvsStorageAdapter& storage) {
         const std::vector<uint8_t> staged_blob = last_blob_written;
         script_blob_reads({{ESP_OK, staged_blob.size(), {}},
                            {ESP_OK, staged_blob.size(), staged_blob}});
-        CHECK(tk::cfg_clear_deferred_wifi_trial(storage));
+        auto clear = +[](const tk::ConfigBlob&) {return tk::WifiTrialResolution::Clear;};
+        CHECK(tk::cfg_resolve_wifi_trial(storage, clear, false) == tk::WifiTrialResolution::Clear);
         check_blob_script_consumed();
 
         const std::vector<uint8_t> cleared_blob = last_blob_written;
@@ -1297,14 +1298,71 @@ static void test_wifi_rollback_status_cache(NvsStorageAdapter& storage) {
         script_blob_reads({{ESP_OK, cleared_blob.size(), {}},
                            {ESP_OK, cleared_blob.size(), cleared_blob}});
         clear_call_log();
-        CHECK(tk::cfg_clear_deferred_wifi_trial(storage));
+        CHECK(tk::cfg_resolve_wifi_trial(storage, clear, false) == tk::WifiTrialResolution::Inactive);
         check_blob_script_consumed();
         for (const auto& call : nvs_call_log) CHECK(call.api.find("set_blob") == std::string::npos);
+
+        // A deferred restore changes the credential pair and verdict in the same NVS blob.
+        script_blob_reads({{ESP_OK, staged_blob.size(), {}}, {ESP_OK, staged_blob.size(), staged_blob}});
+        auto restore = +[](const tk::ConfigBlob&) { return tk::WifiTrialResolution::Restore; };
+        CHECK(tk::cfg_resolve_wifi_trial(storage, restore, false) == tk::WifiTrialResolution::Restore);
+        tk::ConfigBlob restored;
+        CHECK(tk::config_blob_decode(last_blob_written.data(), last_blob_written.size(), restored));
+        CHECK(restored.wifi_ssid == "NetA" && restored.wifi_pass == "pass-a-123");
+        CHECK(restored.wifi_rolled_back && !restored.wifi_rollback_active && restored.wifi_ssid_backup.empty());
+
+        // A set_blob error can follow the physical write. Verify the retained restore marker
+        // and commit the same pair before authorizing an automatic reboot.
+        script_blob_reads({{ESP_OK, staged_blob.size(), {}}, {ESP_OK, staged_blob.size(), staged_blob}});
+        next_set_blob_error = ESP_FAIL;
+        CHECK(tk::cfg_resolve_wifi_trial(storage, restore, false) == tk::WifiTrialResolution::RestoreUnconfirmed);
+        const auto uncertain = last_blob_written;
+        script_blob_reads({{ESP_OK, uncertain.size(), {}}, {ESP_OK, uncertain.size(), uncertain}});
+        CHECK(tk::cfg_resolve_wifi_trial(storage, restore, true) == tk::WifiTrialResolution::Restore);
+        CHECK(last_blob_written == uncertain);
+
+        // Even with verify_previous_restore armed, a live link (Wait) or late WiFi proof (Inactive/Clear)
+        // returned by decide() under the lease must suppress re-committing the restore without writing NVS.
+        auto wait_cb = +[](const tk::ConfigBlob&) { return tk::WifiTrialResolution::Wait; };
+        auto inactive_cb = +[](const tk::ConfigBlob&) { return tk::WifiTrialResolution::Inactive; };
+        for (const auto& [cb, expected] : {
+                std::pair{wait_cb, tk::WifiTrialResolution::Wait},
+                std::pair{inactive_cb, tk::WifiTrialResolution::Inactive},
+                std::pair{clear, tk::WifiTrialResolution::Inactive},
+            }) {
+            script_blob_reads({{ESP_OK, uncertain.size(), {}}, {ESP_OK, uncertain.size(), uncertain}});
+            clear_call_log();
+            CHECK(tk::cfg_resolve_wifi_trial(storage, cb, true) == expected);
+            check_blob_script_consumed();
+            for (const auto& call : nvs_call_log) CHECK(call.api.find("set_blob") == std::string::npos);
+        }
+
+        // A rescued boot that lost ownership or failed to write still sees the armed
+        // trial. Its supervisor restores the original backup once the late wire is lost.
+        script_blob_reads({{ESP_OK, staged_blob.size(), {}}, {ESP_OK, staged_blob.size(), staged_blob}});
+        CHECK(tk::cfg_resolve_wifi_trial(storage, restore, true) == tk::WifiTrialResolution::Restore);
+        CHECK(last_blob_written == uncertain);
 
         // Atomic cfg_update_ota_channel under ConfigEncodeLease: unproven trial preserves backup;
         // proven trial clears backup atomically alongside the new OTA channel.
         static bool wifi_proven_flag = false;
-        auto proven_cb = +[]() -> bool { return wifi_proven_flag; };
+        auto proven_cb = +[](const tk::ConfigBlob& loaded) -> bool {
+            return wifi_proven_flag && tk::wifi_credentials_match(loaded, "NetB", "pass-b-123");
+        };
+        // A failed /set_wifi save can expose its new blob immediately. The old lease
+        // belongs to the previous password, even if the new pair kept the same SSID.
+        auto untried = deferred;
+        untried.wifi_pass = "untried-password";
+        next_set_blob_error = ESP_FAIL;
+        CHECK(!tk::cfg_save(storage, untried));
+        const auto unconfirmed = last_blob_written;
+        script_blob_reads({{ESP_OK, unconfirmed.size(), {}}, {ESP_OK, unconfirmed.size(), unconfirmed}});
+        wifi_proven_flag = true;
+        CHECK(tk::cfg_update_ota_channel(storage, 1, proven_cb) == tk::ConfigUpdateResult::Saved);
+        tk::ConfigBlob after_ota;
+        CHECK(tk::config_blob_decode(last_blob_written.data(), last_blob_written.size(), after_ota));
+        CHECK(after_ota.wifi_rollback_active && after_ota.wifi_ssid_backup == "NetA");
+        CHECK(after_ota.wifi_pass == "untried-password" && after_ota.wifi_pass_backup == "pass-a-123");
         wifi_proven_flag = false;
         script_blob_reads({{ESP_OK, staged_blob.size(), {}},
                            {ESP_OK, staged_blob.size(), staged_blob}});
@@ -1338,7 +1396,7 @@ static void test_wifi_rollback_status_cache(NvsStorageAdapter& storage) {
         static tk::ConfigUpdateResult nested_result = tk::ConfigUpdateResult::Error;
         busy_storage = &storage;
         nested_result = tk::ConfigUpdateResult::Error;
-        auto reentrant_cb = +[]() -> bool {
+        auto reentrant_cb = +[](const tk::ConfigBlob&) -> bool {
             nested_result = tk::cfg_update_ota_channel(*busy_storage, 1, nullptr);
             return false;
         };

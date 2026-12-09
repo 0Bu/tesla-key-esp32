@@ -55,10 +55,11 @@ int build_drive_state_poll(TeslaBLE::Client* client, uint8_t* buff, size_t* len)
                  static_cast<unsigned>(retries));
     } else {
         ESP_LOGW(TAG,
-                 "incomplete ChargeState during bootstrap (soc_ok=%u limit_ok=%u amps_ok=%u) — retrying with backoff",
+                 "incomplete ChargeState during bootstrap (soc_ok=%u limit_ok=%u amps_ok=%u state_ok=%u) — retrying with backoff",
                  static_cast<unsigned>((valid_mask & 1u) != 0),
                  static_cast<unsigned>((valid_mask & 2u) != 0),
-                 static_cast<unsigned>((valid_mask & 4u) != 0));
+                 static_cast<unsigned>((valid_mask & 4u) != 0),
+                 static_cast<unsigned>((valid_mask & 8u) != 0));
     }
 }
 
@@ -441,8 +442,8 @@ void VehicleController::process_pending_telemetry_() {
             tk::MutexGuard g(cache_mutex_);
             if (tk::telemetry_epoch_matches(charge_epoch, identity_epoch_.load(std::memory_order_acquire))) {
                 last_known_charge_ = std::move(parsed);
-                const uint32_t now = xTaskGetTickCount();
-                last_charge_ticks_.store(now);
+                const uint32_t now = activity_seconds_();
+                last_charge_s_.store(now);
                 charge_state_generation_.fetch_add(1);
                 charge_cache_stale_reported_.store(false);
                 note_contact_();
@@ -456,7 +457,7 @@ void VehicleController::process_pending_telemetry_() {
             tk::MutexGuard g(cache_mutex_);
             if (tk::telemetry_epoch_matches(climate_epoch, identity_epoch_.load(std::memory_order_acquire))) {
                 last_known_climate_ = std::move(parsed);
-                last_climate_ticks_.store(xTaskGetTickCount());
+                last_climate_s_.store(activity_seconds_());
                 climate_state_generation_.fetch_add(1);
                 note_contact_();
             }
@@ -661,21 +662,21 @@ void VehicleController::process_ble_host_events_() {
     }
 }
 
-bool VehicleController::enqueue_background_poll_(const std::string& name, tk::BleDomain domain, Builder builder) {
+uint32_t VehicleController::enqueue_background_poll_(const std::string& name, tk::BleDomain domain, Builder builder) {
     // Caller holds vehicle_mutex_. Recheck after acquiring it: a foreground transaction may
     // have started since the scheduler's earlier snapshot, while this task waited for the lock.
-    if (cmd_in_flight_.load()) return false;
-    if (!command_identity_ready_()) return false;
-    if (command_runner_.is_queue_full()) return false;
+    if (cmd_in_flight_.load()) return 0;
+    if (!command_identity_ready_()) return 0;
+    if (command_runner_.is_queue_full()) return 0;
     const uint32_t now_ms = static_cast<uint32_t>(pdTICKS_TO_MS(xTaskGetTickCount()));
     const uint32_t cmd_id = command_runner_.enqueue(
         name, domain, tk::WakePolicy::NoWakeSkip, 10000, now_ms, {}, nullptr);
     if (cmd_id > 0) {
         command_runner_.set_command_effect(cmd_id, tk::CommandEffect::ReadOnly);
         command_builders_[cmd_id % tk::CommandRunner::kMaxQueueSize] = std::move(builder);
-        return true;
+        return cmd_id;
     }
-    return false;
+    return 0;
 }
 
 // Keep optional telemetry snapshots/builders in their own bounded frame. Scheduling and the
@@ -1469,7 +1470,14 @@ void VehicleController::process_rx_frame_(const uint8_t* frame, size_t len) {
     }
 }
 
-void VehicleController::drive_command_runner_() {
+bool VehicleController::charge_sample_pending_() noexcept {
+    portENTER_CRITICAL(&telemetry_pending_mux_);
+    const bool pending = (telemetry_pending_mask_ & PendingCharge) != 0;
+    portEXIT_CRITICAL(&telemetry_pending_mux_);
+    return pending;
+}
+
+void VehicleController::drive_command_runner_(uint32_t queued_retry_id) {
     if (!command_identity_ready_()) {
         retire_vcsec_contexts_();
         return;
@@ -1513,6 +1521,11 @@ void VehicleController::drive_command_runner_() {
     if (action == tk::TxAction::None) {
         return;
     }
+
+    // A prior response can already have supplied the missing sample in this iteration.
+    // Let the normal cache publication and bootstrap decision run before this retry's first write.
+    if (action == tk::TxAction::SendCommandPayload && cmd->id == queued_retry_id &&
+        !cmd->payload_maybe_sent && charge_sample_pending_()) return;
 
     // B1: tesla-ble builders already emit the complete wire frame (Client::prepend_length).
     // tk::build_ble_tx_frame() keeps it unchanged and is exercised against the real library by
@@ -1665,7 +1678,19 @@ void VehicleController::loop_task_fn_(void* arg) {
             // so it can't wedge every later command.
             tk::SemGuard g(self->vehicle_mutex_);
             try {
-                if (self->command_identity_ready_()) self->drive_command_runner_();
+                if (self->command_identity_ready_()) self->drive_command_runner_(wake_poll.queued_retry_id);
+                if (wake_poll.queued_retry_id) {
+                    // This read-only poll enters AwaitingResponse only after its payload write succeeds.
+                    auto* cmd = self->command_runner_.current_command();
+                    const bool sent = cmd && cmd->id == wake_poll.queued_retry_id &&
+                                      cmd->state == tk::CommandState::AwaitingResponse;
+                    // The bootstrap schedules the next attempt. Disable the runner's inner
+                    // response retry so one counted command sends at most one full payload.
+                    if (sent) cmd->max_retries = cmd->retry_count;
+                    wake_poll.observe_queued_retry(sent,
+                        self->command_runner_.contains_command(wake_poll.queued_retry_id),
+                        tk::uptime_seconds(static_cast<uint64_t>(esp_timer_get_time())));
+                }
             } catch (const std::exception& e) {
                 runner_failed = true;
                 snprintf(runner_what, sizeof(runner_what), "%s", e.what());
@@ -1719,12 +1744,13 @@ void VehicleController::loop_task_fn_(void* arg) {
         const uint32_t now_s = tk::uptime_seconds(static_cast<uint64_t>(esp_timer_get_time()));
         bool charging_state = false;
         tk::WakeSample sample = tk::WakeSample::Unknown;
+        const uint32_t previous_retry_id = wake_poll.queued_retry_id;
         if (paired) {
             const bool conn = self->ble_connected();
             bool stopped = false;
             bool charge_complete = false;
             uint8_t charge_valid_mask = 0;
-            uint32_t charge_ticks = 0;
+            uint32_t charge_stamp_s = 0;
             uint32_t charge_gen = 0;
             {
                 // Classify and timestamp the same sample without copying its strings.
@@ -1737,8 +1763,9 @@ void VehicleController::loop_task_fn_(void* arg) {
                     charge_complete = tk::charge_state_bootstrap_complete(cs);
                     charge_valid_mask = (tk::charge_battery_level_valid(cs) ? 1u : 0u) |
                                         (tk::charge_limit_soc_valid(cs) ? 2u : 0u) |
-                                        (tk::charge_amps_valid(cs) ? 4u : 0u);
-                    charge_ticks = self->last_charge_ticks_.load();
+                                        (tk::charge_amps_valid(cs) ? 4u : 0u) |
+                                        (tk::charge_state_known(cs) ? 8u : 0u);
+                    charge_stamp_s = self->last_charge_s_.load();
                     charge_gen = self->charge_state_generation_.load();
                 }
             }
@@ -1764,7 +1791,7 @@ void VehicleController::loop_task_fn_(void* arg) {
             //      newly booted MCU can answer with valid SOC while omitting charging_amps. Use the
             //      ChargeState-specific clock — seconds_since_contact also advances for
             //      climate/drive/tyres/closures and so cannot prove the SOC itself is current.
-            const uint32_t charge_age = have_charge ? (xTaskGetTickCount() - charge_ticks) / configTICK_RATE_HZ : 0;
+            const uint32_t charge_age = have_charge ? activity_seconds_() - charge_stamp_s : 0;
             const bool stably_asleep = self->vcsec_stably_asleep_(tk::kAsleepDebounceS);
             const bool prev_saw_incomplete = wake_poll.saw_incomplete_charge;
             const bool prev_incomplete_exhausted = wake_poll.incomplete_exhausted;
@@ -1785,12 +1812,19 @@ void VehicleController::loop_task_fn_(void* arg) {
             charge_pause = {};
         }
 
+        // A complete sample, lost link, stable sleep or pairing reset can retire the
+        // tracked ID before its payload was sent. Withdraw that exact read from the FIFO.
+        if (previous_retry_id && !wake_poll.queued_retry_id) {
+            tk::SemGuard g(self->vehicle_mutex_);
+            if (g) self->command_runner_.cancel_queued_background_read(previous_retry_id);
+        }
+
         // ── Active-window gate ──────────────────────────────────────────────────────────
         // The three background blocks below open an INFOTAINMENT session, which keeps the
         // car's main computer awake. Run them ONLY while the car has a reason to be awake,
         // so a parked, idle car can actually reach sleep (no vampire drain). The window is
         // open when EITHER holds:
-        //   • an evcc/manual command in the last kActiveWindowMs (last_cmd_ticks_), OR
+        //   • an evcc/manual command in the last kActiveWindowS (last_cmd_s_), OR
         //   • the car is charging (cached charging_state — a charging car is awake anyway).
         // We deliberately do NOT open the window merely because the car is observed awake:
         // that is self-perpetuating — our own infotainment polling keeps the MCU awake, which
@@ -1853,9 +1887,8 @@ void VehicleController::loop_task_fn_(void* arg) {
         //     outside the window so a self-woken or rebooted-awake car refreshes its stale/empty SOC
         //     without our opening the window — otherwise evcc keeps acting on the stale reading or
         //     failing on HTTP 503s. While the window is open the 10 s cadence mostly covers it,
-        //     but a pending one-shot can still fire between two cadence ticks; the drive
-        //     companion poll is then enqueued too (a harmless duplicate of the rotation's
-        //     drive slot: NO_WAKE_SKIP, and background items expire after 10 s);
+        //     but a pending one-shot can still fire between two cadence ticks. The first such
+        //     poll may enqueue one Drive companion per episode; ChargeState retries stay charge-only;
         //   • a short ChargeState-only follow-up after a charging stop (#485).
         // All use NO_WAKE_SKIP: a car reported ASLEEP is skipped and no explicit wake command is
         // requested. UNKNOWN/AWAKE can still permit Infotainment/SessionInfo traffic; its physical
@@ -1863,25 +1896,25 @@ void VehicleController::loop_task_fn_(void* arg) {
         // odometer is current after a drive; it uses the same NO_WAKE_SKIP policy.
         const bool poll_cadence = window && (now_ticks - last_poll_ticks > pdMS_TO_TICKS(10000));
         const bool pause_probe_due = !window && charge_pause.due(sample, now_s);
-        const bool wake_pending = wake_poll.pending;
+        const bool wake_pending = wake_poll.pending && !wake_poll.drive_refreshed && !wake_poll.armed_for_incomplete;
         if (tk::charge_poll_due({paired, poll_cadence, self->ble_connected(),
                                  self->cmd_in_flight_.load(), now_s, pause_probe_due}, wake_poll)) {
-            bool charge_enqueued = false;
+            uint32_t charge_command_id = 0;
             {
                 tk::SemGuard g(self->vehicle_mutex_);
-                charge_enqueued = self->enqueue_background_poll_(
+                charge_command_id = self->enqueue_background_poll_(
                     "Charge State Poll", tk::BleDomain::Infotainment,
                     +[](TeslaBLE::Client* client, uint8_t* buff, size_t* len) {
                         return client->build_car_server_get_vehicle_data_message(
                             buff, len, CarServer_GetVehicleData_getChargeState_tag);
                     });
-                if (charge_enqueued && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {
-                    (void)self->enqueue_background_poll_(
+                if (charge_command_id && tk::wake_poll_refreshes_drive(poll_cadence, wake_pending)) {
+                    wake_poll.drive_refreshed = self->enqueue_background_poll_(
                         "Drive State Poll", tk::BleDomain::Infotainment, build_drive_state_poll);
                 }
             }
-            tk::charge_poll_commit(wake_poll, now_s, charge_enqueued);
-            if (charge_enqueued) {
+            tk::charge_poll_commit(wake_poll, now_s, charge_command_id);
+            if (charge_command_id) {
                 if (poll_cadence) last_poll_ticks = now_ticks;
                 if (pause_probe_due) charge_pause.begin_attempt(now_s);
                 ESP_LOGD(TAG, "background charge-state refresh…");
@@ -1949,10 +1982,10 @@ bool VehicleController::seconds_since_charge_state_(uint32_t& out) const {
     for (int attempt = 0; attempt < 3; ++attempt) {
         const uint32_t gen1 = charge_state_generation_.load();
         if (gen1 == 0) return false;
-        const uint32_t ticks = last_charge_ticks_.load();
+        const uint32_t stamp = last_charge_s_.load();
         const uint32_t gen2 = charge_state_generation_.load();
         if (gen1 == gen2) {
-            out = (xTaskGetTickCount() - ticks) / configTICK_RATE_HZ;
+            out = activity_seconds_() - stamp;
             return true;
         }
     }
@@ -1960,9 +1993,9 @@ bool VehicleController::seconds_since_charge_state_(uint32_t& out) const {
 }
 
 bool VehicleController::active_window_now_(bool charging_state) const {
-    const uint32_t lc = last_cmd_ticks_.load();
-    const uint32_t now_ticks = xTaskGetTickCount();
-    const bool recent_cmd = tk::command_is_recent(lc, now_ticks, pdMS_TO_TICKS(kActiveWindowMs));
+    const uint32_t lc = last_cmd_s_.load();
+    const uint32_t now_s = activity_seconds_();
+    const bool recent_cmd = tk::command_is_recent(lc, now_s, kActiveWindowS);
     uint32_t charge_age = 0;
     const bool have_charge = seconds_since_charge_state_(charge_age);
     return tk::active_window_open({recent_cmd, charging_state, have_charge, charge_age});
@@ -1986,12 +2019,12 @@ bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_m
         // pair an old value with the timestamp from a newer response.
         tk::MutexGuard g(cache_mutex_);
         cached = last_known_charge_;
-        sample = last_charge_ticks_.load();
+        sample = last_charge_s_.load();
         generation = charge_state_generation_.load();
     }
     if (!cached.valid) return false;
 
-    uint32_t now = xTaskGetTickCount();
+    uint32_t now = activity_seconds_();
     // Same active-window decision as the background poll, plus a guard against stale Charging/
     // Starting values resurfacing as HTTP 200 while the vehicle is still reachable (e.g. after
     // the 60 s charging-arm timeout without a newer ChargeState). Unreachable vehicles remain
@@ -2006,7 +2039,7 @@ bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_m
     const bool have_sample_age = generation != 0;
 
     uint32_t sample_age_s = have_sample_age
-        ? (now - sample) / configTICK_RATE_HZ
+        ? now - sample
         : 0;
     if (!tk::charge_cache_usable(cached.valid, active_window,
                                  have_sample_age, sample_age_s,
@@ -2038,17 +2071,17 @@ bool VehicleController::get_vehicle_climate(tk::VehicleClimateData& out) {
             return false;
         }
         snapshot = tk::vehicle_climate_data(last_known_climate_);
-        sample = last_climate_ticks_.load();
+        sample = last_climate_s_.load();
         generation = climate_state_generation_.load();
         charging = last_known_charge_.valid &&
                    (last_known_charge_.charging_state == "Charging" ||
                     last_known_charge_.charging_state == "Starting");
     }
-    const uint32_t now = xTaskGetTickCount();
+    const uint32_t now = activity_seconds_();
     const bool active_window = active_window_now_(charging);
     // generation is the "have sample" bit so a callback at FreeRTOS tick 0 is not "never received".
     const bool have_age = generation != 0;
-    const uint32_t age_s = have_age ? (now - sample) / configTICK_RATE_HZ : 0;
+    const uint32_t age_s = have_age ? now - sample : 0;
     out = snapshot;
     return tk::climate_cache_usable(snapshot.valid, active_window, have_age, age_s);
 }

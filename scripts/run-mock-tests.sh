@@ -143,6 +143,8 @@ if [ "$REQUIRE_ALL" = 1 ]; then
         test/test_inline_assets.py \
         main/www/prune_css_comments.py \
         test/generate_ota_admission_adapter.py \
+        test/generate_mqtt_probe_adapter.py \
+        test/test_mqtt_probe_runtime.cpp \
         test/generate_mqtt_discovery_adapter.py \
         test/test_ota_admission.cpp \
         test/run-cjson-oom-tests.sh \
@@ -285,6 +287,11 @@ else
     run_gate "compile stack sample tests" 120 "$CXX" -std=c++17 -Wall -Wextra -Werror -pthread \
         -Itest/stubs -Imain -o "$BUILD_DIR/stack_sample_tests" test/test_stack_sample.cpp
     run_gate "execute stack sample tests" 120 "$BUILD_DIR/stack_sample_tests"
+    run_gate "generate MQTT probe adapter" 120 python3 test/generate_mqtt_probe_adapter.py \
+        "$BUILD_DIR/mqtt_probe_runtime.generated.hpp"
+    run_gate "compile MQTT probe lifecycle" 120 "$CXX" -std=c++17 -Wall -Wextra -Werror \
+        -Imain -I"$BUILD_DIR" -o "$BUILD_DIR/mqtt_probe_runtime_tests" test/test_mqtt_probe_runtime.cpp
+    run_gate "execute MQTT probe lifecycle" 120 "$BUILD_DIR/mqtt_probe_runtime_tests"
     run_gate "generate clock shell adapters" 120 python3 test/generate_clock_adapters.py \
         "$BUILD_DIR/clock_adapters.generated.hpp"
     run_gate "compile clock shell tests" 120 "$CXX" -std=c++17 -Wall -Wextra -Werror \

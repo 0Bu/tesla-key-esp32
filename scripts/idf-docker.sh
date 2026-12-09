@@ -159,13 +159,17 @@ fi
 mkdir -p "$repo_root/.ccache"
 mount_flags+=(-v "$repo_root/.ccache":/project/.ccache)
 
-extra_env=()
+build_env=()
 if [ -n "${IDF_PY_BUILD_JOBS:-}" ]; then
-  extra_env+=(-e "IDF_PY_BUILD_JOBS=$IDF_PY_BUILD_JOBS")
+  build_env+=("IDF_PY_BUILD_JOBS=$IDF_PY_BUILD_JOBS")
 fi
 if [ -n "${CCACHE_DISABLE:-}" ]; then
-  extra_env+=(-e "CCACHE_DISABLE=$CCACHE_DISABLE")
+  build_env+=("CCACHE_DISABLE=$CCACHE_DISABLE")
 fi
+extra_env=()
+for setting in ${build_env[@]+"${build_env[@]}"}; do
+  extra_env+=(-e "$setting")
+done
 
 # Authoritative gate builds (CI, reproducibility, firmware size) forbid caller-provided CCACHE_* variables
 is_authoritative_gate=0
@@ -287,10 +291,12 @@ if [ "$is_authoritative_gate" -eq 0 ] && ([ "${IDF_DOCKER_DAEMON:-0}" = "1" ] ||
     echo "idf-docker: auto-starting daemon ($daemon_name)..." >&2
     "$0" daemon start >&2
   fi
-  exec docker exec ${tty_flags[@]+"${tty_flags[@]}"} \
-    ${extra_env[@]+"${extra_env[@]}"} \
-    "$daemon_name" \
-    bash -c 'if [ -f /tmp/esp_env.sh ]; then . /tmp/esp_env.sh; else . /opt/esp/idf/export.sh >/dev/null 2>&1; fi; exec "$@"' -- "${run_cmd[@]}"
+  # Source the cached IDF toolchain first. Apply only this invocation's build options
+  # afterwards, including removal of overrides inherited from an older daemon.
+  exec docker exec ${tty_flags[@]+"${tty_flags[@]}"} "$daemon_name" \
+    bash -c 'if [ -f /tmp/esp_env.sh ]; then . /tmp/esp_env.sh; else . /opt/esp/idf/export.sh >/dev/null 2>&1; fi; exec "$@"' -- \
+    env -u IDF_PY_BUILD_JOBS -u CCACHE_DISABLE ${build_env[@]+"${build_env[@]}"} \
+    "CCACHE_MAXSIZE=${CCACHE_MAXSIZE:-2G}" "NINJA_STATUS=${NINJA_STATUS:-[%f/%t (%r running)] }" "${run_cmd[@]}"
 fi
 
 # Hard limits keep a local ESP-IDF build from starving co-resident services. They are explicit

@@ -263,17 +263,59 @@ static void restore_clock_from_nvs(NvsStorageAdapter& config_store) {
 // ─── app_main ─────────────────────────────────────────────────────────────────
 
 static std::atomic<bool> s_deferred_wifi_trial_pending{false};
+// The boot writer publishes this together with the pending flag; only the supervisor changes it afterwards.
+static bool s_verify_previous_wifi_restore = false;
+// Written once before starting the station and publishing the pending flag or HTTP server.
+static std::string s_station_ssid;
+static std::string s_station_password;
+static tk::DeferredWifiTrial s_deferred_window; // owned exclusively by the heap supervisor
+
+static bool station_credentials_match(const tk::ConfigBlob& stored) noexcept {
+    return tk::wifi_credentials_match(stored, s_station_ssid, s_station_password);
+}
 
 namespace tk {
+bool wifi_credentials_proven(const ConfigBlob& stored) noexcept {
+    return net_wifi_ever_up() && station_credentials_match(stored);
+}
+
+static bool deferred_wifi_rollback_due() {
+    const bool wired = net_kind() == NetLink::Eth;
+    const auto loss_s = net_ethernet_last_loss_s();
+    const auto now_s = static_cast<uint32_t>(esp_timer_get_time() / 1000000);
+    return s_deferred_window.observe(now_s, loss_s, wired,
+                                     net_wifi_disconnect_class());
+}
+
+static WifiTrialResolution deferred_wifi_decision(const ConfigBlob& stored) {
+    if (stored.wifi_rollback_active) {
+        if (!station_credentials_match(stored)) return WifiTrialResolution::Inactive;
+        if (net_wifi_ever_up()) return WifiTrialResolution::Clear;
+    } else if (net_wifi_ever_up()) {
+        return WifiTrialResolution::Inactive;
+    }
+    // Recheck after acquiring the configuration lease and reading the current snapshot.
+    return deferred_wifi_rollback_due() ? WifiTrialResolution::Restore : WifiTrialResolution::Wait;
+}
+
 [[gnu::noinline]] void wifi_service_deferred_trial_commit() noexcept {
     if (!s_deferred_wifi_trial_pending.load(std::memory_order_acquire)) return;
-    if (!s_cfg_store || !net_wifi_ever_up()) return;
+    if (!s_cfg_store) return;
     try {
-        OtaHealthCommitGuard owner;
-        if (!owner) return;
-        if (cfg_clear_deferred_wifi_trial(*s_cfg_store)) {
-            s_deferred_wifi_trial_pending.store(false, std::memory_order_release);
-            ESP_LOGI(TAG, "deferred WiFi credential trial proven — cleared one-shot backup");
+        if (!net_wifi_ever_up() && !deferred_wifi_rollback_due()) return;
+        OtaConfigRestartGuard owner;
+        if (!owner.try_begin()) return;
+        const auto result = cfg_resolve_wifi_trial(*s_cfg_store, deferred_wifi_decision, s_verify_previous_wifi_restore);
+        if (result == WifiTrialResolution::RestoreUnconfirmed) {
+            s_verify_previous_wifi_restore = true;
+            return;
+        }
+        if (result == WifiTrialResolution::Wait) return;
+        s_deferred_wifi_trial_pending.store(false, std::memory_order_release);
+        if (result == WifiTrialResolution::Restore) {
+            owner.seal();
+            tk::stack_watch_sample(tk::StackWatch::HeapSupervisor);
+            esp_restart(); // Automatic WiFi rollback never confirms a pending image.
         }
     } catch (...) {}
 }
@@ -597,8 +639,10 @@ extern "C" void app_main() {
     // Resolve WiFi credentials from the configuration snapshot verified above. With an armed VIN
     // journal this point is unreachable on blob probe/read/CRC/schema failure, so setup mode can
     // never consume a stale legacy fallback before identity recovery.
-    static std::string ssid     = cfg_blob.wifi_ssid;
-    static std::string password = cfg_blob.wifi_pass;
+    auto& ssid = s_station_ssid;
+    auto& password = s_station_password;
+    ssid = cfg_blob.wifi_ssid;
+    password = cfg_blob.wifi_pass;
 
     // Is there a wire? Probed HERE, before the setup-portal decision and before anything else
     // has touched a GPIO — it tries the bounded, hardware-verified candidate table by reading the
@@ -648,7 +692,9 @@ extern "C" void app_main() {
     ESP_LOGI(TAG, "VIN: %s  BLE MAC: %s  Board MAC: %s", vin.c_str(),
              ble_mac.empty() ? "(scan)" : ble_mac.c_str(), board_mac_text);
 
-    warm_crypto_runtime_();
+    // The SDK can abort while reserving a crypto interrupt. Recovery must reach HTTP/USB
+    // without re-entering optional startup work that may have caused the previous panic.
+    if (!safe_mode) warm_crypto_runtime_();
     log_heap("preinit");
 
     // Restore a strictly validated estimate only if the warm clock is unset. NTP alone
@@ -884,7 +930,7 @@ extern "C" void app_main() {
     // fallback to the setup portal so the user can reconfigure it.
     const tk::WifiStartResult wifi_start = on_wire
         ? tk::WifiStartResult::DeferredToEthernet
-        : tk::net_start_wifi(ssid.c_str(), password.c_str(), cfg_blob.wifi_rollback_active);
+        : tk::net_start_wifi(ssid, password, cfg_blob.wifi_rollback_active);
     const bool wifi_proven = !on_wire && wifi_start == tk::WifiStartResult::Connected;
     bool rollback_unpersisted = false;
     if (!on_wire && !wifi_proven) {
@@ -896,20 +942,14 @@ extern "C" void app_main() {
             // onto it, rather than dropping into the setup portal — which would require someone to
             // be standing next to the device, the exact situation being able to change WiFi over
             // the LAN exists to avoid.
-            ESP_LOGE(TAG, "WiFi credential change failed — restoring the previous network and "
-                          "rebooting (reported on /status as wifi.rolled_back)");
             {
                 OtaConfigRestartGuard owner;
-                if (owner.try_begin()) {
-                    cfg_blob.wifi_ssid = cfg_blob.wifi_ssid_backup;
-                    cfg_blob.wifi_pass = cfg_blob.wifi_pass_backup;
-                    cfg_blob.wifi_ssid_backup.clear();
-                    cfg_blob.wifi_pass_backup.clear();
-                    cfg_blob.wifi_rollback_active = false;
-                    cfg_blob.wifi_rolled_back = true;
+                rollback_unpersisted = !owner.try_begin();
+                if (!rollback_unpersisted && !tk::net_wifi_ever_up() && !tk::net_is_up()) {
+                    // A lease acquired since the initial fallback decision supersedes it.
+                    // Check under the restart owner immediately before changing the snapshot.
+                    tk::restore_wifi_trial(cfg_blob);
                     if (tk::cfg_save(config_store, cfg_blob)) {
-                        // Automatic rollback never confirms a candidate. Retain the actual owner
-                        // through restart so heap recovery cannot cross this committed repair.
                         static_assert(!tk::ota_reboot_confirms_pending_image(
                             tk::OtaRebootClass::AutomaticWifiRollback));
                         owner.seal();
@@ -918,14 +958,11 @@ extern "C" void app_main() {
                         esp_restart();
                         for (;;) vTaskDelay(pdMS_TO_TICKS(10000));
                     }
+                    rollback_unpersisted = true;
                 }
             }
-            // The restore lives in NVS alone, so an unpersisted one would be re-decided identically
-            // on every boot — a reboot loop we cannot write our way out of. Fall through to the
-            // portal instead, which at least leaves the device configurable.
-            ESP_LOGE(TAG, "could not persist the credential rollback — falling back to the setup "
-                          "portal rather than rebooting into a loop");
-            rollback_unpersisted = true;
+            if (rollback_unpersisted)
+                ESP_LOGW(TAG, "WiFi credential rollback unconfirmed; checking for a usable link");
         }
         // LAST look before surrendering the running firmware to the portal. The Ethernet
         // driver keeps polling through the whole WiFi boot window, so a cable plugged in
@@ -969,13 +1006,12 @@ extern "C" void app_main() {
             ESP_LOGW(TAG, "WiFi credentials are good but the one-shot backup was not cleared");
         }
     }
-    if (!rollback_unpersisted && (cfg_blob.wifi_rollback_active || boot_trial_clear_failed)) {
-        // Keep the deferred trial clear armed so once WiFi proves itself later (or NVS recovers)
-        // the one-shot backup is durably cleared rather than staying stale in NVS.
+    if (!on_wire && (rollback_unpersisted || cfg_blob.wifi_rollback_active || boot_trial_clear_failed)) {
+        // Ethernet may have rescued the boot after an unsuccessful restore. An NVS error
+        // can leave either snapshot visible. Resolve the authoritative one after cable loss,
+        // even when invalid credentials prevented the station from starting in the first place.
+        s_verify_previous_wifi_restore = rollback_unpersisted;
         s_deferred_wifi_trial_pending.store(true, std::memory_order_release);
-        // If WiFi already proved itself during retrying-portal recovery or late-boot association,
-        // persist the clear immediately rather than waiting for the first supervisor tick.
-        if (tk::net_wifi_ever_up()) tk::wifi_service_deferred_trial_commit();
     }
     if (!on_wire) log_heap("wifi");
 
