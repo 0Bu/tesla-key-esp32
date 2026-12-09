@@ -79,7 +79,7 @@ static int         s_interval_s = 15;
 static bool        s_client_started = false;
 
 // The configuration worker leases the client ID; the publisher owns all resume retries.
-enum class BridgeState { Running, Paused, ResumeDue };
+enum class BridgeState { Running, Publishing, Paused, ResumeDue };
 static std::atomic<BridgeState> s_bridge_state{BridgeState::Running};
 
 // State topics are indexed by the hardware-free production registry's domain enum.
@@ -98,9 +98,14 @@ static tk::TaskWatchdogSubscription* s_pub_watchdog = nullptr;
 
 // ─── Publish helpers ──────────────────────────────────────────────────────────
 static bool pub(const char* topic, const char* payload, bool retain = true) {
-    if (!s_client || !topic || !payload || s_bridge_state.load() != BridgeState::Running) return false;
+    if (!s_client || !topic || !payload) return false;
+    // Order every in-flight write (especially retained "online") before a probe can
+    // retire the bridge. Neither task waits for the other to release this state.
+    auto running = BridgeState::Running;
+    if (!s_bridge_state.compare_exchange_strong(running, BridgeState::Publishing)) return false;
     const int message_id =
         esp_mqtt_client_publish(s_client, topic, payload, 0, 1, retain ? 1 : 0);
+    s_bridge_state.store(BridgeState::Running);
     // Every caller runs on mqtt_pub. Feeding only AFTER the blocking call returns preserves the
     // watchdog's ability to catch a wedged socket while proving progress through a long discovery
     // burst, whose many individually-completed publishes may legitimately outlive one 60 s cycle.
@@ -234,7 +239,7 @@ static bool publish_state() {
             payload.charge_limit = cs.charge_limit_soc;
             payload.has_power = cs.has_charger_power;
             payload.power = cs.charger_power;
-            payload.has_amps = cs.has_charging_amps;
+            payload.has_amps = tk::charge_amps_valid(cs);
             payload.amps = cs.charging_amps;
             // Tesla reports these imperial; convert to metric for HA (the Tesla-compatible
             // /api path keeps miles for evcc). range: miles → km, rate: mph → km/h.
@@ -797,7 +802,19 @@ bool mqtt_ha_pause_for_probe() noexcept {
     if (!s_configured.load()) return true;
     auto running = BridgeState::Running;
     if (!s_bridge_state.compare_exchange_strong(running, BridgeState::Paused)) return false;
-    if (esp_mqtt_client_stop(s_client) != ESP_OK) {
+    // The SDK can retransmit an unacknowledged retained "online" independently of
+    // the publisher. No new QoS 1 writes enter the outbox while the bridge is paused.
+    if (esp_mqtt_client_get_outbox_size(s_client) != 0) {
+        s_bridge_state.store(BridgeState::Running);
+        return false;
+    }
+    // SDK stop sends a clean DISCONNECT, cancelling the broker's last will. Clear
+    // the old retained availability first, even when the candidate is another broker.
+    // QoS 0 writes to the current connection and cannot replay a stale offline after resume.
+    if ((s_connected.load() &&
+         esp_mqtt_client_publish(s_client, s_avail.c_str(), "offline", 0, 0, 1) < 0) ||
+        esp_mqtt_client_stop(s_client) != ESP_OK) {
+        s_need_discovery.store(true);
         s_bridge_state.store(BridgeState::Running);
         return false;
     }

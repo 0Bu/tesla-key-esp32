@@ -156,7 +156,6 @@ if [ "${1:-}" = "--self-test" ]; then
   exit 0
 fi
 
-mkdir -p "$repo_root/.ccache"
 mount_flags+=(-v "$repo_root/.ccache":/project/.ccache)
 
 build_env=()
@@ -191,18 +190,12 @@ if [ "$is_authoritative_gate" -eq 0 ] && [ "${CCACHE_DISABLE:-0}" != "1" ]; then
   )
 fi
 
-# Fast-Build: mount a dedicated Docker volume at /build_cache to avoid macOS VirtioFS I/O latency.
-vol_flags=()
-if [ "${IDF_FAST_BUILD:-0}" = "1" ] || [ "${1:-}" = "daemon" ]; then
-  if ! docker volume inspect "$build_vol_name" >/dev/null 2>&1; then
-    docker volume create "$build_vol_name" >/dev/null
-    # Use the pinned toolchain image and normal resource ceiling even for volume setup.
-    # Refuse setup failure before a daemon or build can start.
-    docker run --rm --init --cpus 1.5 --memory 1800m --user 0:0 --entrypoint /bin/chmod \
+# Docker creates a missing named volume on mount. A previous interrupted setup may
+# have left one owned by root, so restore write access before starting its consumer.
+prepare_build_volume() {
+  docker run --rm --init --cpus 1.5 --memory 1800m --user 0:0 --entrypoint /bin/chmod \
       -v "$build_vol_name":/b "$image" 777 /b >/dev/null
-  fi
-  vol_flags=(-v "$build_vol_name":/build_cache)
-fi
+}
 
 # Daemon management commands:
 #   scripts/idf-docker.sh daemon start
@@ -219,12 +212,14 @@ if [ "${1:-}" = "daemon" ]; then
         fi
         echo "idf-docker: running daemon ($daemon_name) does not match the current toolchain pin or resource limits — recreating it" >&2
       fi
+      mkdir -p "$repo_root/.ccache"
+      prepare_build_volume
       docker rm -f "$daemon_name" >/dev/null 2>&1 || true
       echo "idf-docker: starting background daemon ($daemon_name)..."
       docker run -d --init --name "$daemon_name" \
         --cpus 1.5 --memory 1800m \
         --label "org.tesla-key.idf-mount-contract=$mount_label" \
-        ${vol_flags[@]+"${vol_flags[@]}"} \
+        -v "$build_vol_name":/build_cache \
         "${mount_flags[@]}" -w /project \
         -u "$(id -u):$(id -g)" -e HOME=/tmp \
         -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
@@ -307,6 +302,12 @@ fi
 # user a writable home; GIT_CONFIG safe.directory='*' avoids git "dubious ownership" on the
 # mounted repo and on /opt/esp/idf.
 # A real PID-1 reaper is required: killed query descendants must disappear, not remain zombies.
+mkdir -p "$repo_root/.ccache"
+vol_flags=()
+if [ "${IDF_FAST_BUILD:-0}" = "1" ]; then
+  prepare_build_volume
+  vol_flags=(-v "$build_vol_name":/build_cache)
+fi
 exec docker run --rm --init --cpus 1.5 --memory 1800m ${tty_flags[@]+"${tty_flags[@]}"} \
   ${vol_flags[@]+"${vol_flags[@]}"} \
   "${mount_flags[@]}" -w /project \

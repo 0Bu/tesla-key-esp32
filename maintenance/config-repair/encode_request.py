@@ -64,11 +64,20 @@ def service_target(value, *, mqtt):
         scheme, authority = raw.split(b'://', 1)
         if not mqtt or scheme.lower() not in (b'mqtt', b'mqtts'):
             raise ValueError('invalid service scheme')
+    if mqtt:
+        if any(c in authority for c in b'/?#') or authority.count(b'@') > 1:
+            raise ValueError('invalid MQTT authority')
+        authority = authority.rsplit(b'@', 1)[-1]
     host, separator, port = authority.rpartition(b':')
     if not separator and not mqtt:
         host = authority
     elif not (host and 1 <= len(port) <= 5 and port.isdigit() and 1 <= int(port) <= 65535):
         raise ValueError('invalid service host or port')
+    if mqtt:
+        bracketed = host.startswith(b'[') and host.endswith(b']')
+        address = host[1:-1] if bracketed else host
+        if not address or any(c in address for c in (b'[]' if bracketed else b':[]')):
+            raise ValueError('invalid MQTT host')
     if not mqtt and (b'/' in host or b':' in host):
         raise ValueError('invalid syslog host')
     return raw

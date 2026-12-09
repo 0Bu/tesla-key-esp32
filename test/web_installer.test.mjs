@@ -620,6 +620,31 @@ test("Flash keeps the configuration only for this firmware on an nvs-compatible 
   assert.equal(configurationKeepable(null), true, "a device that was not inspected keeps both choices");
 });
 
+test("USB preservation follows the default NVS label on multi-partition boards", async () => {
+  const rows = partitionRows().filter(([name]) => name !== "coredump");
+  const renamed = rows.map(([name, ...rest]) => [name === "nvs" ? "factory_data" : name, ...rest]);
+  const extra = (name) => [name, "data", "nvs", 0x12000, 0x6000];
+  for (const [layout, keep] of [
+    [[...rows, extra("factory_data")], true],
+    [renamed, false],
+    [[...renamed, extra("nvs")], false],
+    [[...rows, extra("nvs")], false]
+  ]) {
+    const table = checksummedPartitionTable(layout);
+    const reads = [];
+    const flash = flashImage({ 0x8000: table, 0x20000: appHead() });
+    const installed = await inspectInstalledFirmware({ async readFlash(offset, length) {
+      reads.push([offset, length]);
+      return flash(offset, length);
+    } }, PARTITION_TABLE, "4MB");
+    assert.equal(configurationKeepable(installed), keep);
+    if (!keep) {
+      assert.equal(installed.unsafeLayout, true);
+      assert.deepEqual(reads, [[0x8000, 0x100]]);
+    }
+  }
+});
+
 test("device probing checks chip and installed firmware, then resets into it and closes the port", async () => {
   const fake = fakeEsptool();
   const port = openPort();

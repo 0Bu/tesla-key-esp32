@@ -3095,7 +3095,7 @@ test("boot sends its actual clock fallback through the common mutation header po
     return { ok: true, status: 200, async json() { return { result: true }; } };
   };
   context.poll = () => {};
-  context.resumeOta = () => {};
+  context.resumeOta = async () => {};
   context.boot();
   await Promise.resolve();
   assert.equal(calls.length, 1);
@@ -4637,5 +4637,93 @@ test("OTA pauses both vehicle actions until a status fetch started after the pau
     await context.poll();
     assert.match(element("hicon").innerHTML, asleep ? /Wake the car/ : /Start charging/);
     assert.deepEqual(commands, []);
+  }
+});
+
+test("opening the dashboard waits for OTA detection before polling or offering vehicle actions", async () => {
+  for (const phase of ["downloading", "checking", "idle", "unavailable"]) {
+    const {context, element} = loadUi();
+    const calls = [];
+    let finishProbe, interval;
+    const frame = {vin: "TESTVIN0000000001", paired: true, link: "awake", vehicle: {status: "Stopped", soc: 40}};
+    const progress = {...offered(), state: phase};
+    context.setInterval = (fn, delay) => { if (delay === 4000) interval = fn; };
+    context.fetch = async url => {
+      calls.push(url.split("?")[0]);
+      if (url === "/ota/status") {
+        if (calls.filter(call => call === url).length === 1) return new Promise(resolve => { finishProbe = resolve; });
+        return {ok: true, json: async () => progress};
+      }
+      return {ok: true, json: async () => frame};
+    };
+    context.boot();
+    await new Promise(resolve => setImmediate(resolve));
+    await context.heroTap();
+    await context.poll();
+    assert.deepEqual(calls, ["/set_time", "/ota/status"]);
+    assert.equal(element("fwCheckBtn").disabled, true);
+    finishProbe({ok: phase !== "unavailable", json: async () => progress});
+    await new Promise(resolve => setImmediate(resolve));
+    await interval();
+    assert.equal(context.isOtaBusy(), phase === "downloading" || phase === "checking");
+    if (context.isOtaBusy()) {
+      await context.heroTap();
+      assert.equal(calls.includes("/status"), false);
+      assert.equal(context.heroActFn, null);
+    } else {
+      assert.match(element("hicon").innerHTML, /Start charging/);
+    }
+    assert.ok(!calls.some(call => call.startsWith("/api/")));
+  }
+});
+
+test("an open dashboard follows an external check and resumes from a fresh status without adopting its offer", async () => {
+  const {context, element} = loadUi();
+  const calls = [];
+  let busy = false, finishProgress;
+  context.fetch = async url => {
+    calls.push(url.split("?")[0]);
+    if (url === "/ota/status") return {ok: true, json: () => new Promise(resolve => { finishProgress = resolve; })};
+    return {ok: true, json: async () => ({vin: "TESTVIN0000000001", paired: true, link: "asleep", ota: {busy}})};
+  };
+  await context.poll();
+  assert.match(element("hicon").innerHTML, /Wake the car/);
+  busy = true;
+  await context.poll();
+  assert.equal(context.isOtaBusy(), true);
+  assert.match(element("hicon").innerHTML, /disabled/);
+  await context.heroTap();
+  await context.wakeCar();
+  assert.deepEqual(calls, ["/status", "/status", "/ota/status"]);
+  busy = false;
+  finishProgress(offered());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ["/status", "/status", "/ota/status", "/status"]);
+  assert.equal(context.isOtaBusy(), false);
+  assert.equal(context.otaOffer, null);
+  assert.match(element("hicon").innerHTML, /Wake the car/);
+});
+
+test("returning to a sleeping browser refreshes stale vehicle controls before a charge or wake request", async () => {
+  for (const [asleep, age, elapsed] of [[false, 2, 120000], [true, null, 120000], [false, 30, 1000], [false, 0, -1000]]) {
+    const {context} = loadUi();
+    let wall = 1000000, reads = 0;
+    context.Date = {now: () => wall};
+    context.performance = {now: () => 0}; // Some browsers pause the monotonic clock during system sleep.
+    const frame = {vin: "TESTVIN0000000001", paired: true, link: asleep ? "asleep" : "awake",
+      ...(asleep ? {} : {vehicle: {status: "Stopped", soc: 40}, charge_age_s: age})};
+    const commands = [];
+    context.fetch = async url => {
+      if (url.startsWith("/status")) { reads++; return {ok: true, json: async () => frame}; }
+      commands.push(url.split("/").pop());
+      return {ok: true, json: async () => ({response: {result: true}})};
+    };
+    await context.poll();
+    wall += elapsed;
+    await context.heroTap();
+    assert.deepEqual(commands, []);
+    assert.equal(reads, 2);
+    await context.heroTap();
+    assert.deepEqual(commands, [asleep ? "wake_up" : "charge_start"]);
   }
 });

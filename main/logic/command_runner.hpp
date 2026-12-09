@@ -287,6 +287,12 @@ public:
     static constexpr uint32_t kMaxRetryDelayMs = 5000;
     static constexpr uint32_t kDefaultRxInterChunkTimeoutMs = 3000;
 
+    // VehicleController indexes its builder array by command ID modulo the FIFO capacity.
+    // Preserve the next slot across rollover while keeping zero reserved for rejection.
+    static constexpr uint32_t next_command_id(uint32_t id) noexcept {
+        return id == UINT32_MAX ? (UINT32_MAX % kMaxQueueSize) + 1u : id + 1u;
+    }
+
     CommandRunner() noexcept = default;
 
     // Reset all internal state, dispatcher, sessions, and active commands.
@@ -331,8 +337,6 @@ public:
         const size_t tail = (queue_head_ + queue_count_) % kMaxQueueSize;
         CommandRequest& cmd = queue_[tail];
         cmd = CommandRequest{};
-        cmd.id = next_cmd_id_++;
-        if (next_cmd_id_ == 0) next_cmd_id_ = 1;
         cmd.name = std::string(name);
         cmd.domain = domain;
         cmd.wake_policy = wake_policy;
@@ -347,6 +351,9 @@ public:
         cmd.max_retries = max_retries;
         cmd.vcsec_reply_kind = vcsec_reply_kind;
 
+        // Commit the ID and FIFO slot together after all fallible work, including the name copy.
+        cmd.id = next_cmd_id_;
+        next_cmd_id_ = next_command_id(cmd.id);
         queue_count_++;
         return cmd.id;
     }

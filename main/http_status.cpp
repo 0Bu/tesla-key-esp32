@@ -125,6 +125,7 @@ static cJSON* build_status_object(bool redact) {
     in.wifi_rolled_back = tk::cfg_wifi_rolled_back();
     in.ota_channel = tk::ota_channel_name(ota_get_channel());
     in.ota_verification = ota_cached_verification_state();
+    in.ota_busy = ota_is_busy();
 
     in.mqtt_configured = mqtt_ha_configured();
     in.mqtt_connected  = mqtt_ha_connected();

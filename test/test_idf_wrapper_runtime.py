@@ -44,12 +44,20 @@ import json,os,pathlib,sys
 args=sys.argv[1:]
 with pathlib.Path(os.environ['FIXTURE_DOCKER_LOG']).open('a') as log:
  log.write(json.dumps(args)+'\\n')
-if args[:2]==['volume','inspect']:sys.exit(1)
-if args[:2]==['volume','create']:sys.exit(0)
+state_path=os.environ.get('FIXTURE_VOLUME_STATE')
+state=pathlib.Path(state_path) if state_path else None
+if args[:2]==['volume','inspect']:sys.exit(0 if state and state.exists() else 1)
+if args[:2]==['volume','create']:
+ if state and not state.exists():state.write_text('unprepared')
+ sys.exit(0)
 if args and args[0]=='inspect':
  print('false');sys.exit(0)
 if args and args[0]=='run' and '--entrypoint' in args:
- sys.exit(int(os.environ.get('FIXTURE_HELPER_EXIT','0')))
+ code=int(os.environ.get('FIXTURE_HELPER_EXIT','0'))
+ if state:state.write_text('unprepared' if code else 'writable')
+ sys.exit(code)
+if state and args and args[0]=='run' and any(a.endswith(':/build_cache') for a in args):
+ sys.exit(0 if state.is_file() and state.read_text()=='writable' else 13)
 if args and args[0] in ('run','exec','rm'):sys.exit(0)
 sys.exit(87)
 ''')
@@ -102,6 +110,28 @@ sys.exit(87)
                     assert len(runs) == (1 if mode == 'ordinary' else 2), runs
                 print('PASS actual IDF wrapper:', layout, mode, 'helper exit', helper_exit)
 
+        (archive / '.ccache').rmdir()
+        env = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ['PATH'],
+                   IDF_FAST_BUILD='1', IDF_DOCKER_DAEMON='0', FIXTURE_DOCKER_LOG=str(log))
+        for action in (['daemon'], ['daemon', 'status'], ['daemon', 'stop']):
+            log.unlink(missing_ok=True)
+            subprocess.run(['bash', str(archive / 'scripts/idf-docker.sh'), *action],
+                           env=env, check=True, capture_output=True, timeout=15)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            assert [call[0] for call in calls] == ['rm' if action[-1] == 'stop' else 'inspect'], calls
+            assert not (archive / '.ccache').exists()
+
+        for action in (['true'], ['daemon', 'start']):
+            state = workspace / 'volume-state'
+            state.unlink(missing_ok=True)
+            for helper_exit in (37, 0):
+                result = subprocess.run(['bash', str(archive / 'scripts/idf-docker.sh'), *action],
+                    env=dict(env, FIXTURE_HELPER_EXIT=str(helper_exit), FIXTURE_VOLUME_STATE=str(state)),
+                    capture_output=True, timeout=15)
+                assert result.returncode == helper_exit, (action, helper_exit, result.stderr)
+                assert state.read_text() == ('unprepared' if helper_exit else 'writable')
+        print('PASS actual IDF wrapper: status/stop skip setup and failed volume preparation is retried')
+
         # A Linux-style PATH without shasum must still isolate checkout volume names.
         # Only passive Docker is available here; the wrapper cannot reach a daemon.
         minimal = workspace / 'linux-bin'; minimal.mkdir()
@@ -125,7 +155,8 @@ sys.exit(87)
                     cwd=root, env=env, text=True, capture_output=True, timeout=15)
                 assert result.returncode == 0, result.stderr
                 calls = [json.loads(line) for line in log.read_text().splitlines()]
-                volume = next(args[2] for args in calls if args[:2] == ['volume', 'create'])
+                helper = next(args for args in calls if '--entrypoint' in args)
+                volume = helper[helper.index('-v') + 1].removesuffix(':/b')
                 assert volume.startswith('idf-build-') and 'default' not in volume, volume
                 volumes.append(volume)
             assert len(set(volumes)) == 2, volumes

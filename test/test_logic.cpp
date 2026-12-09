@@ -2518,6 +2518,22 @@ static void test_status_model() {
         CHECK(limit_out.out.find("charge_limit=") == std::string::npos);
     }
 
+    for (int amps : {-1, 0, 16}) {
+        for (bool reported : {false, true}) {
+            Inputs sample;
+            sample.link = tk::LinkState::Awake;
+            sample.have_charge_age = sample.charge.valid = true;
+            sample.charge.has_charging_amps = reported;
+            sample.charge.charging_amps = amps;
+            CollectEmitter out;
+            tk::status::emit_status(sample, out);
+            if (reported && amps >= 0)
+                CHECK(out.out.find("vehicle.amps=" + std::to_string(amps) + "\n") != std::string::npos);
+            else
+                CHECK(out.out.find("vehicle.amps=") == std::string::npos);
+        }
+    }
+
     // Scenario 1 — awake + charging, BLE link up, full telemetry with a deliberate mix
     // of present/absent fields (float-exact values so the golden is bit-stable).
     Inputs in;
@@ -3138,10 +3154,12 @@ static void test_status_model() {
     Inputs ota_dev;
     ota_dev.vin = "UNKNOWN"; ota_dev.version = "1.4.2";
     ota_dev.ota_channel = "dev";
+    ota_dev.ota_busy = true;
     ota_dev.ota_verification = tk::OtaVerificationState::PendingVerify;
     CollectEmitter e_ota_dev;
     tk::status::emit_status(ota_dev, e_ota_dev);
     CHECK(e_ota_dev.out.find("ota{\nota.channel=\"dev\"\n") != std::string::npos);
+    CHECK(e_ota_dev.out.find("ota.busy=true\n") != std::string::npos);
     CHECK(e_ota_dev.out.find("ota.verification=\"pending_verify\"\n") != std::string::npos);
 
     Inputs ota_none;
@@ -7512,6 +7530,8 @@ static void test_wifi_rollback() {
     CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::Failed, true, true)
           == tk::WifiBootFallback::KeepRunning);
     CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::DeferredToEthernet, false, true)
+          == tk::WifiBootFallback::KeepRunning);
+    CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::DeferredToEthernet, false, false)
           == tk::WifiBootFallback::SetupPortalWithRetry);
     CHECK(tk::wifi_boot_fallback(tk::WifiStartResult::Failed, false, true)
           == tk::WifiBootFallback::RollbackAndReboot);
@@ -9931,6 +9951,18 @@ static void test_command_fault() {
 
 static void test_command_runner() {
     using namespace tk;
+
+    // The builder for every live entry must keep a distinct slot even when IDs wrap past zero.
+    constexpr auto capacity = CommandRunner::kMaxQueueSize;
+    for (size_t offset = 0; offset < capacity; ++offset) {
+        uint32_t id = UINT32_MAX - static_cast<uint32_t>(offset);
+        std::array<bool, capacity> used{};
+        for (size_t i = 0; i < capacity; ++i) {
+            CHECK(id && !used[id % capacity]);
+            used[id % capacity] = true;
+            id = CommandRunner::next_command_id(id);
+        }
+    }
 
     // 1. Enqueue & FIFO ordering and queue saturation
     {

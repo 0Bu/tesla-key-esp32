@@ -21,8 +21,16 @@ constexpr int pdTRUE = 1, pdPASS = 1, ESP_OK = 0;
 static TickType_t now;
 static int semaphores, starts, stops, probes;
 static bool late, refuse, no_reply, slow_cleanup, restart_ok = true, stop_ok = true, spawn_ok = true;
-static int s_client;
-static std::atomic<bool> s_configured{false}, s_connected{false};
+static int s_client = 1;
+static std::atomic<bool> s_configured{false}, s_connected{false}, s_need_discovery{false};
+static const std::string s_avail = "test/availability";
+static std::string retained;
+static bool publish_ok = true;
+static int outbox_bytes;
+static int esp_mqtt_client_get_outbox_size(int) { return outbox_bytes; }
+struct PublisherWatchdog { void feed() {} };
+static PublisherWatchdog* s_pub_watchdog = nullptr;
+static int esp_mqtt_client_publish(int, const char*, const char*, int, int, int);
 static void (*pending)(void*);
 static void* argument;
 static void run_worker() {
@@ -50,7 +58,12 @@ static int xTaskCreate(void (*task)(void*), const char*, int, void* arg, int, vo
 }
 static void vTaskDelete(void*) {}
 static void vTaskDelay(TickType_t ticks) { now += ticks; }
-static int esp_mqtt_client_stop(int) { ++stops; return stop_ok ? ESP_OK : -1; }
+static int esp_mqtt_client_stop(int) {
+    ++stops;
+    // Pinned SDK stop sends DISCONNECT before closing the socket; no will is published.
+    if (s_connected) assert(retained == "offline");
+    return stop_ok ? ESP_OK : -1;
+}
 static int esp_mqtt_client_start(int) { ++starts; return restart_ok ? ESP_OK : -1; }
 namespace tk {
 constexpr auto kPrioMqttPub = 4;
@@ -98,6 +111,18 @@ static int esp_mqtt_client_destroy(ProbeClient* client) { delete client; return 
 #include "mqtt_probe_runtime.generated.hpp"
 
 using Result = tk::MqttProbeResult;
+static int esp_mqtt_client_publish(int, const char* topic, const char* payload, int, int qos, int retain) {
+    assert(s_avail == topic && retain == 1);
+    if (std::string(payload) == "online") {
+        assert(qos == 1 && !mqtt_ha_pause_for_probe()); // pause racing an in-flight publish
+    } else {
+        assert(std::string(payload) == "offline" && qos == 0);
+        assert(!pub(s_avail.c_str(), "online")); // publisher racing a graceful stop
+    }
+    if (!publish_ok) return -1;
+    retained = payload;
+    return 0;
+}
 static int esp_mqtt_client_stop(ProbeClient*) {
     assert(!s_configured || s_bridge_state.load() == BridgeState::Paused);
     if (slow_cleanup) now += kMqttProbeWindowMs + 1;
@@ -123,10 +148,27 @@ int main() {
     assert(mqtt_ha_ready_to_publish() && starts == 0);
     tk::admission = tk::RuntimeAdmissionState::Ready;
     s_configured = true; s_connected = true;
+    assert(pub(s_avail.c_str(), "online") && retained == "online");
+    // The SDK can retransmit unacknowledged online independently of the publisher.
+    // It may even reconnect while the probe is attempting to stop a disconnected client.
+    outbox_bytes = 16;
+    for (bool connected : {true, false}) {
+        s_connected = connected;
+        assert(!mqtt_ha_pause_for_probe() && retained == "online" && stops == 0);
+    }
+    outbox_bytes = 0;
+    s_connected = true;
+    publish_ok = false;
+    assert(!mqtt_ha_pause_for_probe() && retained == "online" && stops == 0);
+    publish_ok = true;
+    s_need_discovery = false;
     stop_ok = false;
     assert(!mqtt_ha_pause_for_probe() && mqtt_ha_ready_to_publish());
+    assert(retained == "offline" && s_need_discovery);
+    assert(pub(s_avail.c_str(), "online"));
     stop_ok = true;
     assert(mqtt_ha_pause_for_probe() && !s_connected && !mqtt_ha_ready_to_publish());
+    assert(retained == "offline" && !pub(s_avail.c_str(), "online"));
     assert(!mqtt_ha_pause_for_probe());
     mqtt_ha_resume_after_probe();
     restart_ok = false;

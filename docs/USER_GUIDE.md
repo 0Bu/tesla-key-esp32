@@ -89,7 +89,7 @@ In the USB installer, **Connect** restarts the board to read its chip, partition
 | **Flash** | Updates the bootloader, partition table, app and OTA selector. Preserves WiFi, VIN, MQTT, pairing and sessions on a compatible tesla-key-esp32 layout. If the log reports `Installed firmware unknown`, choose this only for a known tesla-key-esp32 installation. |
 | **Clean flash** | Erases all flash after confirmation. Use for first installation or intentional recovery. Back up NVS before erasing an existing configuration. |
 
-If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. The installer checks the table’s MD5 checksum when present, its end marker, the OTA slot numbering and the flash ranges. Compatible older layouts without a checksum or coredump partition can still keep their settings.
+If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. The installer checks the table’s MD5 checksum when present, its end marker, the OTA slot numbering and the flash ranges. To keep configuration, the installed table must have exactly one partition named `nvs`, with type `data/nvs`, offset `0x9000` and size `0x6000`. Compatible older layouts without a checksum or coredump partition can still keep their settings.
 
 - After an install the log shows `Booted <version>`, or a warning after 20 s.
 - A single authorized port can auto-reconnect and reset the board. After a board reset or with

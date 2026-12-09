@@ -47,9 +47,9 @@ enum class WifiStartResult : uint8_t {
 };
 
 enum class WifiBootFallback : uint8_t {
-    KeepRunning,           // Ethernet carries the link; stay up and keep any armed backup
+    KeepRunning,           // A link is up or the supervisor can resume an interrupted trial
     RollbackAndReboot,     // WiFi trial failed with no link -> restore backup and reboot
-    SetupPortalWithRetry,  // Ordinary failure or interrupted trial after Eth dropped -> retrying portal
+    SetupPortalWithRetry,  // No link or armed backup for recovery -> retrying portal
 };
 
 // Decide app_main's action when !on_wire and WiFi did not prove its credentials. A working wired
@@ -58,7 +58,9 @@ enum class WifiBootFallback : uint8_t {
 inline constexpr WifiBootFallback wifi_boot_fallback(WifiStartResult start_result,
                                                      bool link_is_up,
                                                      bool rollback_active) noexcept {
-    if (link_is_up) return WifiBootFallback::KeepRunning;
+    if (link_is_up || (rollback_active && start_result == WifiStartResult::DeferredToEthernet)) {
+        return WifiBootFallback::KeepRunning;
+    }
     if (start_result == WifiStartResult::Failed && rollback_active) {
         return WifiBootFallback::RollbackAndReboot;
     }

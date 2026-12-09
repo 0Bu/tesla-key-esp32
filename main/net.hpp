@@ -81,6 +81,8 @@ bool net_wifi_station_started();
 // True once the WiFi station has obtained a DHCP lease on this boot (even if Ethernet took over
 // during the boot trial and WiFi associated only later).
 bool net_wifi_ever_up();
+// True after either transport's first lease, including one lost during startup.
+bool net_ever_up();
 uint32_t net_ethernet_last_loss_s();
 DiscoClass net_wifi_disconnect_class();
 

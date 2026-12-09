@@ -119,6 +119,7 @@ unsigned     net_reconnect_count(){ return s_reconnects.load(); }
 // boot is not counted.
 static std::atomic<bool> s_ever_up{false};
 static std::atomic<bool> s_wifi_ever_up{false};
+bool net_ever_up() { return s_ever_up.load(); }
 
 // Per-transport lease state. BOTH can be true at once: a board whose W5500 found no lease at
 // boot falls back to WiFi with the Ethernet driver still running, so a cable plugged in later
@@ -187,16 +188,15 @@ static void recompute_link() {
 // disagree with s_kind — the exact class of drift the old five-`extern` arrangement invited.
 static void link_up(NetLink kind) {
     const bool was_up = (s_kind.load() != NetLink::None);
+    const bool previously_online = s_ever_up.load();
+    s_ever_up.store(true);
     advance_lease_generation(kind);
     if (kind == NetLink::Eth) s_eth_lease.store(true); else s_wifi_lease.store(true);
     if (kind == NetLink::Wifi) s_wifi_ever_up.store(true);
     recompute_link();
     // Count a RE-establishment, not a transport switch: going from one live transport to the
     // other is not an outage anybody needs to see in the flap counter.
-    if (!was_up) {
-        if (s_ever_up.load()) s_reconnects.fetch_add(1);
-        s_ever_up.store(true);
-    }
+    if (!was_up && previously_online) s_reconnects.fetch_add(1);
 }
 
 static void link_down(NetLink kind) {
@@ -423,22 +423,14 @@ WifiStartResult net_start_wifi(const std::string& ssid, const std::string& passw
         EventBits_t bits = xEventGroupWaitBits(s_wifi_events.load(),
             WIFI_CONNECTED_BIT | WIFI_ETH_UP_BIT, pdFALSE, pdFALSE,
             pdMS_TO_TICKS(tk::kWifiBootWindowS * 1000));
-        if (bits & WIFI_CONNECTED_BIT) {
+        if ((bits & WIFI_CONNECTED_BIT) || s_wifi_ever_up.load()) {
             ESP_LOGI(TAG, "WiFi connected to '%s'", ssid.c_str());
             return WifiStartResult::Connected;
         }
-        if (s_eth_lease.load()) {
-            // WiFi retries pause once Ethernet holds a lease (PauseForEthernet); never judge
-            // stale disconnect reasons or roll back credentials while Ethernet carries the link.
+        if (net_ever_up()) {
+            // The supervisor measures a fresh window from the actual lease loss.
             ESP_LOGW(TAG, "Ethernet came up during WiFi credential trial — deferring trial and keeping backup");
             return WifiStartResult::DeferredToEthernet;
-        }
-        if (bits & WIFI_ETH_UP_BIT) {
-            // Transient Ethernet flap woke this wait early and already dropped before checking;
-            // reset the auth streak and re-wait without charging a full checkpoint window.
-            watch.auth = 0;
-            vTaskDelay(pdMS_TO_TICKS(10));
-            continue;
         }
         elapsed += (int)tk::kWifiBootWindowS;
         const int checked = elapsed;

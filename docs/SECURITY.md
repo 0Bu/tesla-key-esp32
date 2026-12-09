@@ -25,7 +25,7 @@ Factory units normally ship with Flash Encryption/Secure Boot off and ROM downlo
 
 OTA and verified app-only USB preserve NVS and leave the partition table intact ([layout proof](DEVELOPMENT.md#installed-layout-proof)). Runtime expects OTA slots at `0x20000` and `0x210000` (`0x1f0000` each); historical layouts need key-preserving USB recovery.
 
-Web Serial **Flash** preserves NVS after verifying the installed boot-slot project and NVS range; if the read is inconclusive, choose **Flash** only for a known `tesla-key-esp32` unit. Always use the flasher stub—the ROM loader's 16 KiB erase blocks can overlap NVS during a partition-table write, and a foreign NVS can prevent boot. **Clean flash**, merged writes and whole-chip erase destroy NVS; take a private backup first. Firmware rollback never restores keys/settings, and identity/NVS mutations require separate explicit authorization ([installer operation](USER_GUIDE.md#updates-and-recovery)).
+Web Serial **Flash** checks the boot candidate's project and the name, type and range of the default NVS partition before offering to keep configuration. If the read is inconclusive, choose **Flash** only for a known `tesla-key-esp32` unit. Always use the flasher stub—the ROM loader's 16 KiB erase blocks can overlap NVS during a partition-table write, and a foreign NVS can prevent boot. **Clean flash**, merged writes and whole-chip erase destroy NVS; take a private backup first. Firmware rollback never restores keys/settings, and identity/NVS mutations require separate explicit authorization ([installer operation](USER_GUIDE.md#updates-and-recovery)).
 
 ## MQTT transport
 

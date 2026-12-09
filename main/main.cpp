@@ -945,7 +945,7 @@ extern "C" void app_main() {
             {
                 OtaConfigRestartGuard owner;
                 rollback_unpersisted = !owner.try_begin();
-                if (!rollback_unpersisted && !tk::net_wifi_ever_up() && !tk::net_is_up()) {
+                if (!rollback_unpersisted && !tk::net_ever_up()) {
                     // A lease acquired since the initial fallback decision supersedes it.
                     // Check under the restart owner immediately before changing the snapshot.
                     tk::restore_wifi_trial(cfg_blob);
@@ -969,9 +969,11 @@ extern "C" void app_main() {
         // during those ~30 s can have taken the link while this branch was being reached —
         // and dropping a working, reachable device into a captive AP would be the worst
         // possible answer to "the network is up".
-        if (tk::net_is_up()) {
-            ESP_LOGW(TAG, "WiFi did not come up, but the link is carried by %s — staying up",
-                     tk::net_link_str(tk::net_kind()));
+        // A brief lease still hands an armed trial to the supervisor. Waiting in the
+        // portal for another lease would prevent a bad trial from restoring its backup.
+        const bool trial_pending = cfg_blob.wifi_rollback_active || rollback_unpersisted;
+        if (tk::net_is_up() || (trial_pending && tk::net_ever_up())) {
+            ESP_LOGW(TAG, "network lease observed during WiFi startup — continuing boot");
         } else if (rollback_unpersisted) {
             // The station still holds the refused trial pair and the restored one exists only in
             // RAM, so a retry would repeat the refusal: the terminal portal, as before.

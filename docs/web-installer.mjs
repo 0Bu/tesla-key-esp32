@@ -864,12 +864,14 @@ export function parsePartitionTable(bytes) {
   return partitions;
 }
 
-// The configuration survives a Flash only where the installed table puts nvs exactly where this
-// firmware expects it; the table itself may differ (an older layout without coredump, say).
+// nvs_flash_init() and nvs_open() use the partition named "nvs". A board can also have
+// separately named NVS partitions for other data.
 export function hasCompatibleNvs(partitions) {
-  return partitions.some((partition) => partition.type === PARTITION_TYPE_DATA &&
-    partition.subtype === PARTITION_SUBTYPE_NVS &&
-    partition.offset === FLASH_LAYOUT.nvs.offset && partition.size === FLASH_LAYOUT.nvs.size);
+  const named = partitions.filter((partition) => partition.label === "nvs");
+  if (named.length !== 1) return false;
+  const [partition] = named;
+  return partition.type === PARTITION_TYPE_DATA && partition.subtype === PARTITION_SUBTYPE_NVS &&
+    partition.offset === FLASH_LAYOUT.nvs.offset && partition.size === FLASH_LAYOUT.nvs.size;
 }
 
 export function otaSequenceCrc(sequence) {

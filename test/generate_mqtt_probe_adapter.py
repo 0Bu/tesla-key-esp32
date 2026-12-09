@@ -14,6 +14,7 @@ def section(source, first, after):
 
 Path(sys.argv[1]).write_text("\n".join((
     section(bridge, "enum class BridgeState", "// State topics"),
+    section(bridge, "static bool pub(", "// Print the complete object"),
     section(bridge, "static bool mqtt_ha_ready_to_publish", "static void publisher_task"),
     section(bridge, "bool mqtt_ha_pause_for_probe", "bool mqtt_ha_configured"),
     section(http, "struct MqttProbeCtx {", "// SDK stop joins"),

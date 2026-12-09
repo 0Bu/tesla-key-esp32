@@ -106,6 +106,7 @@ struct Inputs {
 
     // OTA update channel ("release" or "dev"). Empty = omitted.
     std::string ota_channel;
+    bool        ota_busy{false};
 
     // BLE link / discovery.
     bool                   ble_connected{false}, ble_scanning{false};
@@ -299,6 +300,7 @@ inline void emit_status(const Inputs& in, E& e) {
     if (!in.ota_channel.empty()) {
         e.obj_begin("ota");
         e.str("channel", in.ota_channel.c_str());
+        if (in.ota_busy) e.boolean("busy", true);
         e.str("verification", tk::ota_verification_name(in.ota_verification));
         e.obj_end();
     }
@@ -404,7 +406,7 @@ inline void emit_status(const Inputs& in, E& e) {
         if (tk::charge_limit_soc_valid(cs)) e.num("charge_limit", cs.charge_limit_soc);
         // Whole-number kW: the rounding IS part of the contract (the UI shows it raw).
         if (cs.has_charger_power)    e.num("power", (int)(cs.charger_power + 0.5f));
-        if (cs.has_charging_amps)    e.num("amps", cs.charging_amps);
+        if (tk::charge_amps_valid(cs)) e.num("amps", cs.charging_amps);
         if (cs.has_actual_current)   e.num("actual_amps", cs.charger_actual_current);
         if (cs.has_voltage)          e.num("volts", cs.charger_voltage);
         if (cs.has_charger_phases)   e.num("phases", cs.charger_phases);

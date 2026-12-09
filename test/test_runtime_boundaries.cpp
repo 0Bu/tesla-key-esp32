@@ -9,6 +9,7 @@
 #include "runtime_fault_log.hpp"
 #include "vehicle_ctrl_internal.hpp"
 #include "stack_watch.hpp"
+#include "logic/command_runner.hpp"
 #include "logic/redact.hpp"
 #include "logic/nimble_start_gate.hpp"
 #include "logic/runtime_admission.hpp"
@@ -19,6 +20,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
+#include <array>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -27,6 +29,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -1232,7 +1235,40 @@ static void test_actual_logger_stack_sampling() {
     diag_log_clear();
 }
 
+static void test_command_builder_slots_after_allocation_failure() {
+    tk::CommandRunner runner;
+    constexpr size_t capacity = tk::CommandRunner::kMaxQueueSize;
+    std::array<uint32_t, capacity> slots{};
+    auto enqueue = [&](std::string_view name) {
+        return runner.enqueue(name, tk::BleDomain::Infotainment, tk::WakePolicy::NoWakeSkip);
+    };
+    for (size_t i = 0; i < capacity - 1; ++i) {
+        const uint32_t id = enqueue("Poll");
+        slots[id % capacity] = id;
+    }
+
+    bool threw = false;
+    fail_global_allocation = true;
+    try {
+        enqueue("Background charge poll with a heap-allocated command name");
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    fail_global_allocation = false;
+    CHECK(threw && runner.queue_size() == capacity - 1);
+
+    const uint32_t tail = enqueue("Retry");
+    CHECK(tail != 0 && slots[tail % capacity] == 0);
+    slots[tail % capacity] = tail;
+    CHECK(enqueue("Queue full") == 0);
+    while (const auto* cmd = runner.current_command()) {
+        CHECK(slots[cmd->id % capacity] == cmd->id);
+        runner.pop_current();
+    }
+}
+
 int main() {
+    test_command_builder_slots_after_allocation_failure();
     test_actual_guard_unwind_and_stack_minima();
     checks += test_coredump_hash();
 #ifdef TEST_OTA_ADMISSION_ADAPTER
