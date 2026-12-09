@@ -20,7 +20,7 @@ Wrapper-allowed local acceleration env vars: `IDF_FAST_BUILD=1` (container-nativ
 
 ## Exact dependency source admission
 
-- Root CMake admits the exact Nanopb `0.4.9.1` commit and 7 runtime file digests from [`scripts/nanopb-source.json`](../scripts/nanopb-source.json) before IDF component processing, rechecking inputs even when mtimes/sizes match; alternate provider overrides fail.
+- Root CMake admits the exact Nanopb `0.4.9.3` commit and 7 runtime file digests from [`scripts/nanopb-source.json`](../scripts/nanopb-source.json) before IDF component processing, rechecking inputs even when mtimes/sizes match; alternate provider overrides fail.
 - The host harness admits owned `nanopb-pristine`, `tesla-pristine` and `tesla-patched` trees: all four Tesla lockfiles must agree, raw Git objects bind paths/modes/bodies (committed symlinks may target only direct regular tracked files; the 7 Nanopb inputs must be regular), and `tesla-patched` accepts only POSIX zero-fuzz patching with zero extra files. Object namespaces include source/patch identity and compiler selectors (they do not authenticate compiler/object bytes).
 - Foreign, modified or partial state fails closed—preserve it for inspection and use a fresh empty cache. Only optional cold-network absence skips the harness; strict mode, unknown commits, provenance mismatches and Git config/hook/filter overrides fail.
 - [`dependency_source.py`](../scripts/dependency_source.py) bounds Git data/status channels via a liveness guardian that owns process-group cleanup (including pipe-retaining descendants and Linux `PR_SET_PDEATHSIG`), failing on missing leader status, owner change or unconfirmed cleanup ([dependency tests](../test/README.md#gate-index)).
