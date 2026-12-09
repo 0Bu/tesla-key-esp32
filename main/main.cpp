@@ -262,6 +262,23 @@ static void restore_clock_from_nvs(NvsStorageAdapter& config_store) {
 
 // ─── app_main ─────────────────────────────────────────────────────────────────
 
+static std::atomic<bool> s_deferred_wifi_trial_pending{false};
+
+namespace tk {
+[[gnu::noinline]] void wifi_service_deferred_trial_commit() noexcept {
+    if (!s_deferred_wifi_trial_pending.load(std::memory_order_acquire)) return;
+    if (!s_cfg_store || !net_wifi_ever_up()) return;
+    try {
+        OtaHealthCommitGuard owner;
+        if (!owner) return;
+        if (cfg_clear_deferred_wifi_trial(*s_cfg_store)) {
+            s_deferred_wifi_trial_pending.store(false, std::memory_order_release);
+            ESP_LOGI(TAG, "deferred WiFi credential trial proven — cleared one-shot backup");
+        }
+    } catch (...) {}
+}
+}  // namespace tk
+
 // Heap-attribution probe: logs free + largest contiguous block at each init milestone.
 // The LARGEST free block (not total free) is what bounds big allocations (OTA TLS record
 // buffers, the tesla-ble session), so it's the number that decides whether the device
@@ -337,18 +354,18 @@ static void ota_health_gate_task(void*) {
         const bool runtime_healthy = ota_runtime_health().healthy();
         const tk::HealthVerdict v =
             tk::health_gate_decide(elapsed_s, tk::kHealthGateBaseS, tk::kHealthGateCapS,
-                                   s_ota_gate_link_expected, tk::net_is_up(), runtime_healthy);
+                                   s_ota_gate_link_expected, tk::net_has_live_ip(), runtime_healthy);
         if (v == tk::HealthVerdict::Wait) continue;
 
         if (v == tk::HealthVerdict::Commit) {
             // Mark-valid spends the only automatic rollback. Join the same owner word as OTA,
-            // identity journals and FaultRestart, then re-check heap after winning the CAS: a
-            // watchdog sample racing the verdict either owns FaultRestart first (we retry), or
-            // loses to this owner while the heap re-check can still veto the commit.
+            // identity journals and FaultRestart, then re-check live IP and heap after winning
+            // the CAS: a watchdog sample racing the verdict either owns FaultRestart first (we
+            // retry), or loses to this owner while the live-IP/heap re-checks can still veto.
             OtaHealthCommitGuard commit_guard;
             if (!commit_guard) continue;
             if (!ota_recovery_reference_ready(commit_guard)) continue;
-            if (s_ota_gate_link_expected && !tk::net_is_up()) continue;
+            if (s_ota_gate_link_expected && !tk::net_has_live_ip()) continue;
             const auto commit_health = ota_runtime_health();
             if (!commit_health.healthy()) continue;
             const size_t commit_largest = commit_health.largest;
@@ -931,18 +948,34 @@ extern "C" void app_main() {
             provisioning_run_with_retry(config_store);
         }
     }
+    // Boot networking is complete (no setup portal is active). Enable endless WiFi recovery so
+    // an Ethernet unplug before WiFi ever got an IP never exhausts the boot retry budget.
+    tk::net_wifi_enable_runtime_retry();
+    s_cfg_store = &config_store;
+
     // Associated on the new credentials: the trial is over and the backup has done its job. Drop it
     // so a LATER, unrelated outage can never restore credentials from months ago.
     //
     // NOT on the wired path: coming up on Ethernet proves nothing about the credentials on
     // trial, so consuming the backup there would silently discard the only way back to a working
     // network the moment the cable is unplugged. Late Ethernet rescue is not WiFi proof either.
+    bool boot_trial_clear_failed = false;
     if (tk::wifi_trial_can_commit(wifi_proven, rollback_unpersisted) && cfg_blob.wifi_rollback_active) {
         cfg_blob.wifi_ssid_backup.clear();
         cfg_blob.wifi_pass_backup.clear();
         cfg_blob.wifi_rollback_active = false;
-        if (!tk::cfg_save(config_store, cfg_blob))
+        if (!tk::cfg_save(config_store, cfg_blob)) {
+            boot_trial_clear_failed = true;
             ESP_LOGW(TAG, "WiFi credentials are good but the one-shot backup was not cleared");
+        }
+    }
+    if (!rollback_unpersisted && (cfg_blob.wifi_rollback_active || boot_trial_clear_failed)) {
+        // Keep the deferred trial clear armed so once WiFi proves itself later (or NVS recovers)
+        // the one-shot backup is durably cleared rather than staying stale in NVS.
+        s_deferred_wifi_trial_pending.store(true, std::memory_order_release);
+        // If WiFi already proved itself during retrying-portal recovery or late-boot association,
+        // persist the clear immediately rather than waiting for the first supervisor tick.
+        if (tk::net_wifi_ever_up()) tk::wifi_service_deferred_trial_commit();
     }
     if (!on_wire) log_heap("wifi");
 
@@ -966,7 +999,6 @@ extern "C" void app_main() {
     // SNTP takes over the wall clock from here (the NVS restore already ran before
     // VehicleController::init, see restore_clock_from_nvs above). On sync it refreshes the NVS
     // cache and supersedes any restored or browser-supplied (POST /set_time) value.
-    s_cfg_store = &config_store;
     esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
     esp_sntp_setservername(0, "pool.ntp.org");
     sntp_set_sync_mode(SNTP_SYNC_MODE_IMMED);

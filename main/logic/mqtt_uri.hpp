@@ -175,4 +175,28 @@ inline const char* mqtt_probe_reason(MqttProbeResult r) {
     return "not saved";
 }
 
+// Deterministic, board-scoped client ID distinct from esp-mqtt's default ESP32_<MAC3..5> live
+// bridge ID so probing the same broker (URI/TLS/port edits or rejected saves) cannot evict the
+// active bridge session under MQTT §3.1.4-2. Allocation-free (writes into a caller buffer).
+inline bool mqtt_format_probe_client_id(const uint8_t* mac, bool has_mac,
+                                        char* out, size_t cap) noexcept {
+    if (!out || cap < 19) return false;
+    if (!has_mac || !mac) {
+        static constexpr char kFallback[] = "ESP32_probe";
+        for (size_t i = 0; i < sizeof(kFallback); ++i) out[i] = kFallback[i];
+        return true;
+    }
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    static constexpr char kPrefix[] = "ESP32_";
+    static constexpr char kSuffix[] = "_probe";
+    size_t pos = 0;
+    for (size_t i = 0; i < sizeof(kPrefix) - 1; ++i) out[pos++] = kPrefix[i];
+    for (size_t i = 3; i < 6; ++i) {
+        out[pos++] = kHex[(mac[i] >> 4) & 0x0F];
+        out[pos++] = kHex[mac[i] & 0x0F];
+    }
+    for (size_t i = 0; i < sizeof(kSuffix); ++i) out[pos++] = kSuffix[i]; // includes NUL
+    return true;
+}
+
 }  // namespace tk

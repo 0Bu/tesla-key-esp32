@@ -63,11 +63,11 @@ Optional `?endpoints=` selects `charge_state`, `climate_state` and/or `drive_sta
 
 | Selected domain | Availability and units |
 |---|---|
-| Charge | Valid idle cache may be old; in active window, age must be ≤`30 s`. |
+| Charge | Valid non-charging idle cache may be old; in active window or while reachable with cached `Charging`/`Starting`, age must be ≤`30 s`. |
 | Climate | Valid cache required; in active window, age must be ≤`300 s`. Unreported `is_preconditioning` → `false`; other optional fields use typed zero/false fallbacks. |
 | Drive | Valid cache with positive finite odometer required (miles). Generic unavailable returns `503` with `odometer:0`. |
 
-The **active window** is a command in the last `5 min` or cached `Charging`/`Starting` with live Infotainment contact <`60 s`; once expired without a recent command, valid last-known charge/climate data is served again. Climate stays unavailable after reboot until sampled (and boot window is not seeded after a heap-watchdog restart); background refresh schedules and charging-pause probing live in [telemetry scheduling](ARCHITECTURE.md#read-only-telemetry-and-command-correctness).
+The **active window** is a command in the last `5 min` or cached `Charging`/`Starting` with a `ChargeState` sample <`60 s`; once expired without a recent command, valid last-known non-charging charge/climate data (and `unreachable`-sanitized charge data) is served again, while stale cached `Charging`/`Starting` on a still-reachable vehicle keeps returning `503` until refreshed. Climate stays unavailable after reboot until sampled (and boot window is not seeded after a heap-watchdog restart); background refresh schedules and charging-pause probing live in [telemetry scheduling](ARCHITECTURE.md#read-only-telemetry-and-command-correctness).
 
 ### evcc integration
 
@@ -227,7 +227,7 @@ VIN/MQTT/Syslog/WiFi/channel mutations return `503` if existing config cannot be
 | `ble` | `{connected, scanning, phase?, phase_s?, rssi?, addr}` when connected; otherwise includes `devices:[{addr,name,rssi,connectable}]`, and `connect_fail?`/`rssi?`/`car_connectable?` appear while disconnected and actively failing. |
 | `link` | `"awake"\|"idle"\|"asleep"\|"unreachable"\|"unknown"` (`"idle"` = reachable, not provably asleep = "Parked"). `vcsec_sleep` (`AWAKE\|ASLEEP\|UNKNOWN`) is raw un-debounced flag. |
 | `vehicle` | `{soc, usable_soc, status, charge_limit, power, amps, actual_amps, volts, phases}` — only when `link=="awake"` and complete charge-state sample ≤`30 s` old (unrefreshable by other telemetry). |
-| `last`, `last_seen_s`, `charge_age_s` | Last `{soc, usable_soc, status}`, seconds since Infotainment contact and charge-state sample (`charge_age_s` omitted if none). [Web UI](ARCHITECTURE.md#web-ui) shows last SoC as grey ring when parked/asleep/waking and hides charge/wake actions when awake without a fresh charge-state sample. |
+| `last`, `last_seen_s`, `charge_age_s`, `charge_seq` | Last `{soc, usable_soc, status}`, seconds since Infotainment contact, seconds since the last charge-state sample, and its monotonic per-boot sample sequence (`charge_age_s`/`charge_seq` omitted if none). [Web UI](ARCHITECTURE.md#web-ui) shows last SoC as grey ring when parked/asleep/waking, hides charge/wake actions when awake without a fresh charge-state sample, and waits for a newer sample before re-enabling charging after a charge command. |
 | `mqtt` | `{configured, connected, tls, broker?, error?}` (`broker` is credential-free `host:port`, omitted when unconfigured). |
 | `syslog` | `{configured, resolved, reachable, host?, port?, error?, dropped_lines?}` (`reachable` is advisory ping hint, not delivery gate). |
 | `ota` | `{channel, verification}` (`"release"\|"dev"`, cached `stable`\|`pending_verify`\|`unknown`; no SDK/flash query, no prior-rollback indicator). |

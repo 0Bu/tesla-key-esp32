@@ -144,6 +144,23 @@ static void advance_lease_generation(NetLink kind) {
 static esp_netif_t* s_sta_netif_ptr();
 static esp_netif_t* s_eth_netif_ptr();
 
+static bool transport_live_ip(const std::atomic<bool>& lease, esp_netif_t* netif) {
+    if (!lease.load() || !netif) return false;
+    esp_netif_ip_info_t ip{};
+    const bool netif_up_before = esp_netif_is_netif_up(netif);
+    const bool ip_ok = netif_up_before && esp_netif_get_ip_info(netif, &ip) == ESP_OK;
+    // Re-check netif_is_up after reading ip_info: esp_netif_get_ip_info() falls back to cached
+    // esp_netif->ip_info if lwip_netif goes down between the two calls.
+    const bool netif_up = netif_up_before && esp_netif_is_netif_up(netif);
+    return tk::transport_has_live_ip(lease.load(), netif_up, ip_ok, ip.ip.addr);
+}
+
+bool net_has_live_ip() {
+    const bool eth_up = transport_live_ip(s_eth_lease, s_eth_netif_ptr());
+    const bool wifi_up = transport_live_ip(s_wifi_lease, s_sta_netif_ptr());
+    return net_link_active(eth_up, wifi_up) != NetLink::None;
+}
+
 // Ethernet outranks WiFi whenever both hold a lease: it is the transport that costs the BLE
 // radio nothing. lwIP is made to agree by raising the Ethernet netif's route_prio above the
 // station's (see kEthRoutePrio) — it does not agree on its own.
@@ -213,6 +230,9 @@ static std::atomic<bool> s_rollback_active{false};
 // Set once net_start_wifi() has the station running. Rejected credentials return before the
 // driver exists, and the retrying setup portal (provisioning.cpp) can only join a running one.
 static std::atomic<bool> s_sta_started{false};
+// Set once app_main exits boot networking (no setup portal active). In runtime mode the station
+// never surrenders after MAX_RETRY when Ethernet is absent, even if WiFi never held a lease yet.
+static std::atomic<bool> s_wifi_runtime_retry{false};
 // Set when the terminal setup portal takes over the already-running WiFi driver in AP-only mode,
 // preventing late STA disconnect events from triggering esp_wifi_connect().
 static std::atomic<bool> s_sta_disarmed{false};
@@ -238,7 +258,8 @@ static void wifi_event_handler(void*, esp_event_base_t base, int32_t event_id, v
         // on the event task and the decision belongs to the boot window in net_start_wifi().
         if (data) s_last_disco_reason.store(((wifi_event_sta_disconnected_t*)data)->reason);
         const auto retry = tk::wifi_retry_action(s_eth_lease.load(), s_wifi_ever_up.load(),
-                                                s_rollback_active.load(), s_retry_num, MAX_RETRY);
+                                                s_rollback_active.load(), s_retry_num, MAX_RETRY,
+                                                s_wifi_runtime_retry.load());
         if (retry == tk::WifiRetryAction::PauseForEthernet) {
             // The Ethernet disconnect callback rearms WiFi fallback if this station was started.
             return;
@@ -441,6 +462,14 @@ void net_wifi_retry_station() {
 }
 
 bool net_wifi_station_started() { return s_sta_started.load(); }
+bool net_wifi_ever_up()         { return s_wifi_ever_up.load(); }
+
+void net_wifi_enable_runtime_retry() {
+    s_wifi_runtime_retry.store(true);
+    if (s_sta_started.load() && !s_sta_disarmed.load() && !s_eth_lease.load() && !s_wifi_lease.load()) {
+        esp_wifi_connect();
+    }
+}
 
 void net_wifi_disarm_station() {
     s_sta_disarmed.store(true);
@@ -842,7 +871,10 @@ static void eth_event_handler(void*, esp_event_base_t base, int32_t event_id, vo
         if (s_eth_events) xEventGroupClearBits(s_eth_events, ETH_GOT_IP_BIT);
         if (EventGroupHandle_t wev = s_wifi_events.load())
             xEventGroupClearBits(wev, WIFI_ETH_UP_BIT);
-        if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();
+        if (s_sta_started.load() && !s_wifi_lease.load()) {
+            s_retry_num = 0;
+            esp_wifi_connect();
+        }
     } else if (base == IP_EVENT && event_id == IP_EVENT_ETH_GOT_IP) {
         ip_event_got_ip_t* ev = (ip_event_got_ip_t*)data;
         ESP_LOGI(TAG, "IP: " IPSTR " (eth)", IP2STR(&ev->ip_info.ip));
@@ -856,7 +888,10 @@ static void eth_event_handler(void*, esp_event_base_t base, int32_t event_id, vo
         if (s_eth_events) xEventGroupClearBits(s_eth_events, ETH_GOT_IP_BIT);
         if (EventGroupHandle_t wev = s_wifi_events.load())
             xEventGroupClearBits(wev, WIFI_ETH_UP_BIT);
-        if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();
+        if (s_sta_started.load() && !s_wifi_lease.load()) {
+            s_retry_num = 0;
+            esp_wifi_connect();
+        }
       }
     } catch (...) {
         ESP_LOGE(TAG, "Ethernet event callback threw; event dropped");

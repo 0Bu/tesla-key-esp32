@@ -1937,7 +1937,8 @@ bool VehicleController::active_window_now_(bool charging_state) const {
     return tk::active_window_open({recent_cmd, charging_state, have_charge, charge_age});
 }
 
-bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_ms*/) {
+bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_ms*/,
+                                         const tk::LinkState* observed_link) {
     // Serve the cached reading instantly and never block. evcc polls vehicle_data
     // frequently and times out quickly, so an on-demand connect + poll here would risk a
     // gateway timeout. Freshness is maintained out of band by loop_task while the active
@@ -1960,12 +1961,15 @@ bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_m
     if (!cached.valid) return false;
 
     uint32_t now = xTaskGetTickCount();
-    // Same decision as the background poll (including the fresh-contact requirement on the charging
-    // arm). A cached "Charging" whose contact went stale has already closed the poll's window, so
-    // the cached value is served as the last-known reading instead of being rejected as stale.
+    // Same active-window decision as the background poll, plus a guard against stale Charging/
+    // Starting values resurfacing as HTTP 200 while the vehicle is still reachable (e.g. after
+    // the 60 s charging-arm timeout without a newer ChargeState). Unreachable vehicles remain
+    // servable outside the active window because emit_vehicle_charge_state() emits "Unknown"/0 kW.
     const bool charging = cached.charging_state == "Charging" ||
                           cached.charging_state == "Starting";
     const bool active_window = active_window_now_(charging);
+    const tk::LinkState effective_link = observed_link ? *observed_link : link_state();
+    const bool link_unreachable = effective_link == tk::LinkState::Unreachable;
     // generation is the "have sample" bit so a legitimate callback at FreeRTOS tick 0
     // is not mistaken for "never received".
     const bool have_sample_age = generation != 0;
@@ -1974,11 +1978,12 @@ bool VehicleController::get_charge_state(ChargeStateResult& out, int /*timeout_m
         ? (now - sample) / configTICK_RATE_HZ
         : 0;
     if (!tk::charge_cache_usable(cached.valid, active_window,
-                                 have_sample_age, sample_age_s)) {
+                                 have_sample_age, sample_age_s,
+                                 charging, link_unreachable)) {
         if (!charge_cache_stale_reported_.exchange(true)) {
             ESP_LOGW(TAG,
-                     "charge-state cache stale during active window (%us old) — refusing live response",
-                     (unsigned)sample_age_s);
+                     "charge-state cache stale (%us old, active=%u, charging=%u) — refusing live response",
+                     (unsigned)sample_age_s, active_window ? 1u : 0u, charging ? 1u : 0u);
         }
         return false;
     }

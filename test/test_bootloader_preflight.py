@@ -51,21 +51,28 @@ def reference_cases(work, binary, helper):
     copied.write_bytes((ROOT / 'scripts/check-bootloader-compat.py').read_bytes())
     catalog_path = copied.with_name('bootloader-references.json')
     original = json.loads((ROOT / 'scripts/bootloader-references.json').read_text())
-    fixture = {target: ('reference-' + target).encode() for target in helper['FAMILIES']}
-    for item in original['references']:
-        data = fixture[item['target']]
+    fixture_by_index = []
+    for index, item in enumerate(original['references']):
+        data = f"reference-{item['target']}-{index}".encode()
         item['imageBytes'] = len(data)
         item['imageSha256'] = hashlib.sha256(data).hexdigest()
+        fixture_by_index.append(data)
     cases = 0
-    for target, family in helper['FAMILIES'].items():
+    for index, base_item in enumerate(original['references']):
+        target = base_item['target']
+        family = helper['FAMILIES'][target]
         limit = 0x7000 if target == 'esp32' else 0x8000
+        pin_version = base_item['idfToolchain'].split('@', 1)[0]
+        base_ver = helper['version_tuple'](pin_version)
+        older_idf = f'v{base_ver[0]}.{base_ver[1]}.{base_ver[2] - 1}' if base_ver[2] > 0 else 'v6.0'
         for scenario in ('exact', 'full-ff', 'truncated', 'partial-padding', 'dirty-tail',
                          'wrong-bytes', 'missing-catalog', 'wrong-digest', 'wrong-target',
-                         'unknown-pin', 'duplicate-record', 'duplicate-field', 'older-app'):
+                         'unknown-pin', 'duplicate-record', 'duplicate-toolchain',
+                         'missing-target', 'duplicate-field', 'older-app'):
             allowed = scenario in ('exact', 'full-ff')
             catalog = json.loads(json.dumps(original))
-            item = next(x for x in catalog['references'] if x['target'] == target)
-            data = fixture[target]
+            item = catalog['references'][index]
+            data = fixture_by_index[index]
             if scenario == 'full-ff':data += b'\xff' * (limit - len(data))
             if scenario == 'truncated':data = data[:-1]
             if scenario == 'partial-padding':data += b'\xff'
@@ -74,7 +81,13 @@ def reference_cases(work, binary, helper):
             if scenario == 'wrong-digest':item['imageSha256'] = '0' * 64
             if scenario == 'wrong-target':item['target'] = 'esp32c5'
             if scenario == 'unknown-pin':item['idfToolchain'] = 'v6.1-unknown@sha256:' + '0' * 64
-            if scenario == 'duplicate-record':catalog['references'][0] = dict(catalog['references'][1])
+            if scenario == 'duplicate-record':catalog['references'].append(dict(item))
+            if scenario == 'duplicate-toolchain':
+                dup = dict(item)
+                dup['imageSha256'] = '1' * 64
+                catalog['references'].append(dup)
+            if scenario == 'missing-target':
+                catalog['references'] = [x for x in catalog['references'] if x['target'] != target]
             catalog_path.write_text(json.dumps(catalog))
             if scenario == 'duplicate-field':
                 catalog_path.write_text(catalog_path.read_text().replace('{', '{"kind":"duplicate",', 1))
@@ -85,15 +98,15 @@ def reference_cases(work, binary, helper):
             env = os.environ.copy()
             env.update(PATH=str(binary)+os.pathsep+env['PATH'], FIXTURE_WRITES=str(marker),
                        FIXTURE_BOOT_FAMILY=family, FIXTURE_APP_FAMILY=family,
-                       FIXTURE_BOOT_IDF='', FIXTURE_APP_IDF='v6.0' if scenario == 'older-app' else 'v6.1',
+                       FIXTURE_BOOT_IDF='', FIXTURE_APP_IDF=older_idf if scenario == 'older-app' else pin_version,
                        FIXTURE_UNREADABLE='')
             command = shlex.join([sys.executable, str(copied), '--target', target,
                                   '--bootloader', str(boot), '--app', str(app)])
             command += '\nesptool write-flash fixture-only'
             result = subprocess.run(['bash', '-euo', 'pipefail', '-c', command], cwd=ROOT,
                                     env=env, capture_output=True, text=True, timeout=15)
-            assert result.returncode == (0 if allowed else 2), (target, scenario, result.stderr)
-            assert marker.exists() == allowed, (target, scenario, 'reference write admission')
+            assert result.returncode == (0 if allowed else 2), (target, index, scenario, result.stderr)
+            assert marker.exists() == allowed, (target, index, scenario, 'reference write admission')
             cases += 1
     return cases
 

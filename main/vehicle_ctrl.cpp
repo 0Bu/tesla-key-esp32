@@ -443,18 +443,23 @@ VehicleController::LinkState VehicleController::link_state() const {
     return tk::compute_link_state(in);
 }
 
-ChargeStateResult VehicleController::get_cached_charge_with_age(bool& have_age, uint32_t& age_s) {
+ChargeStateResult VehicleController::get_cached_charge_with_age(bool& have_age, uint32_t& age_s,
+                                                                uint32_t* generation) {
     ChargeStateResult charge;
     uint32_t sample = 0;
+    uint32_t gen = 0;
     have_age = false;
     age_s = 0;
+    if (generation) *generation = 0;
     {
         tk::SemGuard g(cache_mutex_);
         if (!g) return charge;
         charge = last_known_charge_;
         sample = last_charge_ticks_.load();
-        have_age = charge_state_generation_.load() != 0;
+        gen = charge_state_generation_.load();
+        have_age = gen != 0;
     }
     if (have_age) age_s = (xTaskGetTickCount() - sample) / configTICK_RATE_HZ;
+    if (generation) *generation = gen;
     return charge;
 }

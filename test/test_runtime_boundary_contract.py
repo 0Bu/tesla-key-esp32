@@ -1488,14 +1488,17 @@ def require_mqtt_factory_inventory(payloads: str, production: str, tests: str) -
     ) not in discovery:
         raise AssertionError("MQTT discovery owning-document lifetime/handoff drift")
 
-    # Raw text publication is limited to the JSON delegate and retained availability heartbeat.
-    # All state/discovery documents must stay behind pub_json and its OOM/retry owner.
-    if len(re.findall(r"\bpub\s*\(", production_code)) != 3:  # definition + two reviewed calls
+    # Raw text publication is limited to the JSON delegate, retained availability heartbeat, and
+    # empty-payload retained clears of retired discovery entities. All active state/discovery
+    # documents must stay behind pub_json and its OOM/retry owner.
+    if len(re.findall(r"\bpub\s*\(", production_code)) != 4:  # definition + three reviewed calls
         raise AssertionError("MQTT raw pub() callsite count drift")
     if compact_production.count("pub(publish_topic,payload,retain)") != 1:
         raise AssertionError("MQTT raw pub() delegate argument inventory drift")
     if compact_raw_production.count('pub(s_avail.c_str(),"online")') != 1:
         raise AssertionError("MQTT availability pub() argument inventory drift")
+    if compact_raw_production.count('pub(retired_topic.c_str(),"",true)') != 1:
+        raise AssertionError("MQTT retired discovery clear pub() argument inventory drift")
 
     def body(name: str) -> str:
         match = re.search(
@@ -1594,11 +1597,11 @@ def require_status_production_seams(producer: str, handler: str, emitter_header:
 VEHICLE_DATA_SEAMS = (
     "strchr(req->uri, '?')", 'tk::parse_vehicle_data_endpoints(query ? query + 1 : "")',
     "endpoints.empty() || endpoints.has_unsupported", "static_assert(kQueryBufBytes == 128",
-    "endpoints.charge_state && g_vehicle->get_charge_state(cs)",
+    "const auto link = g_vehicle->link_state()",
+    "endpoints.charge_state && g_vehicle->get_charge_state(cs, 20000, &link)",
     "endpoints.climate_state && g_vehicle->get_vehicle_climate(climate)",
     "endpoints.drive_state ? g_vehicle->get_cached_vehicle_drive()",
     "tk::vehicle_drive_available(drive)",
-    "const auto link = g_vehicle->link_state()",
     "const bool ok = tk::vehicle_data_available(endpoints, cs_ok, cl_ok, dr_ok)",
     "tk::evcc_vehicle_data_error(",
     "endpoints.charge_state && !cs.valid && !g_vehicle->has_cached_charge_sample()",
@@ -1694,8 +1697,8 @@ CLIMATE_GETTER_FORBIDDEN = (
 # name is a review event, including vehicle-status reads that can connect or wake.
 CACHE_READ_ALLOWED_CALLS = {
     "get_charge_state": {
-        "g", "load", "xTaskGetTickCount", "active_window_now_", "charge_cache_usable", "exchange",
-        "ESP_LOGW", "move",
+        "g", "load", "xTaskGetTickCount", "active_window_now_", "link_state",
+        "charge_cache_usable", "exchange", "ESP_LOGW", "move",
     },
     "get_vehicle_climate": {
         "g", "load", "vehicle_climate_data", "xTaskGetTickCount", "active_window_now_",
@@ -1807,9 +1810,11 @@ CHARGE_GETTER_SEAMS = (
     # age of 0 would each let a dead feedback path pose as fresh data inside the active window).
     "uint32_t now = xTaskGetTickCount();",
     "const bool active_window = active_window_now_(charging);",
+    "const tk::LinkState effective_link = observed_link ? *observed_link : link_state();",
+    "const bool link_unreachable = effective_link == tk::LinkState::Unreachable;",
     "bool have_sample_age = generation != 0;",
     "uint32_t sample_age_s = have_sample_age ? (now - sample) / configTICK_RATE_HZ : 0;",
-    "if (!tk::charge_cache_usable(cached.valid, active_window, have_sample_age, sample_age_s)) {",
+    "if (!tk::charge_cache_usable(cached.valid, active_window, have_sample_age, sample_age_s, charging, link_unreachable)) {",
 )
 # The charging arm compares string literals, which scrub_cpp blanks, so it is matched on code with
 # only the comments removed.
@@ -1821,7 +1826,7 @@ CHARGE_GETTER_CHARGING_ARM = (
 # initializers of sample/generation), so a later reassignment cannot bypass the pinned values.
 CHARGE_GETTER_WRITES = {
     "cached": 1, "sample": 2, "generation": 2, "now": 1, "charging": 1, "active_window": 1,
-    "have_sample_age": 1, "sample_age_s": 1,
+    "effective_link": 1, "link_unreachable": 1, "have_sample_age": 1, "sample_age_s": 1,
 }
 # (injected spelling, forbidden-pattern) pairs: the read serves the cache and never polls, connects,
 # wakes or takes the vehicle lock. Logging stays allowed: the stale branch reports once.
@@ -2526,9 +2531,10 @@ def require_runtime_health_sampler_contract(ota_source: str) -> None:
 def require_health_commit_contract(health_task: str) -> None:
     ordered = ("switch (tk::runtime_admission_action())",
                "const bool runtime_healthy = ota_runtime_health().healthy();",
-               "tk::health_gate_decide", "if (v == tk::HealthVerdict::Commit)",
+               "tk::health_gate_decide", "tk::net_has_live_ip()", "if (v == tk::HealthVerdict::Commit)",
                "OtaHealthCommitGuard commit_guard;", "if (!commit_guard) continue;",
                "if (!ota_recovery_reference_ready(commit_guard)) continue;",
+               "if (s_ota_gate_link_expected && !tk::net_has_live_ip()) continue;",
                "const auto commit_health = ota_runtime_health();",
                "if (!commit_health.healthy()) continue;",
                "const size_t commit_largest = commit_health.largest;",
@@ -2544,6 +2550,8 @@ def require_health_commit_contract(health_task: str) -> None:
         if token not in health_task: raise AssertionError("OTA health admission/error diagnostic missing " + token)
     if health_task.count("ota_runtime_health()") != 2 or health_task.count("esp_ota_mark_app_valid_cancel_rollback()") != 1:
         raise AssertionError("OTA health requires distinct pre/post-owner samples and one mark call site")
+    if health_task.count("tk::net_has_live_ip()") != 2 or "tk::net_is_up()" in health_task:
+        raise AssertionError("OTA health must check live IPv4 (tk::net_has_live_ip) before and after CAS, never cached tk::net_is_up")
 
 
 def require_vehicle_task_start_contract(vehicle_source: str, telemetry_source: str,
@@ -3904,16 +3912,16 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
     # Portal scheduling only suppresses its own new calls. A station whose boot deadline expired
     # before MAX_RETRY still reconnects from its event handler, including while an AP client exists.
     event = " ".join(scrub_cpp(function_body_in(net_source, "wifi_event_handler")).split())
-    if "const auto retry = tk::wifi_retry_action(s_eth_lease.load(), s_wifi_ever_up.load(), s_rollback_active.load(), s_retry_num, MAX_RETRY);" not in event:
+    if "const auto retry = tk::wifi_retry_action(s_eth_lease.load(), s_wifi_ever_up.load(), s_rollback_active.load(), s_retry_num, MAX_RETRY, s_wifi_runtime_retry.load());" not in event:
         raise AssertionError("review the shared station/portal retry ownership after an event-policy change")
     require_before("Ethernet pause precedes retry exhaustion", event, "if (retry == tk::WifiRetryAction::PauseForEthernet)", "if (retry == tk::WifiRetryAction::Exhausted)")
     if "if (retry == tk::WifiRetryAction::PauseForEthernet) { return; }" not in event or \
             "if (retry == tk::WifiRetryAction::Exhausted) { if (EventGroupHandle_t ev = s_wifi_events.load()) xEventGroupSetBits(ev, WIFI_FAIL_BIT); }" not in event:
         raise AssertionError("Ethernet pause and WiFi retry exhaustion must remain distinct")
-    eth_ev = function_body_in(net_source, "eth_event_handler")
+    eth_ev = " ".join(scrub_cpp(function_body_in(net_source, "eth_event_handler")).split())
     if "if (kind == NetLink::Wifi) s_wifi_ever_up.store(true);" not in function_body_in(net_source, "link_up") or \
             "IP_EVENT_ETH_LOST_IP" not in eth_ev or \
-            eth_ev.count("if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();") != 2:
+            eth_ev.count("if (s_sta_started.load() && !s_wifi_lease.load()) { s_retry_num = 0; esp_wifi_connect(); }") != 2:
         raise AssertionError("WiFi proof and Ethernet-disconnect/lost-IP fallback must remain transport-specific")
     if not re.search(r"else \{ esp_wifi_connect\(\); s_retry_num\+\+;", event):
         raise AssertionError("remaining boot retries must be accounted for independently of portal scheduling")
@@ -4309,8 +4317,9 @@ def require_ble_callback_lock_contract(ble_source: str) -> None:
             "load", "on_connected_", "portENTER_CRITICAL", "portEXIT_CRITICAL", "store",
         },
         "on_scan_timeout": {
-            "ESP_LOGD", "cancel_scan_locked_", "esp_timer_start_once", "has_gap_link_", "intent",
-            "load", "manual_discovery_timeout_may_cancel", "store",
+            "ESP_LOGD", "cancel_scan_locked_", "esp_timer_get_time", "esp_timer_start_once",
+            "has_gap_link_", "intent", "load", "manual_discovery_deadline_pending",
+            "manual_discovery_timeout_may_cancel", "store",
         },
         "on_subscribe_write": {
             "ESP_LOGD", "ESP_LOGE", "ble_gattc_exchange_mtu", "connect_attempt_may_advance",
@@ -4343,7 +4352,7 @@ def require_ble_callback_lock_contract(ble_source: str) -> None:
     # or statement is an explicit fingerprint review event. The semantic allowlists above/below
     # keep these hashes explainable instead of treating them as correctness evidence by themselves.
     program_fingerprints = {
-        "cancel_scan_locked_": "ed79b53939e28078f96405b2be3b17f8f14830b9ca33bcd5b51db9b2a4cf4c40",
+        "cancel_scan_locked_": "1cdef68514875423b9ed764be31ac400135f2ab3660a81fddc1b3e23b7a97795",
         "connection_snapshot_matches_": "e27c016ecb425d1c9715778c6671bbffe257308cf5583325aecd4e67ba66402e",
         "disconnect_from_callback_": "37814d474bfba745014c8ad7dff57b7ca3a72753e14408c68034b763e0183a4c",
         "ensure_scanning_": "1a4f06dd41c14c1a1ea0a2a99f92c793a4bb7be378c6144e56f88102a1700d92",
@@ -4355,8 +4364,8 @@ def require_ble_callback_lock_contract(ble_source: str) -> None:
         "on_dsc_disc": "b4514854d228e2cef2eddd18559c7fe7b566720fdcc8eb817a57bb3b0b1d7545",
         "on_gap_event": "5c1528cb23992c9e22e353cab91b0540ebf91d4b213198cae72ad5440c065340",
         "on_mtu_exchange": "28a7ad2c78f9efd5f6f9a53b31c53ec7a51c79b0c6e2431837c79f752c4dc520",
-        "on_reset": "9d032b826877d00bb7815cfbd5a737e46a58e72846593e5078f273aa817da42c",
-        "on_scan_timeout": "e3f217f415b330542b8a52b1f0810a126fb04b9670fbdfd612ee9c23ea1696b7",
+        "on_reset": "8b14555b38add7afd8b409691fabd045cf712ce156ef9b85b1b770e382ff300c",
+        "on_scan_timeout": "c2a00a970f4706b668700d1e8e752bd91f4a26eb390fb9aa0ebf5ee113f58a50",
         "on_subscribe_write": "f84fe37b173118e86bdc581d914408b15d6bd19c567a786cf29358f622596e07",
         "on_svc_disc": "67043775eeefab3a0243b939b4eb34cb44ddea7b9f6513f56fa3ae30965cd606",
         "on_sync": "7c8b104bd654a1ac3a460c0764aa100d2ef356eead442851ae6729ad4b9266bc",
@@ -5575,6 +5584,11 @@ def require_runtime_source_contracts() -> None:
     after_acquire = scrub_cpp(mqtt_probe[acquire:])
     if re.search(r"\b(?:std::string|new|throw)\b", after_acquire):
         raise AssertionError("mqtt_probe_broker: throwing construction after resource acquire")
+    if "tk::mqtt_format_probe_client_id(" not in mqtt_probe[:acquire] or "cfg.credentials.client_id = probe_client_id;" not in mqtt_probe[:acquire]:
+        raise AssertionError("mqtt_probe_broker: distinct board-scoped probe client_id must be formatted before acquire")
+    mqtt_apply = function_body("apply_mqtt_submission_")
+    require_before("MQTT config_restart lease precedes broker probe", mqtt_apply,
+                   "rq.context->config_restart.try_begin()", "mqtt_probe_broker(uri)")
     require_before("MQTT probe join", mqtt_probe, "esp_mqtt_client_stop", "owner.started = false")
     if "MqttProbeResourceOwner<EspMqttProbeOps> owner" not in SOURCES["http_config.cpp"]:
         raise AssertionError("MQTT probe: production path no longer uses the tested RAII owner")
@@ -7785,7 +7799,17 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
          net_source.replace("s_eth_lease.load(), s_wifi_ever_up.load(),", "s_eth_lease.load(), s_ever_up.load(),", 1),
          provisioning_source),
         ("Ethernet disconnect loses WiFi fallback", main_source,
-         net_source.replace("if (s_sta_started.load() && !s_wifi_lease.load()) esp_wifi_connect();", "(void)s_sta_started;", 1),
+         net_source.replace(
+             "if (s_sta_started.load() && !s_wifi_lease.load()) {\n"
+             "            s_retry_num = 0;\n"
+             "            esp_wifi_connect();\n"
+             "        }",
+             "(void)s_sta_started;",
+             1,
+         ),
+         provisioning_source),
+        ("runtime WiFi retry omitted after boot", main_source,
+         net_source.replace("s_wifi_runtime_retry.load()", "false", 1),
          provisioning_source),
         ("wired rescue consumes WiFi rollback backup",
          main_source.replace("wifi_trial_can_commit(wifi_proven, rollback_unpersisted)", "wifi_trial_can_commit(on_wire, rollback_unpersisted)", 1),

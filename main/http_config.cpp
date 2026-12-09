@@ -21,7 +21,9 @@
 #include "logic/wifi_rollback.hpp"
 #include "logic/vin_transition.hpp"
 #include "ota_update.hpp"   // request-owned save/restart and typed image confirmation
+#include "net.hpp"
 #include <esp_log.h>
+#include <esp_mac.h>
 #include <esp_system.h>
 #include <esp_crt_bundle.h>
 #include <esp_heap_caps.h>
@@ -306,6 +308,10 @@ esp_err_t handle_set_vin(GuardedReq rq) {
             "VIN changes are blocked during OTA verification/update; no identity was changed"));
     }
 
+    // Clear any deferred WiFi trial already proven on this boot while holding the operation gate
+    // so neither staged nor rolled-back ConfigBlob writes can re-arm a retired backup.
+    (void)tk::clear_proven_wifi_trial(current, tk::net_wifi_ever_up(), /*rollback_unpersisted=*/false);
+
     // Stage the complete configuration and rotate the identity inside ONE controller transaction.
     // The callback runs while command_mutex_ binds the previous fingerprint to this request, so
     // auto-rekey cannot slip between fingerprint capture, journal/config persistence and reset.
@@ -518,8 +524,15 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
         cfg.credentials.username = CONFIG_TESLA_MQTT_USERNAME;
     if (CONFIG_TESLA_MQTT_PASSWORD[0] != '\0')
         cfg.credentials.authentication.password = CONFIG_TESLA_MQTT_PASSWORD;
-    // Leave credentials.client_id unset so esp-mqtt derives the exact same deterministic
-    // MAC-based client ID as mqtt_ha.cpp's steady-state connection (important for per-client ACLs).
+    // Derive a deterministic, board-scoped client ID distinct from mqtt_ha.cpp's live
+    // ESP32_<MAC> session so probing the same broker cannot evict the active bridge under MQTT
+    // §3.1.4-2. Formatted into a fixed stack buffer before semaphore/client acquisition.
+    uint8_t mac[6] = {0};
+    char probe_client_id[24] = {};
+    const bool has_mac = esp_read_mac(mac, ESP_MAC_WIFI_STA) == ESP_OK;
+    if (!tk::mqtt_format_probe_client_id(mac, has_mac, probe_client_id, sizeof(probe_client_id)))
+        return tk::MqttProbeResult::Internal;
+    cfg.credentials.client_id = probe_client_id;
     cfg.session.keepalive     = 15;
     // One attempt, not a retry loop: this is a question, and esp-mqtt's default reconnect would
     // keep dialling a wrong broker in the background after the answer was already reported.
@@ -562,6 +575,12 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
         [&]() { return cfg.mqtt_uri; },
         [](const std::string& value) { return tk::mqtt_broker_is_plausible(value); },
         [&](const std::string& broker) {
+            // Acquire the restart lease BEFORE probing the broker so a busy HTTP 409 request
+            // never dials a broker or evicts/contends with the live bridge. On probe failure the
+            // request guard releases the lease automatically on return.
+            if (!rq.context->config_restart.try_begin()) {
+                return tk::ConfigProbeVerdict{false, 409, tk::kConfigRestartBusyReason};
+            }
             // Only a non-empty broker is probed — an empty value explicitly disables the bridge.
             if (!broker.empty()) {
                 const std::string uri = tk::mqtt_effective_uri(
@@ -575,12 +594,11 @@ static tk::MqttProbeResult mqtt_probe_broker(const std::string& uri) {
                                                   tk::mqtt_probe_reason(result)};
                 }
             }
-            return rq.context->config_restart.try_begin()
-                ? tk::ConfigProbeVerdict{}
-                : tk::ConfigProbeVerdict{false, 409, tk::kConfigRestartBusyReason};
+            return tk::ConfigProbeVerdict{};
         },
         [&](const std::string& broker) {
             cfg.mqtt_uri = broker;
+            (void)tk::clear_proven_wifi_trial(cfg, tk::net_wifi_ever_up(), /*rollback_unpersisted=*/false);
             rq.reply()->state.attempting(tk::RequestEffect::Configuration);
             const bool stored = tk::cfg_save(*g_config, cfg);
             if (stored) finish_config_save(rq);
@@ -638,6 +656,7 @@ esp_err_t handle_set_mqtt(GuardedReq rq) {
         },
         [&](const std::string& server) {
             cfg.syslog_uri = server;
+            (void)tk::clear_proven_wifi_trial(cfg, tk::net_wifi_ever_up(), /*rollback_unpersisted=*/false);
             rq.reply()->state.attempting(tk::RequestEffect::Configuration);
             const bool stored = tk::cfg_save(*g_config, cfg);
             if (stored) finish_config_save(rq);
@@ -711,9 +730,9 @@ esp_err_t handle_set_syslog(GuardedReq rq) {
 
     // Arm the one-shot rollback only when there is something to roll back TO, and keep the last
     // PROVEN pair as the backup while an earlier change is still on trial (a deferred restart):
-    // the host-tested logic/wifi_rollback.hpp. A new attempt also retires the previous verdict, so
-    // /status.wifi.rolled_back describes the LAST attempt.
-    tk::stage_wifi_change(cfg, ssid, pass);
+    // the host-tested logic/wifi_rollback.hpp. If a deferred boot trial subsequently succeeded on
+    // WiFi (net_wifi_ever_up()), the current pair is proven and becomes the new backup.
+    tk::stage_wifi_change(cfg, ssid, pass, tk::net_wifi_ever_up());
 
     return save_wifi_submission_(rq, cfg);
 }
@@ -775,25 +794,32 @@ esp_err_t handle_set_ota(GuardedReq rq) {
         return send_json(req, 400, make_response(false, "set_ota", "", "invalid channel (use release or dev)"));
     }
 
-    tk::ConfigBlob cfg;
-    if (!tk::cfg_load_for_update(*g_config, cfg)) return send_config_unreadable_(req, "set_ota");
     const tk::OtaChannel want = tk::ota_channel_parse(channel);
-    if (cfg.has_ota && tk::ota_channel_from_int(cfg.ota_channel) == want) {
-        rq.reply()->state.shape = tk::ReplyShape::FlatResult;
-        rq.reply()->state.attempting(tk::RequestEffect::Configuration);
-        ota_set_channel(want);
-        rq.reply()->state.succeeded();
-        tk::JsonBuilder resp;
-        resp.boolean(resp.root(), "ok", true);
-        resp.boolean(resp.root(), "result", true);
-        resp.string(resp.root(), "channel", tk::ota_channel_name(want));
-        return send_effect_json(rq, 200, resp.release());
+    {
+        tk::ConfigBlob cfg;
+        if (!tk::cfg_load_for_update(*g_config, cfg)) return send_config_unreadable_(req, "set_ota");
+        if (cfg.has_ota && tk::ota_channel_from_int(cfg.ota_channel) == want) {
+            rq.reply()->state.shape = tk::ReplyShape::FlatResult;
+            rq.reply()->state.attempting(tk::RequestEffect::Configuration);
+            ota_set_channel(want);
+            rq.reply()->state.succeeded();
+            tk::JsonBuilder resp;
+            resp.boolean(resp.root(), "ok", true);
+            resp.boolean(resp.root(), "result", true);
+            resp.string(resp.root(), "channel", tk::ota_channel_name(want));
+            return send_effect_json(rq, 200, resp.release());
+        }
     }
 
-    cfg.ota_channel = tk::ota_channel_to_int(want);
-    cfg.has_ota = true;
     rq.reply()->state.attempting(tk::RequestEffect::Configuration);
-    if (!tk::cfg_save(*g_config, cfg)) {
+    tk::ConfigUpdateResult save_result = tk::ConfigUpdateResult::Busy;
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        save_result = tk::cfg_update_ota_channel(*g_config, tk::ota_channel_to_int(want),
+                                                 &tk::net_wifi_ever_up);
+        if (save_result != tk::ConfigUpdateResult::Busy) break;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    if (save_result != tk::ConfigUpdateResult::Saved) {
         return send_effect_json(rq, 500, make_response(false, "set_ota", "", "failed to save config"));
     }
 

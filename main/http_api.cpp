@@ -337,13 +337,15 @@ esp_err_t handle_vehicle_data(GuardedReq rq) {
     if (endpoints.empty() || endpoints.has_unsupported)
         return send_json(req, 400, make_response(false, "vehicle_data", vin, "invalid query or endpoint"));
 
+    // Capture link_state() once so get_charge_state()'s Unreachable admission and
+    // emit_vehicle_charge_state()'s Unreachable sanitization always judge the exact same snapshot.
+    const auto link = g_vehicle->link_state();
     ChargeStateResult cs{};
-    const bool cs_ok = endpoints.charge_state && g_vehicle->get_charge_state(cs);
+    const bool cs_ok = endpoints.charge_state && g_vehicle->get_charge_state(cs, 20000, &link);
     tk::VehicleClimateData climate{};
     const bool cl_ok = endpoints.climate_state && g_vehicle->get_vehicle_climate(climate);
     const auto drive = endpoints.drive_state ? g_vehicle->get_cached_vehicle_drive() : tk::VehicleDriveData{};
     const bool dr_ok = tk::vehicle_drive_available(drive);
-    const auto link = g_vehicle->link_state();
     const bool ok = tk::vehicle_data_available(endpoints, cs_ok, cl_ok, dr_ok);
     if (!ok) {
         const char* error = tk::evcc_vehicle_data_error(

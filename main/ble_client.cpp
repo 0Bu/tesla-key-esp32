@@ -202,13 +202,26 @@ bool BleClient::start_discovery(int ms) {
     // Manual discovery does not own want_connect_ and therefore never writes it. connect() uses
     // the same mutex; if it arrives after this decision, its fresh intent survives the timer.
     if (!scanning_.load() && !start_scan_locked_()) return false;
+    // Sample now_us BEFORE arming the timer so its real expiration time is strictly >= deadline_us.
+    // Publish the new deadline before stopping/re-arming scan_timer_ so a contended stale
+    // on_scan_timeout() will not arm a competing 10 ms retry.
+    const int64_t now_us = esp_timer_get_time();
+    const int64_t duration_us = static_cast<int64_t>(ms) * 1000;
+    discovery_deadline_us_.store(now_us + duration_us);
     const esp_err_t stop_err = esp_timer_stop(scan_timer_);
     if (stop_err != ESP_OK && stop_err != ESP_ERR_INVALID_STATE) {
         ESP_LOGD(TAG, "discovery scan timer stop failed (%d)", (int)stop_err);
     }
-    const esp_err_t start_err = esp_timer_start_once(scan_timer_, static_cast<int64_t>(ms) * 1000);
+    esp_err_t start_err = esp_timer_start_once(scan_timer_, duration_us);
+    if (start_err == ESP_ERR_INVALID_STATE) {
+        // Close the sub-microsecond window where a stale callback re-armed the 10 ms retry
+        // right before discovery_deadline_us_ was updated.
+        (void)esp_timer_stop(scan_timer_);
+        start_err = esp_timer_start_once(scan_timer_, duration_us);
+    }
     if (start_err != ESP_OK) {
         ESP_LOGD(TAG, "discovery scan timer start failed (%d) — canceling scan", (int)start_err);
+        discovery_deadline_us_.store(0);
         if (!cancel_scan_locked_()) {
             cancel_scan_pending_.store(true);
         }
@@ -224,9 +237,12 @@ void BleClient::on_scan_timeout() {
     tk::SemGuard intent(intent_mutex_, 0);
     if (!intent) {
         // The timer-service callback must not wait behind a task. Retry via the timer without
-        // mutating cancel_scan_pending_ outside intent_mutex_: if start_discovery() won the lock
-        // and re-armed scan_timer_, esp_timer_start_once returns ESP_ERR_INVALID_STATE and the
-        // new discovery window stays intact.
+        // mutating cancel_scan_pending_ outside intent_mutex_: if start_discovery() already
+        // published a future deadline or re-armed scan_timer_, do not arm a competing 10 ms retry.
+        if (tk::ble::manual_discovery_deadline_pending(
+                discovery_deadline_us_.load(), esp_timer_get_time())) {
+            return;
+        }
         const esp_err_t retry_err = scan_timer_ ? esp_timer_start_once(scan_timer_, 10 * 1000)
                                                 : ESP_ERR_INVALID_STATE;
         if (retry_err != ESP_OK && retry_err != ESP_ERR_INVALID_STATE) {
@@ -234,9 +250,22 @@ void BleClient::on_scan_timeout() {
         }
         return;
     }
+    const int64_t deadline_us = discovery_deadline_us_.load();
+    const int64_t now_us = esp_timer_get_time();
+    if (tk::ble::manual_discovery_deadline_pending(deadline_us, now_us)) {
+        // A stale callback already dequeued by esp_timer raced a start_discovery() extension.
+        // If the new timer is armed, esp_timer_start_once returns ESP_ERR_INVALID_STATE and leaves
+        // it untouched; if not armed, re-arm for the remaining window so the scan still terminates.
+        if (scan_timer_) {
+            const int64_t remaining_us = deadline_us - now_us;
+            (void)esp_timer_start_once(scan_timer_, remaining_us > 0 ? remaining_us : 1);
+        }
+        return;
+    }
     // Only end a pure discovery scan — never abort an in-flight connect attempt.
     if (tk::ble::manual_discovery_timeout_may_cancel(
-            scanning_.load(), want_connect_.load(), connecting_.load(), has_gap_link_())) {
+            scanning_.load(), want_connect_.load(), connecting_.load(), has_gap_link_(),
+            deadline_us, now_us)) {
         if (cancel_scan_locked_()) {
             cancel_scan_pending_.store(false);
             ESP_LOGD(TAG, "discovery scan window ended");
@@ -247,6 +276,7 @@ void BleClient::on_scan_timeout() {
             if (scan_timer_) (void)esp_timer_start_once(scan_timer_, 100 * 1000);
         }
     } else {
+        discovery_deadline_us_.store(0);
         cancel_scan_pending_.store(false);
     }
 }
@@ -361,6 +391,7 @@ void BleClient::on_reset() {
         connect_started_us_.store(0);
         cancel_connect_pending_.store(false);
         cancel_scan_pending_.store(false);
+        discovery_deadline_us_.store(0);
         terminate_enotconn_streak_.store(0);
         last_scan_err_rc_.store(0);
         last_scan_err_log_us_.store(0);
@@ -446,7 +477,9 @@ bool BleClient::cancel_scan_locked_() {
                                          : tk::ble::ScanCancelResult::Failed);
     const bool running = tk::ble::scan_running_after_cancel(was_running, result);
     scanning_.store(running);
-    if (result == tk::ble::ScanCancelResult::Failed) {
+    if (!running) {
+        discovery_deadline_us_.store(0);
+    } else if (result == tk::ble::ScanCancelResult::Failed) {
         // Unexpected host errors do not prove that the controller stopped scanning. Preserve the
         // published state so a later timeout/deadline/connect attempt can retry cancellation.
         ESP_LOGD(TAG, "scan cancel failed: %d", rc);
@@ -519,6 +552,7 @@ void BleClient::service_pending() {
                     connect_started_us_.store(0);
                     cancel_connect_pending_.store(false);
                     cancel_scan_pending_.store(false);
+                    discovery_deadline_us_.store(0);
                     scanning_.store(false);
                     conn_rssi_valid_.store(false);
                     disconnecting_.store(false);
@@ -564,7 +598,8 @@ void BleClient::service_pending() {
         tk::SemGuard intent(intent_mutex_, 0);
         if (intent && cancel_scan_pending_.load()) {
             if (!tk::ble::manual_discovery_timeout_may_cancel(
-                    scanning_.load(), want_connect_.load(), connecting_.load(), has_gap_link_())) {
+                    scanning_.load(), want_connect_.load(), connecting_.load(), has_gap_link_(),
+                    discovery_deadline_us_.load(), esp_timer_get_time())) {
                 cancel_scan_pending_.store(false);
             } else if (cancel_scan_locked_()) {
                 cancel_scan_pending_.store(false);
@@ -576,7 +611,10 @@ void BleClient::service_pending() {
     if (disc_complete_pending_.load()) {
         tk::SemGuard intent(intent_mutex_, 0);
         if (intent && disc_complete_pending_.exchange(false)) {
-            if (!ble_gap_disc_active()) scanning_.store(false);
+            if (!ble_gap_disc_active()) {
+                scanning_.store(false);
+                discovery_deadline_us_.store(0);
+            }
             if (tk::ble::disc_complete_should_restart(
                     want_connect_.load(), disconnecting_.load(), has_gap_link_(),
                     connecting_.load())) {
@@ -874,6 +912,7 @@ void BleClient::connect(const std::string& address) {
         if (!intent || is_connected()) return;
         want_connect_.store(true);
         cancel_scan_pending_.store(false);
+        discovery_deadline_us_.store(0);
         has_gap_link = has_gap_link_();
     }
     if (has_gap_link) return;
@@ -889,6 +928,7 @@ void BleClient::stop_connecting() {
         tk::SemGuard intent(intent_mutex_);
         if (!intent) return;
         want_connect_.store(false);
+        discovery_deadline_us_.store(0);
         drop_gap_link = has_gap_link_();
         if (drop_gap_link) {
             generation = connection_generation_.load();

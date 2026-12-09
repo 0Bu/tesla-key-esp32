@@ -133,11 +133,18 @@ constexpr bool manual_discovery_may_start(bool disconnecting,
     return !disconnecting && !want_connect && !has_gap_link && !connecting;
 }
 
+constexpr bool manual_discovery_deadline_pending(int64_t deadline_us, int64_t now_us) {
+    return deadline_us > 0 && now_us < deadline_us;
+}
+
 constexpr bool manual_discovery_timeout_may_cancel(bool scanning,
                                                     bool want_connect,
                                                     bool connecting,
-                                                    bool has_gap_link) {
-    return scanning && !want_connect && !connecting && !has_gap_link;
+                                                    bool has_gap_link,
+                                                    int64_t deadline_us = 0,
+                                                    int64_t now_us = 0) {
+    return scanning && !want_connect && !connecting && !has_gap_link &&
+           !manual_discovery_deadline_pending(deadline_us, now_us);
 }
 
 // GAP/GATT callbacks are continuations of the bounded command-owned connect attempt. They may

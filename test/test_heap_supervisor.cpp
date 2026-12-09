@@ -120,7 +120,10 @@ uint32_t ble_host_reset_count() noexcept { ++host_reads; return host_resets; }
 bool ota_is_busy() { return ota_busy; }
 void ota_request_heap_abort() noexcept { ++ota_abort_requests; }
 void clock_service_ntp_checkpoint() noexcept {}
-namespace tk { bool net_is_up() { return network_up; } }
+namespace tk {
+bool net_is_up() { return network_up; }
+void wifi_service_deferred_trial_commit() noexcept {}
+}
 
 // The generated production TU's logs execute a fallible host sink, rather than the quiet SDK
 // macros used by unrelated native tests. All source decisions/functions remain unchanged.

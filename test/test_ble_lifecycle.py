@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 source = (ROOT / 'main/ble_client.cpp').read_text()
 methods = []
 for name in ('ensure_scanning_', 'ensure_scanning_locked_', 'start_scan_locked_', 'cancel_scan_locked_',
-             'cancel_connect_locked_', 'stop_connecting', 'start_discovery', 'on_scan_timeout', 'service_pending',
+             'cancel_connect_locked_', 'connect', 'stop_connecting', 'start_discovery', 'on_scan_timeout', 'service_pending',
              'terminate_published_link_', 'has_gap_link_',
              'target_connectable', 'target_connectable_since'):
     match = re.search(r'^(?:void|bool|int) BleClient::' + re.escape(name) + r'\(', source, re.M)
@@ -47,6 +47,7 @@ facade = r'''
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <string>
 #include "logic/ble_readiness.hpp"
 #include "logic/ble_chunk.hpp"
 #include "logic/connect_outcome.hpp"
@@ -111,6 +112,7 @@ struct BleClient {
     std::atomic<int64_t> connect_started_us_{0};
     std::atomic<bool> cancel_connect_pending_{false};
     std::atomic<bool> cancel_scan_pending_{false};
+    std::atomic<int64_t> discovery_deadline_us_{0};
     std::atomic<uint32_t> terminate_enotconn_streak_{0};
     std::atomic<int> last_scan_err_rc_{0};
     std::atomic<int64_t> last_scan_err_log_us_{0};
@@ -130,6 +132,8 @@ struct BleClient {
     bool start_scan_locked_();
     bool cancel_scan_locked_();
     bool cancel_connect_locked_();
+    bool is_connected() const { return ready_generation_.load() != tk::ble::kNoReadyGeneration; }
+    void connect(const std::string& address = {});
     void stop_connecting();
     bool start_discovery(int ms);
     void on_scan_timeout();
@@ -449,30 +453,33 @@ int main(){
         reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
         assert(c.start_discovery(12000)==true);
         assert(c.scanning_&&!c.cancel_scan_pending_&&timer_starts==1);
+        now_us+=12000000;
         scan_cancel_result=-1;
         c.on_scan_timeout();
         assert(c.scanning_&&c.cancel_scan_pending_&&scan_cancels==1&&timer_starts==2&&last_timer_us==100000);
         // Recovery via retried timer callback.
         scan_cancel_result=0;
         c.on_scan_timeout();
-        assert(!c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==2&&timer_starts==2);
+        assert(!c.scanning_&&!c.cancel_scan_pending_&&c.discovery_deadline_us_.load()==0&&scan_cancels==2&&timer_starts==2);
     }
     {
         // Even if timer re-arm fails, service_pending() completes deferred scan cancellation.
         reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
         assert(c.start_discovery(12000)==true);
+        now_us+=12000000;
         scan_cancel_result=-1;
         timer_start_result=ESP_FAIL;
         c.on_scan_timeout();
         assert(c.scanning_&&c.cancel_scan_pending_);
         scan_cancel_result=0;
         c.service_pending();
-        assert(!c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==2);
+        assert(!c.scanning_&&!c.cancel_scan_pending_&&c.discovery_deadline_us_.load()==0&&scan_cancels==2);
     }
     {
         // A new connect intent arriving while cancel_scan_pending_ is set clears the stale cancel without stopping the connect scan.
         reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
         assert(c.start_discovery(12000)==true);
+        now_us+=12000000;
         scan_cancel_result=-1;
         c.on_scan_timeout();
         assert(c.scanning_&&c.cancel_scan_pending_);
@@ -486,7 +493,7 @@ int main(){
         reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
         timer_start_result=ESP_FAIL;
         scan_cancel_result=-1;
-        assert(c.start_discovery(12000)==false&&c.scanning_&&c.cancel_scan_pending_);
+        assert(c.start_discovery(12000)==false&&c.scanning_&&c.cancel_scan_pending_&&c.discovery_deadline_us_.load()==0);
         scan_cancel_result=0;
         c.service_pending();
         assert(!c.scanning_&&!c.cancel_scan_pending_);
@@ -504,6 +511,46 @@ int main(){
         lock_available=true;
         c.service_pending();
         assert(c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==0);
+    }
+    {
+        // Already-dequeued stale on_scan_timeout() acquiring intent_mutex_ RIGHT AFTER
+        // start_discovery(12000) extended the scan must NOT cancel the freshly extended 12 s window.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        now_us=1000000;
+        assert(c.start_discovery(12000)==true&&c.discovery_deadline_us_.load()==13000000);
+        // At t=13s the old timer was popped by esp_timer; start_discovery(12000) wins intent_mutex_ first.
+        now_us=13000000;
+        timer_stop_result=ESP_ERR_INVALID_STATE;
+        assert(c.start_discovery(12000)==true&&c.discovery_deadline_us_.load()==25000000);
+        // 1 us later the old callback enters on_scan_timeout() and acquires intent_mutex_ uncontended.
+        now_us=13000001;
+        timer_start_result=ESP_ERR_INVALID_STATE; // new timer is already armed
+        c.on_scan_timeout();
+        assert(c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==0&&c.discovery_deadline_us_.load()==25000000);
+        // Only once the extended deadline arrives does on_scan_timeout() actually cancel the scan.
+        now_us=25000000;
+        timer_start_result=ESP_OK;
+        c.on_scan_timeout();
+        assert(!c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==1&&c.discovery_deadline_us_.load()==0);
+    }
+    {
+        // connect() taking over a manual discovery scan must clear discovery_deadline_us_ so a
+        // subsequent stop_connecting() whose immediate cancel fails transiently can still cancel
+        // via service_pending() before the old 12 s manual deadline expires.
+        reset();BleClient c;c.conn_handle_=BLE_HS_CONN_HANDLE_NONE;c.disconnecting_=false;
+        now_us=1000000;
+        assert(c.start_discovery(12000)==true&&c.discovery_deadline_us_.load()==13000000);
+        now_us=2000000;
+        c.connect();
+        assert(c.want_connect_&&c.scanning_&&c.discovery_deadline_us_.load()==0);
+        now_us=3000000;
+        scan_cancel_result=-1;
+        c.stop_connecting();
+        assert(!c.want_connect_&&c.scanning_&&c.cancel_scan_pending_&&c.discovery_deadline_us_.load()==0);
+        scan_cancel_result=0;
+        now_us=3100000; // still far before old 13 s manual deadline
+        c.service_pending();
+        assert(!c.scanning_&&!c.cancel_scan_pending_&&scan_cancels==2);
     }
 }
 '''.replace('DEFINITIONS', definitions).replace('FAILED', failed).replace('CONNECT_CONTESTED', connect_contested).replace('DISCONNECT', disconnect_body).replace('__DISC_COMPLETE_BODY__', disc_complete_body)
@@ -523,4 +570,4 @@ with tempfile.TemporaryDirectory(prefix='ble-lifecycle-test-') as temporary:
     canary = 'expected_generation += expected_generation & 1U;'
     assert facade.count(canary) == 1
     execute(facade.replace(canary, 'expected_generation = connection_generation_.load();'), 'stale-adopts-new-link', False)
-print('BLE lifecycle: PASS (33 actual-method interleavings/contracts plus stale-generation negative control; passive SDK/RTOS only)')
+print('BLE lifecycle: PASS (34 actual-method interleavings/contracts plus stale-generation negative control; passive SDK/RTOS only)')
