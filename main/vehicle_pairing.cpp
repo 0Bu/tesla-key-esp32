@@ -84,6 +84,7 @@ static bool automatic_identity_reload_once(tk::IdentityReloadOnce& once,
         catch (...) {}
         try {
             vTaskDelay(pdMS_TO_TICKS(300));
+            tk::stack_watch_sample(tk::StackWatch::AutoPair);
             esp_restart();
         } catch (...) {}
         return true; // caller parks after any sealed attempt, including a throw/return
