@@ -58,12 +58,14 @@ def main() -> None:
     for file, field, helper in (
         ("mqtt_ha.cpp", "payload.has_battery_level", "charge_battery_level_valid"),
         ("mqtt_ha.cpp", "payload.has_usable_battery_level", "charge_usable_battery_level_valid"),
+        ("mqtt_ha.cpp", "payload.has_charge_limit", "charge_limit_soc_valid"),
         ("mcp_server.cpp", "state.has_soc", "charge_battery_level_valid"),
         ("mcp_server.cpp", "state.has_usable_soc", "charge_usable_battery_level_valid"),
+        ("mcp_server.cpp", "state.has_charge_limit", "charge_limit_soc_valid"),
     ):
         text = scrub_cpp_preserving_layout((ROOT / "main" / file).read_text())
         assignments = re.findall(r"\b" + re.escape(field) + r"\s*=\s*([^;]+);", text)
-        assert assignments == [f"tk::{helper}(cs)"], f"{file}: {field} must omit invalid SoC"
+        assert assignments == [f"tk::{helper}(cs)"], f"{file}: {field} must omit invalid charge percentages"
 
     header = (ROOT / "main/vehicle_ctrl.hpp").read_text()
     telemetry = (ROOT / "main/vehicle_telemetry.cpp").read_text()

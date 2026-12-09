@@ -129,6 +129,10 @@ static std::atomic<bool> s_wifi_ever_up{false};
 static std::atomic<bool> s_wifi_lease{false};
 static std::atomic<bool> s_eth_lease{false};
 static std::atomic<uint32_t> s_eth_last_loss_s{0};
+// The reason code of the most recent WIFI_EVENT_STA_DISCONNECTED. Written on the event task,
+// read by the boot window below — atomic, because the credential-rollback decision reads it
+// while associations are still churning. 0 = nothing has failed yet.
+static std::atomic<int> s_last_disco_reason{0};
 // Two 16-bit generations share one lock-free 32-bit atomic. Narrow atomic fetch_add can pull
 // in a runtime helper and consume static RAM on C3; the lane update avoids cross-lane carry.
 // A wrap could alias previous proof only after 65,536 link events without an effective sample.
@@ -198,8 +202,10 @@ static void link_up(NetLink kind) {
 static void link_down(NetLink kind) {
     advance_lease_generation(kind);
     if (kind == NetLink::Eth) {
-        if (s_eth_lease.load())
+        if (s_eth_lease.load()) {
             s_eth_last_loss_s.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000));
+            s_last_disco_reason.store(0);
+        }
         s_eth_lease.store(false);
     } else {
         s_wifi_lease.store(false);
@@ -232,10 +238,6 @@ static esp_event_handler_instance_t s_wifi_ev_handle = nullptr;
 static esp_event_handler_instance_t s_ip_got_handle  = nullptr;
 static esp_event_handler_instance_t s_ip_lost_handle = nullptr;
 
-// The reason code of the most recent WIFI_EVENT_STA_DISCONNECTED. Written on the event task,
-// read by the boot window below — atomic, because the credential-rollback decision reads it
-// while associations are still churning. 0 = nothing has failed yet.
-static std::atomic<int> s_last_disco_reason{0};
 static std::atomic<bool> s_rollback_active{false};
 // Set once net_start_wifi() has the station running. Rejected credentials return before the
 // driver exists, and the retrying setup portal (provisioning.cpp) can only join a running one.

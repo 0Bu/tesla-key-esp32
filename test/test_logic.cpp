@@ -2504,6 +2504,20 @@ static void test_status_model() {
         CHECK(tk::effective_usable_soc(sample.charge) == 0.0f);
     }
 
+    for (float invalid_limit : {0.0f, -1.0f, 101.0f, std::numeric_limits<float>::quiet_NaN(),
+                                std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity()}) {
+        Inputs sample;
+        sample.link = tk::LinkState::Awake;
+        sample.have_charge_age = sample.charge.valid = true;
+        sample.charge.charging_state = "Stopped";
+        sample.charge.has_charge_limit_soc = true;
+        sample.charge.charge_limit_soc = invalid_limit;
+        CHECK(!tk::charge_limit_soc_valid(sample.charge));
+        CollectEmitter limit_out;
+        tk::status::emit_status(sample, limit_out);
+        CHECK(limit_out.out.find("charge_limit=") == std::string::npos);
+    }
+
     // Scenario 1 — awake + charging, BLE link up, full telemetry with a deliberate mix
     // of present/absent fields (float-exact values so the golden is bit-stable).
     Inputs in;

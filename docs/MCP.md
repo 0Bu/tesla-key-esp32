@@ -57,7 +57,7 @@ repeating an uncertain command.
 VCSEC session in RAM), `link` and `charge_available`. Session flags do not prove reachability or
 fresh acceptance. `last_seen_s` measures time since live contact when known. Available charge data
 can include `soc`, `usable_soc`, `charging_state`, `charge_limit`, `charge_amps` and
-`charger_power_kw` when reported by the vehicle. Both SoC percentages must be between 0 and 100 inclusive.
+`charger_power_kw` when reported by the vehicle. Both SoC percentages must be between 0 and 100 inclusive, and `charge_limit` must be between 1 and 100 inclusive.
 See [link states](ARCHITECTURE.md#sleep--link-state-the-single-source-of-truth)
 and the [shared charge freshness policy](API.md#vehicle-data).
 

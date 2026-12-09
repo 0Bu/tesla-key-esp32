@@ -3936,10 +3936,13 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
             "if (retry == tk::WifiRetryAction::Exhausted) { if (EventGroupHandle_t ev = s_wifi_events.load()) xEventGroupSetBits(ev, WIFI_FAIL_BIT); }" not in event:
         raise AssertionError("Ethernet pause and WiFi retry exhaustion must remain distinct")
     eth_ev = " ".join(scrub_cpp(function_body_in(net_source, "eth_event_handler")).split())
+    link_down_code = " ".join(scrub_cpp(function_body_in(net_source, "link_down")).split())
     if "if (kind == NetLink::Wifi) s_wifi_ever_up.store(true);" not in function_body_in(net_source, "link_up") or \
             "IP_EVENT_ETH_LOST_IP" not in eth_ev or \
             eth_ev.count("if (s_sta_started.load() && !s_wifi_lease.load()) { s_retry_num = 0; esp_wifi_connect(); }") != 2:
         raise AssertionError("WiFi proof and Ethernet-disconnect/lost-IP fallback must remain transport-specific")
+    if "if (s_eth_lease.load()) { s_eth_last_loss_s.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000)); s_last_disco_reason.store(0); } s_eth_lease.store(false);" not in link_down_code:
+        raise AssertionError("Ethernet lease loss must record loss time and clear stale WiFi disconnect reasons before clearing the lease")
     if not re.search(r"else \{ esp_wifi_connect\(\); s_retry_num\+\+;", event):
         raise AssertionError("remaining boot retries must be accounted for independently of portal scheduling")
     # First-time setup stays terminal; the stored-credential portal returns only through the
@@ -7846,6 +7849,9 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
              "(void)s_sta_started;",
              1,
          ),
+         provisioning_source),
+        ("Ethernet lease loss retains stale WiFi disconnect reason", main_source,
+         net_source.replace("s_last_disco_reason.store(0);", "(void)0;", 1),
          provisioning_source),
         ("runtime WiFi retry omitted after boot", main_source,
          net_source.replace("s_wifi_runtime_retry.load()", "false", 1),

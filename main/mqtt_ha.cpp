@@ -230,7 +230,7 @@ static bool publish_state() {
             payload.battery_level = cs.battery_level;
             payload.has_usable_battery_level = tk::charge_usable_battery_level_valid(cs);
             payload.usable_battery_level = cs.usable_battery_level;
-            payload.has_charge_limit = cs.has_charge_limit_soc;
+            payload.has_charge_limit = tk::charge_limit_soc_valid(cs);
             payload.charge_limit = cs.charge_limit_soc;
             payload.has_power = cs.has_charger_power;
             payload.power = cs.charger_power;

@@ -288,14 +288,19 @@ static bool deferred_wifi_rollback_due() {
 }
 
 static WifiTrialResolution deferred_wifi_decision(const ConfigBlob& stored) {
-    if (!station_credentials_match(stored)) return WifiTrialResolution::Inactive;
-    if (net_wifi_ever_up()) return WifiTrialResolution::Clear;
+    if (stored.wifi_rollback_active) {
+        if (!station_credentials_match(stored)) return WifiTrialResolution::Inactive;
+        if (net_wifi_ever_up()) return WifiTrialResolution::Clear;
+    } else if (net_wifi_ever_up()) {
+        return WifiTrialResolution::Inactive;
+    }
     // Recheck after acquiring the configuration lease and reading the current snapshot.
     return deferred_wifi_rollback_due() ? WifiTrialResolution::Restore : WifiTrialResolution::Wait;
 }
 
 [[gnu::noinline]] void wifi_service_deferred_trial_commit() noexcept {
     if (!s_deferred_wifi_trial_pending.load(std::memory_order_acquire)) return;
+    if (!s_cfg_store) return;
     try {
         if (!net_wifi_ever_up() && !deferred_wifi_rollback_due()) return;
         OtaConfigRestartGuard owner;

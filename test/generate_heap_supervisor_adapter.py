@@ -54,6 +54,9 @@ start = main.index('    if (!on_wire && (rollback_unpersisted')
 end = main.index('    if (!on_wire) log_heap', start)
 wifi += ('\nvoid actual_wifi_handoff(bool on_wire, bool rollback_unpersisted, const tk::ConfigBlob& cfg_blob, '
          'bool boot_trial_clear_failed) {\n' + main[start:end] + '}\n')
+decision_body = body_in(main, 'deferred_wifi_decision')
+wifi += ('\nnamespace tk {\nWifiTrialResolution actual_deferred_wifi_decision(const ConfigBlob& stored) '
+         + decision_body + '\n}\n')
 
 vehicle = (root / 'main/vehicle_telemetry.cpp').read_text()
 progress = re.findall(r'        if \(tk::vehicle_iteration_successful\(runner_failed, parse_fault\)\)\n'

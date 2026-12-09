@@ -160,14 +160,17 @@ WifiTrialResolution cfg_resolve_wifi_trial(NvsStorageAdapter& cfg,
     if (!lease.held) return WifiTrialResolution::Wait;
     ConfigBlob loaded;
     if (!cfg_load_for_update(cfg, loaded)) return WifiTrialResolution::Wait;
-    auto action = WifiTrialResolution::Restore;
+    if (!loaded.wifi_rollback_active && (!verify_previous_restore || !loaded.wifi_rolled_back)) {
+        return WifiTrialResolution::Inactive;
+    }
+    const auto action = decide(loaded);
     if (loaded.wifi_rollback_active) {
-        action = decide(loaded);
         if (action == WifiTrialResolution::Restore) restore_wifi_trial(loaded);
         else if (action == WifiTrialResolution::Clear) clear_proven_wifi_trial(loaded, true, false);
         else return action;
-    } else if (!verify_previous_restore || !loaded.wifi_rolled_back) {
-        return WifiTrialResolution::Inactive;
+    } else if (action != WifiTrialResolution::Restore) {
+        return action == WifiTrialResolution::Wait ? WifiTrialResolution::Wait
+                                                   : WifiTrialResolution::Inactive;
     }
     // Only the rollback writer sets wifi_rolled_back. If its previous write returned an
     // error after taking effect, reconfirm that snapshot before authorizing a reboot.

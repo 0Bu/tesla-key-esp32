@@ -40,6 +40,7 @@ void finish_operation(Owner owner) { CHECK(s_operation_gate.finish(owner)); }
 uint64_t clock_ms = 0;
 size_t largest = 65536, free_bytes = 100000;
 bool synced = true, network_up = true, wifi_ever_up = false, ota_busy = false;
+bool station_credentials_match_flag = true, deferred_rollback_due_flag = false;
 std::atomic<bool> s_deferred_wifi_trial_pending{false};
 bool s_verify_previous_wifi_restore = false;
 unsigned ota_abort_requests = 0;
@@ -222,6 +223,10 @@ tk::RebootReasonRecord VehicleController::observed_reason{};
 // Passive init-only seams; the generated body keeps the real predicate and last_cmd_s_ store.
 const tk::RebootReasonRecord& boot_reason_slot() { return VehicleController::observed_reason; }
 extern "C" TickType_t xTaskGetTickCount() { return static_cast<TickType_t>(clock_ms); }
+static bool station_credentials_match(const tk::ConfigBlob&) noexcept { return station_credentials_match_flag; }
+namespace tk {
+static bool deferred_wifi_rollback_due() { return deferred_rollback_due_flag; }
+}
 struct ActivitySeedFixture {
     static uint32_t activity_seconds_() { return uint32_t(clock_ms / 1000) + 1; }
     std::atomic<TickType_t> last_cmd_s_{0};
@@ -290,6 +295,7 @@ void reset(const char* counter = "0", Cause cause = Cause::Fault,
     load_error = load_throws = false;
     clock_ms = 0; stop_supervisor_ms = UINT64_MAX; largest = 65536; free_bytes = 100000;
     s_deferred_wifi_trial_pending = false; s_verify_previous_wifi_restore = false; wifi_ever_up = false;
+    station_credentials_match_flag = true; deferred_rollback_due_flag = false;
     synced = network_up = true; ota_busy = false; host_resets = 0;
     partition_ok = query_ok = true; query_throws = false; image_state = ESP_OTA_IMG_VALID;
     queries = restart_calls = log_calls = delay_calls = host_reads = 0;
@@ -750,6 +756,35 @@ void test_bootstrap_and_progress() {
     tk::ConfigBlob wired; wired.wifi_rollback_active = true;
     actual_wifi_handoff(true, false, wired, false);
     CHECK(!s_deferred_wifi_trial_pending); // Early wired boot never attempted a trial.
+    {
+        using Res = tk::WifiTrialResolution;
+        reset("0", Cause::Clean);
+        tk::ConfigBlob active; active.wifi_rollback_active = true;
+        tk::ConfigBlob restored; restored.wifi_rollback_active = false; restored.wifi_rolled_back = true;
+
+        station_credentials_match_flag = false; wifi_ever_up = true; deferred_rollback_due_flag = true;
+        CHECK(tk::actual_deferred_wifi_decision(active) == Res::Inactive);
+
+        station_credentials_match_flag = true; wifi_ever_up = true; deferred_rollback_due_flag = true;
+        CHECK(tk::actual_deferred_wifi_decision(active) == Res::Clear);
+
+        station_credentials_match_flag = true; wifi_ever_up = false; deferred_rollback_due_flag = false;
+        CHECK(tk::actual_deferred_wifi_decision(active) == Res::Wait);
+
+        station_credentials_match_flag = true; wifi_ever_up = false; deferred_rollback_due_flag = true;
+        CHECK(tk::actual_deferred_wifi_decision(active) == Res::Restore);
+
+        // Once the unconfirmed restore already swapped credentials in flash, a late WiFi
+        // proof must retire the pending check even when stored credentials differ.
+        station_credentials_match_flag = false; wifi_ever_up = true; deferred_rollback_due_flag = true;
+        CHECK(tk::actual_deferred_wifi_decision(restored) == Res::Inactive);
+
+        station_credentials_match_flag = false; wifi_ever_up = false; deferred_rollback_due_flag = false;
+        CHECK(tk::actual_deferred_wifi_decision(restored) == Res::Wait);
+
+        station_credentials_match_flag = false; wifi_ever_up = false; deferred_rollback_due_flag = true;
+        CHECK(tk::actual_deferred_wifi_decision(restored) == Res::Restore);
+    }
     reset("0", Cause::Fault, tk::RebootReasonState::Error, 5); ready();
     qualified_until(1830000);
     CHECK(store[tk::nvs_contract::kBootFailures] == "1" && writes.empty());

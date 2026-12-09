@@ -1321,6 +1321,22 @@ static void test_wifi_rollback_status_cache(NvsStorageAdapter& storage) {
         CHECK(tk::cfg_resolve_wifi_trial(storage, restore, true) == tk::WifiTrialResolution::Restore);
         CHECK(last_blob_written == uncertain);
 
+        // Even with verify_previous_restore armed, a live link (Wait) or late WiFi proof (Inactive/Clear)
+        // returned by decide() under the lease must suppress re-committing the restore without writing NVS.
+        auto wait_cb = +[](const tk::ConfigBlob&) { return tk::WifiTrialResolution::Wait; };
+        auto inactive_cb = +[](const tk::ConfigBlob&) { return tk::WifiTrialResolution::Inactive; };
+        for (const auto& [cb, expected] : {
+                std::pair{wait_cb, tk::WifiTrialResolution::Wait},
+                std::pair{inactive_cb, tk::WifiTrialResolution::Inactive},
+                std::pair{clear, tk::WifiTrialResolution::Inactive},
+            }) {
+            script_blob_reads({{ESP_OK, uncertain.size(), {}}, {ESP_OK, uncertain.size(), uncertain}});
+            clear_call_log();
+            CHECK(tk::cfg_resolve_wifi_trial(storage, cb, true) == expected);
+            check_blob_script_consumed();
+            for (const auto& call : nvs_call_log) CHECK(call.api.find("set_blob") == std::string::npos);
+        }
+
         // A rescued boot that lost ownership or failed to write still sees the armed
         // trial. Its supervisor restores the original backup once the late wire is lost.
         script_blob_reads({{ESP_OK, staged_blob.size(), {}}, {ESP_OK, staged_blob.size(), staged_blob}});

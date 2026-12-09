@@ -140,7 +140,7 @@ static tk::JsonOwner vehicle_state_result_() {
         state.has_usable_soc = tk::charge_usable_battery_level_valid(cs);
         state.usable_soc = cs.usable_battery_level;
         state.charging_state = cs.charging_state.c_str();
-        state.has_charge_limit = cs.has_charge_limit_soc;
+        state.has_charge_limit = tk::charge_limit_soc_valid(cs);
         state.charge_limit = cs.charge_limit_soc;
         state.has_charge_amps = cs.has_charging_amps;
         state.charge_amps = cs.charging_amps;
