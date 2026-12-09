@@ -112,8 +112,68 @@ ioreg() {
                 assert completed.returncode != 0 and not selected.exists(), "absent PORT must stop"
 
 
+def check_auto_bench_contract(deploy_source: str, bench_source: str) -> None:
+    """Verify automatic USB bench detection, foreign-firmware guard, and direct-vs-auto boundaries."""
+    deploy_norm = " ".join(deploy_source.split())
+    bench_norm = " ".join(bench_source.split())
+
+    deploy_required = (
+        "passive OS USB-serial scan without opening or resetting any port",
+        "**do not probe or reset any board**",
+        "skip bench acceptance without asking",
+        'project_name == "tesla-key-esp32"',
+        "never `nvs@0x9000/0x6000`",
+        "**never overwrite foreign firmware**",
+        "never skip failures after confirmation",
+        "If the user **explicitly required** a bench test",
+        "covers the local bench-isolation assumption",
+    )
+    for token in deploy_required:
+        assert token in deploy_norm, f"deploy/SKILL.md missing auto-bench contract: {token}"
+
+    bench_required = (
+        "Direct `$deploy-bench` (or explicitly required bench test in `$deploy`)",
+        "Automatic `$deploy` post-merge mode",
+        "**do not probe or reset any board**",
+        "skip bench acceptance without asking",
+        "strictly excluding `nvs@0x9000/0x6000`",
+        "0xabcd5432",
+        'project_name == "tesla-key-esp32"',
+        "**never overwrite foreign firmware**",
+        "assume local USB bench-isolation under `$deploy` unless inventory, session context, or observed boot/runtime logs indicate a production or VIN-configured board in BLE range",
+        "Direct `$deploy-bench` supports targeted cross-flashing of an identified bench running `daikin-altherma-esp32`",
+        "hard stop and must be reported rather than skipped",
+    )
+    for token in bench_required:
+        assert token in bench_norm, f"deploy-bench/SKILL.md missing auto-bench contract: {token}"
+
+
 def main() -> None:
+    deploy_source = (ROOT / ".agents/skills/deploy/SKILL.md").read_text()
     source = (ROOT / ".agents/skills/deploy-bench/SKILL.md").read_text()
+    check_auto_bench_contract(deploy_source, source)
+    deploy_norm = " ".join(deploy_source.split())
+    bench_norm = " ".join(source.split())
+    auto_controls = (
+        (deploy_norm.replace("passive OS USB-serial scan without opening or resetting any port", "active serial probe"), bench_norm),
+        (deploy_norm.replace("**do not probe or reset any board**", "probe every candidate port"), bench_norm),
+        (deploy_norm.replace("**never overwrite foreign firmware**", "flash any ESP32 board"), bench_norm),
+        (deploy_norm.replace("skip bench acceptance without asking", "ask the user for the missing port"), bench_norm),
+        (deploy_norm.replace("never skip failures after confirmation", "skip failed checks too"), bench_norm),
+        (deploy_norm, bench_norm.replace("0xabcd5432", "0x00000000")),
+        (deploy_norm, bench_norm.replace("strictly excluding `nvs@0x9000/0x6000`", "reading all flash regions")),
+        (deploy_norm, bench_norm.replace('project_name == "tesla-key-esp32"', 'project_name != ""')),
+        (deploy_norm, bench_norm.replace("Direct `$deploy-bench` supports targeted cross-flashing of an identified bench running `daikin-altherma-esp32`", "Cross-flashing is forbidden")),
+        (deploy_norm, bench_norm.replace("assume local USB bench-isolation under `$deploy` unless inventory, session context, or observed boot/runtime logs indicate a production or VIN-configured board in BLE range", "always ask for isolation")),
+    )
+    for idx, (deploy_mut, bench_mut) in enumerate(auto_controls):
+        assert (deploy_mut, bench_mut) != (deploy_norm, bench_norm), f"auto-bench control {idx} did not apply"
+        try:
+            check_auto_bench_contract(deploy_mut, bench_mut)
+        except AssertionError:
+            continue
+        raise AssertionError(f"unsafe auto-bench contract mutation {idx} accepted")
+
     health, e2e, snapshot = (recipe(source, section) for section in ("5b", "5c", "5d"))
     check(health, e2e, snapshot)
     controls = (
@@ -163,8 +223,8 @@ def main() -> None:
         except AssertionError:
             continue
         raise AssertionError("unsafe local port selection accepted")
-    print(f"deploy-target: PASS (target/port binding, read-only modes, app-only writes, "
-          f"{len(controls) + len(port_controls) + 1} negative controls; no live calls)")
+    print(f"deploy-target: PASS (target/port binding, read-only modes, app-only writes, auto-bench detection, "
+          f"{len(controls) + len(port_controls) + len(auto_controls) + 1} negative controls; no live calls)")
 
 
 if __name__ == "__main__":

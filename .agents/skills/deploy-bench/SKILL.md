@@ -1,6 +1,6 @@
 ---
 name: deploy-bench
-description: Identify the intended physical ESP32 bench among multiple USB boards, including benches currently running Tesla or Daikin firmware, delegate signed app-only USB flashing to flash-esp32 (or usb-recovery's steps for a published image), then test the implementation on that same board. Does not publish or merge repository changes.
+description: Identify the intended physical ESP32 bench among multiple USB boards (including automatic passive detection of a single attached tesla-key-esp32 USB bench for $deploy without overwriting foreign firmware, or direct interactive identification including Daikin benches), delegate signed app-only USB flashing to flash-esp32 (or usb-recovery's steps for a published image), then test the implementation on that same board. Does not publish or merge repository changes.
 ---
 
 Invoke `$deploy-bench` directly or delegate from an explicit user invocation of `$deploy`. Read
@@ -8,22 +8,33 @@ Invoke `$deploy-bench` directly or delegate from an explicit user invocation of 
 
 # deploy-bench — identify, USB-flash and test the bench
 
-Test the implementation on the intended physical bench, even when its current firmware belongs to
-`daikin-altherma-esp32`. For signed-image verification and the USB write, use
-[$flash-esp32](../flash-esp32/SKILL.md) for a signed PR preview or development-key image, or
-[$usb-recovery](../usb-recovery/SKILL.md) steps 1 and 3 for an already-published image. [$deploy](../deploy/SKILL.md) owns commit, push, PR and merge; this skill does
-not perform those steps or deploy to a production device.
+Test the implementation on the intended physical bench. In direct `$deploy-bench` invocations (or
+when `$deploy` has an explicitly requested bench test), that includes benches whose current
+firmware belongs to `daikin-altherma-esp32` after explicit identification and compatible-layout
+proof. In `$deploy`'s automatic post-merge bench step, only an unambiguously detected USB board
+confirmed to run `tesla-key-esp32` is eligible; absent, ambiguous, excluded, or foreign-firmware
+boards are skipped without asking and foreign firmware is never overwritten. For signed-image
+verification and the USB write, use [$flash-esp32](../flash-esp32/SKILL.md) for a signed PR preview
+or development-key image, or [$usb-recovery](../usb-recovery/SKILL.md) steps 1 and 3 for an
+already-published image. [$deploy](../deploy/SKILL.md) owns commit, push, PR and merge; this skill
+does not perform those steps or deploy to a production device.
 
 The user's `$deploy-bench` invocation, or `$deploy` invocation covering the bench, provides
-explicit user authorization to identify the intended bench, reset/query it over USB, and read its bootloader
-and partition table outside NVS. That authorization covers flashing the verified signed app at
-`0x20000`, activating it by erasing `otadata@0xf000/0x2000`, and running same-board passive
-acceptance. Acceptance includes bounded serial logs and the passive HTTP checks in step 5b. It also
-covers a clean reset and timed boot check when serial release delays startup after activation.
-Carry this scope into `$flash-esp32` or the delegated `$usb-recovery` steps; do not ask for USB or
-HTTP approval again after resolving the board, port, target and artifact. Ask for missing identity
-information only when selection remains ambiguous. Vehicle commands, pairing, charge toggles,
-cluster access, OTA, NVS/identity changes and broader recovery need separate scope.
+explicit user authorization to identify the intended bench, reset/query it over USB, and read its
+bootloader, `otadata`, active app-descriptor header, and partition table outside NVS. That
+authorization covers flashing the verified signed app at `0x20000`, activating it by erasing
+`otadata@0xf000/0x2000`, and running same-board passive acceptance. Acceptance includes bounded
+serial logs and the passive HTTP checks in step 5b. It also covers a clean reset and timed boot
+check when serial release delays startup after activation. Carry this scope into `$flash-esp32`
+or the delegated `$usb-recovery` steps; do not ask for USB or HTTP approval again after resolving
+the board, port, target and artifact. In direct `$deploy-bench` (or an explicitly requested bench
+test), ask for missing identity or isolation information when selection remains ambiguous. In
+automatic `$deploy` post-merge mode, `$deploy` covers the local bench-isolation assumption for an
+auto-detected lone `tesla-key-esp32` USB board unless private inventory, session context, or
+observed boot/runtime logs indicate a production or VIN-configured board in BLE range; if the bench
+is absent, ambiguous, excluded, or running foreign firmware, stop without writing and skip without
+asking. Vehicle commands, pairing, charge toggles, cluster access, OTA, NVS/identity changes and
+broader recovery need separate scope.
 Run multi-line shell blocks, here and in the delegated skills, through a scratch script as
 [Development](../../../docs/DEVELOPMENT.md#running-workflow-shell-blocks) describes.
 If the host sandbox brokers serial access, group authorized USB steps in a single scoped request
@@ -57,9 +68,9 @@ unsigned app or substitute a different source revision.
 
 ## 2. Find the physical bench without probing every board
 
-Enumerate serial ports and their OS USB parent, serial number and physical location without opening
-or resetting them. On macOS inspect USB devices and serial clients; use the IOService subtree to
-retain the parent-to-interface mapping that the separate listings alone can omit:
+Enumerate serial ports and their OS USB parent, serial number, VID/PID and physical location without
+opening or resetting them. On macOS inspect USB devices and serial clients; use the IOService
+subtree to retain the parent-to-interface mapping that the separate listings alone can omit:
 
 ```bash
 ioreg -p IOUSB -l -w 0
@@ -69,29 +80,63 @@ ioreg -p IOService -r -c IOUSBHostDevice -l -w 0
 
 On Linux correlate `/dev/serial/by-id`, `/dev/serial/by-path` and the corresponding sysfs USB parent.
 Group multiple interfaces belonging to one physical board. Native USB and UART bridges can both
-be valid; a preferred bridge name does not identify the intended board.
+be valid (native Espressif VID `0x303a` or UART bridges such as CP210x, CH34x, or FTDI); a preferred
+bridge name does not identify the intended board.
 
-Match the bench against an established session identity or private hardware inventory (unique USB
-serial/parent mapping or verified physical attachment, plus expected MAC when available; keep real
-identifiers outside the repo). Because port names, USB locations, and running projects can change
-(a Tesla bench may run Daikin firmware and vice versa), never select by running project, hostname,
-IP, chip family, product label, or first serial responder, and never probe/reset other candidates.
-If selection is missing or ambiguous, obtain USB identity or unplug/replug confirmation and repeat
-the passive inventory. Never choose the first port.
+Apply any established session identity or private hardware inventory first (keeping real identifiers
+outside the repo) and exclude any board identified as production, paired, or non-bench:
 
-Before any USB operation that can reset the board, establish from existing evidence or the operator's
-bench setup that the board has no configured vehicle VIN or is isolated from the vehicle's BLE
-range. A configured board can attempt vehicle communication on boot. Bind the identified board's
-current explicit `PORT` and perform the scoped chip/MAC check on that port. Match the detected chip and
-hardware identity to the selected board and signed image; a mismatch stops the flow. Re-enumeration
-must resolve to that same physical board, not to whichever device inherits its old port name.
+- **Direct `$deploy-bench` (or explicitly required bench test in `$deploy`)**: match the bench
+  against an established session identity or private hardware inventory (unique USB serial/parent
+  mapping or verified physical attachment, plus expected MAC when available). Because port names,
+  USB locations, and running projects can change (a Tesla bench may run Daikin firmware and vice
+  versa), never select by running project, hostname, IP, chip family, product label, or first serial
+  responder, and never probe/reset other candidates. If selection is missing or ambiguous, obtain
+  USB identity or unplug/replug confirmation and repeat the passive inventory. Never choose the first
+  port. Before any USB operation that can reset the board, establish from existing evidence or the
+  operator's bench setup that the board has no configured vehicle VIN or is isolated from the
+  vehicle's BLE range. A configured board can attempt vehicle communication on boot.
+- **Automatic `$deploy` post-merge mode** (when `$deploy` was invoked without an explicit
+  repository-only limit or required bench test):
+  1. Keep only physical ESP32-compatible USB-serial boards from the passive scan that are not
+     excluded as production/non-bench by session identity or private inventory. If private inventory
+     or session identity uniquely narrows multiple attached boards to one bench, keep that sole
+     match; otherwise require **at most 1** physical ESP32-compatible USB candidate overall.
+  2. If **0** candidates remain or **>1** ambiguous candidates remain, **do not probe or reset any
+     board** — skip bench acceptance without asking and report why.
+  3. If **exactly 1** physical candidate remains, bind its explicit `PORT`, assume local USB
+     bench-isolation under `$deploy` unless inventory, session context, or observed boot/runtime logs
+     indicate a production or VIN-configured board in BLE range, and perform one bounded, read-only,
+     NVS-excluding `esptool` check on that single `PORT`: read chip/MAC, partition table at `0x8000`
+     (`<= 0x1000` bytes), `otadata` (`0xf000/0x1000` and `0x10000/0x1000`, or the `otadata` partition
+     sectors), and the active boot partition's first `0x70` bytes to verify `esp_app_desc_t` magic
+     `0xabcd5432` and `project_name == "tesla-key-esp32"` (matching
+     [the web installer layout check](../../../docs/web-installer.mjs), strictly excluding
+     `nvs@0x9000/0x6000`).
+  4. If the active firmware is NOT `tesla-key-esp32` (e.g., `daikin-altherma-esp32` or unknown), or
+     the header is unreadable, non-ESP32, or `esptool` is unavailable: **never overwrite foreign
+     firmware** — write nothing, ensure the board is cleanly booted (`--after hard-reset` if opened),
+     release serial handles, and skip bench acceptance without asking.
+  5. Once an unambiguous `tesla-key-esp32` USB bench is confirmed (and not excluded as a
+     production/VIN-configured board in BLE range), bind `TARGET` and proceed to Sections 3–5; any
+     subsequent missing/mismatched artifact or failed layout, bootloader, flash, or acceptance check
+     is a hard stop and must be reported rather than skipped.
+
+Bind the identified board's current explicit `PORT` and perform the scoped chip/MAC check on that
+port. Match the detected chip and hardware identity to the selected board and signed image; a
+mismatch stops the flow. Re-enumeration must resolve to that same physical board, not to whichever
+device inherits its old port name.
 
 ## 3. Check the installed layout and preserve identity
 
-Use collected evidence, a bounded serial boot log or explicitly authorized passive device reads to
-identify current firmware. Current Tesla/Daikin labels are observations, not physical identity or
-layout proof. Resolve any post-flash HTTP address to the selected board before contacting it; never
-fall back to a production hostname or a cached address belonging to another board.
+Use collected evidence, a bounded serial boot log, the bounded NVS-excluding header check above, or
+explicitly authorized passive device reads to identify current firmware. Current Tesla/Daikin labels
+are observations, not physical identity or layout proof. Direct `$deploy-bench` supports targeted
+cross-flashing of an identified bench running `daikin-altherma-esp32` once compatible retained
+layout and bootloader are verified; automatic `$deploy` post-merge mode accepts only
+`tesla-key-esp32`. Resolve any post-flash `DEVICE_IP` to the selected board (for example from that
+same board's USB serial boot log `net: IP: <ip>` or verified board binding) before contacting it;
+never fall back to a production hostname or a cached address belonging to another board.
 
 Both app-only paths require a compatible installed bootloader and partition table.
 Verify these on the selected bench before writing, especially for Daikin, unknown firmware or stale

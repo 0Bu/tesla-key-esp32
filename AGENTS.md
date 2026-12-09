@@ -14,11 +14,19 @@ Read task-specific contracts through the [documentation index](docs/README.md).
   mutation. An explicit user invocation of `$deploy` authorizes the current task's commit, push,
   PR creation/updates, canonical squash merge of the verified head, resulting protected Dev
   signing/publication and standard `$deploy-bench` steps on the intended USB bench for a firmware
-  deployment. Honor a narrower scope specified by the user. A direct `$deploy-bench` invocation
-  grants the same bench scope: board identification, scoped USB preflight/reset/reads, verified
-  signed app-only flash, final otadata activation and same-board passive acceptance. Carry these
-  approvals through delegated steps. Ask only for missing target information or actions outside
-  the invoked workflow. Automatic skill selection grants no authority.
+  deployment. Unless repository-only scope or an explicitly requested bench test applies, `$deploy`
+  passively checks over USB for one unambiguous ESP32 bench running `tesla-key-esp32` firmware
+  (covering the local bench-isolation assumption for that lone USB `tesla-key-esp32` board unless
+  inventory, session or runtime evidence indicates a production or VIN-configured board in BLE
+  range): if confirmed, run `$deploy-bench`; if absent, ambiguous, foreign firmware, unreadable or
+  excluded, skip bench acceptance without asking and report why. Direct `$deploy-bench` (and
+  explicitly requested bench tests in `$deploy`) keeps the full fail-closed interactive bench
+  scope: board identification, explicit VIN/isolation proof, scoped USB preflight/reset/reads
+  (including targeted cross-flashing of an identified bench running foreign firmware), verified
+  signed app-only flash, final otadata activation and same-board passive acceptance. Honor a
+  narrower scope specified by the user. Carry these approvals through delegated steps. Ask only for
+  missing target information or actions outside the invoked workflow. Automatic skill selection
+  grants no authority.
   Stable Releases, production delivery, OTA, NVS/identity changes and vehicle/cluster actions remain
   outside these two invocations.
   The user's own invocation of `$ci-heal` (not an agent's or another
