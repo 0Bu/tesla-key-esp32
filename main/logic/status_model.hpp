@@ -139,6 +139,7 @@ struct Inputs {
     bool     have_charge_age{false};
     bool     have_last_seen{false};
     uint32_t last_seen_s{0};
+    uint32_t charge_seq{0};
 
     // Why the PREVIOUS boot ended, when it ended by our own hand ("heap:<n>" = the heap watchdog
     // restarted us; n = how many consecutive such restarts). Empty for every ordinary boot —
@@ -420,6 +421,7 @@ inline void emit_status(const Inputs& in, E& e) {
     }
     if (in.have_last_seen) e.num("last_seen_s", (double)in.last_seen_s);
     if (in.charge.valid && in.have_charge_age) e.num("charge_age_s", (double)in.charge_age_s);
+    if (in.charge.valid && in.have_charge_age && in.charge_seq > 0) e.num("charge_seq", (double)in.charge_seq);
     if (!in.last_reboot.empty()) e.str("last_reboot", in.last_reboot.c_str());
 
     // ── sys — always present ──────────────────────────────────────────────────

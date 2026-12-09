@@ -17,11 +17,20 @@ inline bool charge_sample_fresh(bool valid, bool have_sample_age, uint32_t sampl
     return valid && have_sample_age && sample_age_s <= kActiveChargeStateMaxAgeS;
 }
 
+// Stale non-charging caches remain usable outside the active window so a parked/sleeping car
+// is not woken by read-only evcc polling. An unreachable car is also permitted outside the active
+// window because emit_vehicle_charge_state() sanitizes it to charging_state="Unknown" and 0 kW.
+// A still-reachable vehicle whose last cached state is Charging/Starting must NEVER resurrect
+// stale charging power as HTTP 200 once the 60 s active-window arm expires.
 inline bool charge_cache_usable(bool valid, bool active_window,
-                                bool have_sample_age, uint32_t sample_age_s) {
+                                bool have_sample_age, uint32_t sample_age_s,
+                                bool cached_charging = false,
+                                bool link_unreachable = false) {
     if (!valid) return false;
-    if (!active_window) return true;
-    return charge_sample_fresh(valid, have_sample_age, sample_age_s);
+    if (active_window || (cached_charging && !link_unreachable)) {
+        return charge_sample_fresh(valid, have_sample_age, sample_age_s);
+    }
+    return true;
 }
 
 enum class ChargingAmpsReadback {

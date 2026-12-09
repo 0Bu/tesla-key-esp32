@@ -171,25 +171,39 @@ std::string expanded_discovery_wire(const tk::mqtt::DiscoveryEntry& entry, const
 }
 
 void test_current_discovery_address() {
+    const size_t active_count = tk::mqtt::kDiscoveryEntries.size();
+    const size_t retired_count = tk::mqtt::kRetiredDiscoveryEntries.size();
+    const size_t total_count = active_count + retired_count;
     reset_discovery(); CHECK(discovery_runtime::publish_discovery());
-    CHECK(discovery_runtime::sent.size()==tk::mqtt::kDiscoveryEntries.size());
+    CHECK(discovery_runtime::sent.size()==total_count);
     CHECK(discovery_io::active_reads==2 && discovery_io::ip_reads==1 && discovery_io::conversions==1);
     const auto first=discovery_runtime::sent;
-    for (size_t i = 0; i < first.size(); ++i) {
+    for (size_t i = 0; i < active_count; ++i) {
         const auto expanded = tk::mqtt::kDiscoveryEntries[i];
         CHECK(first[i].topic == tk::mqtt::discovery_config_topic(
             discovery_runtime::s_prefix, discovery_runtime::s_node, expanded));
         CHECK(first[i].payload == expanded_discovery_wire(expanded, "http://192.0.2.1"));
+    }
+    for (size_t i = 0; i < retired_count; ++i) {
+        const auto& retired = first[active_count + i];
+        CHECK(retired.topic == tk::mqtt::retired_discovery_config_topic(
+            discovery_runtime::s_prefix, discovery_runtime::s_node,
+            tk::mqtt::kRetiredDiscoveryEntries[i]));
+        CHECK(retired.payload.empty() && retired.retained);
     }
     for(const auto& item:first) CHECK(item.retained);
     reset_discovery(); discovery_io::text="198.51.100.25";
     CHECK(discovery_runtime::publish_discovery());
     CHECK(discovery_runtime::sent.size()==first.size());
     CHECK(discovery_io::ip_reads==1); // one coherent address snapshot for the whole round
-    for(size_t i=0;i<first.size();++i) {
+    for(size_t i=0;i<active_count;++i) {
         const auto& next=discovery_runtime::sent[i]; CHECK(first[i].topic==next.topic && next.retained);
         CHECK(discovery_without_url(first[i].payload,"http://192.0.2.1")==
               discovery_without_url(next.payload,"http://198.51.100.25"));
+    }
+    for(size_t i=active_count;i<total_count;++i) {
+        const auto& next=discovery_runtime::sent[i];
+        CHECK(first[i].topic==next.topic && next.payload.empty() && next.retained);
     }
     for(int fault=0;fault<5;++fault) {
         reset_discovery();
@@ -200,7 +214,8 @@ void test_current_discovery_address() {
         if(fault==4) discovery_io::conversion_ok=false;
         CHECK(discovery_runtime::publish_discovery());
         CHECK(discovery_runtime::sent.size()==first.size());
-        for(const auto& item:discovery_runtime::sent) (void)discovery_without_url(item.payload,nullptr);
+        for(size_t i=0;i<active_count;++i) (void)discovery_without_url(discovery_runtime::sent[i].payload,nullptr);
+        for(size_t i=active_count;i<total_count;++i) CHECK(discovery_runtime::sent[i].payload.empty());
     }
     reset_discovery(); discovery_io::text="255.255.255.255";
     CHECK(discovery_runtime::publish_discovery()); CHECK(discovery_io::conversion_capacity==17);
@@ -208,6 +223,10 @@ void test_current_discovery_address() {
     reset_discovery(); discovery_runtime::fail_publish=3;
     CHECK(!discovery_runtime::publish_discovery());
     CHECK(discovery_runtime::attempts==3 && discovery_runtime::sent.size()==2);
+    // Failing the retired-entity clear must fail the discovery round so it retries cleanly.
+    reset_discovery(); discovery_runtime::fail_publish=total_count;
+    CHECK(!discovery_runtime::publish_discovery());
+    CHECK(discovery_runtime::attempts==total_count && discovery_runtime::sent.size()==active_count);
     CHECK(live_allocations==0);
 }
 

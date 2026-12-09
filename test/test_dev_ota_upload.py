@@ -622,6 +622,58 @@ class LocalOtaTests(unittest.TestCase):
             result = ota.execute(self.case, self.case.plan["case_id"], observe_seconds=5)
         self.assertEqual(result["build"], "exact")
 
+    def test_ethernet_boot_omitting_wifi_ssid_does_not_false_fail_retention(self):
+        self.ready_fixture()
+        # Before reboot: ESP32-S3 had WiFi SSID active (e.g., WiFi boot + hot-plugged Ethernet).
+        self.before_status["wifi"] = {"ssid": "HomeNet", "rssi": -58}
+        self.before_status["eth"] = {"link": True, "speed": 100, "full_duplex": True}
+        calls = 0
+
+        def observations(board, path, **kwargs):
+            nonlocal calls
+            calls += 1
+            value = self.device_get(board, path)
+            if calls > 2:
+                if path == "/ota/status":
+                    value["boot_id"] = "9123456789abcdef"
+                else:
+                    # After reboot over Ethernet: WiFi radio was never started, so wifi is empty.
+                    value["wifi"] = {}
+                    value["eth"] = {"link": True, "speed": 100, "full_duplex": True}
+            return value
+
+        with patch.object(ota, "get_json", side_effect=observations), \
+             patch.object(ota, "exchange", return_value=(200, b'{"result":true}')):
+            result = ota.execute(self.case, self.case.plan["case_id"], observe_seconds=1)
+        self.assertEqual(result["observable_retention"], "unchanged")
+
+        # Pure pairwise retention_matches checks:
+        wifi_boot = copy.deepcopy(self.before_status)
+        wifi_boot.pop("eth", None)
+        eth_boot = copy.deepcopy(wifi_boot)
+        eth_boot["wifi"] = {}
+        eth_boot["eth"] = {"link": True}
+        self.assertTrue(ota.retention_matches(wifi_boot, eth_boot))
+        self.assertTrue(ota.retention_matches(eth_boot, wifi_boot))
+
+        # Missing wifi.ssid WITHOUT Ethernet link must still fail retention.
+        lost_wifi_no_eth = copy.deepcopy(wifi_boot)
+        lost_wifi_no_eth["wifi"] = {}
+        self.assertFalse(ota.retention_matches(wifi_boot, lost_wifi_no_eth))
+
+        # Different observed wifi.ssid must still fail retention.
+        other_ssid = copy.deepcopy(wifi_boot)
+        other_ssid["wifi"] = {"ssid": "DifferentNet"}
+        self.assertFalse(ota.retention_matches(wifi_boot, other_ssid))
+
+        # Durable identity/service drift on an Ethernet-only boot must still fail retention.
+        drifted_eth = copy.deepcopy(eth_boot)
+        drifted_eth["key_fingerprint"] = "unexpected-new-identity"
+        self.assertFalse(ota.retention_matches(wifi_boot, drifted_eth))
+        drifted_mqtt = copy.deepcopy(eth_boot)
+        drifted_mqtt["mqtt"] = {"broker": "192.0.2.99:1883"}
+        self.assertFalse(ota.retention_matches(wifi_boot, drifted_mqtt))
+
 
 class TransportTests(unittest.TestCase):
     def test_actual_wire_sends_one_exact_binary_without_redirect_follow(self):

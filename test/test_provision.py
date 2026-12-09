@@ -216,7 +216,7 @@ class ProvisionTests(unittest.TestCase):
     def test_http_exception_timeout_validation_symlink_and_setup_mode_guard(self):
         import http.client
 
-        with mock.patch("urllib.request.urlopen", side_effect=http.client.RemoteDisconnected("closed")):
+        with mock.patch("urllib.request.OpenerDirector.open", side_effect=http.client.RemoteDisconnected("closed")):
             with self.assertRaises(provision.ProvisionError):
                 provision.request("http://device", "/status")
 
@@ -339,7 +339,7 @@ class ProvisionTests(unittest.TestCase):
 
         # Actual gzip-encoded setup.html (exact firmware Content-Encoding) is recognized as setup mode.
         gz_setup = gzip.compress(setup_html.encode("utf-8"))
-        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(gz_setup, "text/html", "gzip")):
+        with mock.patch("urllib.request.OpenerDirector.open", return_value=FakeResponse(gz_setup, "text/html", "gzip")):
             mode, status = provision.detect_mode("http://192.168.4.1", 15.0)
         self.assertEqual((mode, status), ("setup", None))
 
@@ -400,13 +400,205 @@ class ProvisionTests(unittest.TestCase):
             self.assertNotIn("supersecret123", stderr.getvalue())
 
         # Corrupted or oversized gzip responses fail closed.
-        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(b"not-gzip", "text/html", "gzip")):
+        with mock.patch("urllib.request.OpenerDirector.open", return_value=FakeResponse(b"not-gzip", "text/html", "gzip")):
             with self.assertRaises(provision.ProvisionError):
                 provision.detect_mode("http://192.168.4.1", 15.0)
         bomb = gzip.compress(b"A" * (provision.MAX_RESPONSE_BYTES + 1024))
-        with mock.patch("urllib.request.urlopen", return_value=FakeResponse(bomb, "text/html", "gzip")):
+        with mock.patch("urllib.request.OpenerDirector.open", return_value=FakeResponse(bomb, "text/html", "gzip")):
             with self.assertRaises(provision.ProvisionError):
                 provision.detect_mode("http://192.168.4.1", 15.0)
+
+    def test_redirect_origin_and_post_redirect_guards(self):
+        import email.message
+        import gzip
+        import urllib.request
+        import urllib.response
+
+        setup_html = (pathlib.Path(__file__).resolve().parents[1] / "main/www/setup.html").read_text(encoding="utf-8")
+        gz_setup = gzip.compress(setup_html.encode("utf-8"))
+        lan_status = json.dumps({
+            "version": "1.6.15",
+            "vin": "5YJ3E1EA1JF000001",
+            "key_present": True,
+            "paired": True,
+        }).encode("utf-8")
+
+        def make_headers(items):
+            msg = email.message.Message()
+            for key, value in items.items():
+                msg[key] = value
+            return msg
+
+        requests_seen = []
+        responder = {"fn": None}
+
+        def fake_http_open(handler_self, req):
+            requests_seen.append((req.get_method(), req.full_url, req.data))
+            code, hdrs, body = responder["fn"](req)
+            headers = make_headers(hdrs)
+            fp = io.BytesIO(body)
+            resp = urllib.response.addinfourl(fp, headers, req.full_url, code)
+            resp.msg = "OK" if code == 200 else "Redirect"
+            if code != 200:
+                return handler_self.parent.error("http", req, resp, code, resp.msg, headers)
+            return resp
+
+        with mock.patch.object(urllib.request.HTTPHandler, "http_open", fake_http_open):
+            # 1. Legitimate same-origin setup portal redirect (/status -> /) succeeds and posts /save to same origin.
+            def same_origin_setup(req):
+                if req.get_method() == "GET" and req.full_url == "http://192.168.4.1/status":
+                    return 302, {"Location": "http://192.168.4.1/"}, b""
+                if req.get_method() == "GET" and req.full_url == "http://192.168.4.1/":
+                    return 200, {"Content-Type": "text/html", "Content-Encoding": "gzip"}, gz_setup
+                if req.get_method() == "POST" and req.full_url == "http://192.168.4.1/save":
+                    return 200, {"Content-Type": "text/html"}, b"<h2>Saved &#9989;</h2>"
+                raise AssertionError(f"unexpected request {req.get_method()} {req.full_url}")
+
+            requests_seen.clear()
+            responder["fn"] = same_origin_setup
+            stdout = io.StringIO()
+            with mock.patch("sys.stdin", io.StringIO("sameoriginpass\n")), mock.patch("sys.stdout", stdout):
+                rc = provision.main([
+                    "--url", "http://192.168.4.1",
+                    "--mode", "auto", "--ssid", "HomeNet", "--password-stdin",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                [(m, u) for m, u, _ in requests_seen],
+                [
+                    ("GET", "http://192.168.4.1/status"),
+                    ("GET", "http://192.168.4.1/"),
+                    ("POST", "http://192.168.4.1/save"),
+                ],
+            )
+
+            # 2. Cross-origin redirects (host, port, scheme, userinfo) across 301/302/303/307/308
+            # must be refused before following or sending credentials.
+            for code in (301, 302, 303, 307, 308):
+                for target_url in (
+                    "http://192.0.2.20/status",
+                    "http://192.0.2.10:8080/status",
+                    "https://192.0.2.10/status",
+                    "http://user@192.0.2.10/",
+                    "http://@192.0.2.10/",
+                    "http://:@192.0.2.10/",
+                    "//192.0.2.20/status",
+                    "http://192.0.2.10:0/",
+                    "http://192.0.2.10/\r\nX-Test: 1",
+                    "http://[::1/",
+                    "http://]invalid/",
+                ):
+                    def cross_origin(req, c=code, loc=target_url):
+                        if req.full_url == "http://192.0.2.10/status":
+                            return c, {"Location": loc}, b""
+                        raise AssertionError(f"must never follow cross-origin redirect to {req.full_url}")
+
+                    requests_seen.clear()
+                    responder["fn"] = cross_origin
+                    stderr = io.StringIO()
+                    with self.subTest(code=code, target=target_url), \
+                            mock.patch("sys.stdin", io.StringIO("topsecretwifi\n")), \
+                            mock.patch("sys.stderr", stderr):
+                        rc = provision.main([
+                            "--url", "http://192.0.2.10",
+                            "--mode", "auto", "--ssid", "HomeNet", "--password-stdin",
+                        ])
+                    self.assertEqual(rc, 2)
+                    self.assertNotIn("topsecretwifi", stderr.getvalue())
+                    self.assertEqual([(m, u) for m, u, _ in requests_seen], [("GET", "http://192.0.2.10/status")])
+
+            # 3. Redirect loop on same-origin GET /status fails closed after MAX_REDIRECTS.
+            def redirect_loop(req):
+                return 302, {"Location": "/status"}, b""
+
+            requests_seen.clear()
+            responder["fn"] = redirect_loop
+            with self.assertRaisesRegex(provision.ProvisionError, "too many HTTP redirects"):
+                provision.detect_mode("http://192.168.4.1", 5.0)
+            self.assertEqual(len(requests_seen), provision.MAX_REDIRECTS + 1)
+
+            # 4. POST redirect (even same-origin) on /set_wifi and /save is refused.
+            for code in (302, 307, 308):
+                def post_redirect_lan(req, c=code):
+                    if req.get_method() == "GET" and req.full_url == "http://192.0.2.10/status":
+                        return 200, {"Content-Type": "application/json"}, lan_status
+                    if req.get_method() == "POST" and req.full_url == "http://192.0.2.10/set_wifi":
+                        return c, {"Location": "http://192.0.2.10/other"}, b""
+                    raise AssertionError(f"must never follow POST redirect to {req.full_url}")
+
+                requests_seen.clear()
+                responder["fn"] = post_redirect_lan
+                stderr = io.StringIO()
+                with self.subTest(post_code=code), \
+                        mock.patch("sys.stdin", io.StringIO("topsecretwifi\n")), \
+                        mock.patch("sys.stderr", stderr):
+                    rc = provision.main([
+                        "--url", "http://192.0.2.10",
+                        "--mode", "auto", "--ssid", "HomeNet", "--password-stdin",
+                    ])
+                self.assertEqual(rc, 2)
+                self.assertIn(f"refusing HTTP {code} redirect on POST", stderr.getvalue())
+                self.assertEqual(
+                    [(m, u) for m, u, _ in requests_seen],
+                    [("GET", "http://192.0.2.10/status"), ("POST", "http://192.0.2.10/set_wifi")],
+                )
+
+        # Reject empty userinfo, missing host, invalid port, and malformed IPv6 URLs.
+        for bad_url in (
+            "http://@192.168.4.1",
+            "http://:@192.168.4.1",
+            "http://:80",
+            "http://192.168.4.1:0",
+            "http://192.168.4.1:99999",
+            "http://[::1",
+            "http://]invalid",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(provision.ProvisionError):
+                    provision.normalize_base_url(bad_url)
+                with self.assertRaises(provision.ProvisionError):
+                    provision.url_origin(bad_url)
+
+        # CLI main() must turn malformed IPv6 --url into a clean exit 2 without an uncaught ValueError.
+        stderr = io.StringIO()
+        with mock.patch("sys.stderr", stderr):
+            rc = provision.main(["--url", "http://[::1", "--ssid", "HomeNet", "--open-network"])
+        self.assertEqual(rc, 2)
+        self.assertIn("ERROR:", stderr.getvalue())
+
+        # Empty Location header alongside URI must fail closed instead of disagreeing with stdlib.
+        with mock.patch.object(urllib.request.HTTPHandler, "http_open", fake_http_open):
+            def empty_loc_with_uri(req):
+                return 302, {"Location": "", "URI": "http://192.0.2.10/"}, b""
+
+            requests_seen.clear()
+            responder["fn"] = empty_loc_with_uri
+            with self.assertRaisesRegex(provision.ProvisionError, "missing or invalid Location"):
+                provision.detect_mode("http://192.0.2.10", 5.0)
+            self.assertEqual(len(requests_seen), 1)
+
+        # Defense in depth: an opener returning a response whose final geturl() changed origin is also refused.
+        class CrossOriginResponse:
+            def __init__(self):
+                self.headers = mock.Mock()
+                self.headers.get = lambda k, d="": ""
+                self.headers.get_content_type = lambda: "application/json"
+
+            def geturl(self):
+                return "http://192.0.2.99/status"
+
+            def read(self, n=-1):
+                return lan_status
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch("urllib.request.OpenerDirector.open", return_value=CrossOriginResponse()):
+            with self.assertRaisesRegex(provision.ProvisionError, "does not match requested origin"):
+                provision.detect_mode("http://192.0.2.10", 5.0)
 
 
 if __name__ == "__main__":

@@ -189,6 +189,28 @@ sys.exit(87)
         (cache_dir / 'ota_data_initial.bin').write_bytes(b'OTA')
         missing_elf = subprocess.run(['bash', '-c', local_sync, '--', 'build'], text=True, capture_output=True, timeout=15)
         assert missing_elf.returncode != 0 and 'missing expected build artifacts' in missing_elf.stderr, (missing_elf.returncode, missing_elf.stderr)
+
+        # 2c. ota_data_initial.bin WITH app ELF but missing matching app .bin must fail BOTH build and app!
+        (cache_dir / 'tesla-key-esp32.elf').write_bytes(b'REAL_ELF')
+        (cache_dir / 'project_description.json').write_text('{"app_bin":"tesla-key-esp32.bin","app_elf":"tesla-key-esp32.elf"}')
+        for target_arg, expected_msg in (('build', 'missing expected build artifacts'), ('app', 'missing expected app artifacts')):
+            missing_app_bin = subprocess.run(['bash', '-c', local_sync, '--', target_arg], text=True, capture_output=True, timeout=15)
+            assert missing_app_bin.returncode != 0 and expected_msg in missing_app_bin.stderr, (target_arg, missing_app_bin.returncode, missing_app_bin.stderr)
+        # Adding an unrelated pair when project_description names tesla-key-esp32.bin must still fail.
+        (cache_dir / 'other.bin').write_bytes(b'OTHER')
+        (cache_dir / 'other.elf').write_bytes(b'OTHER')
+        wrong_pair = subprocess.run(['bash', '-c', local_sync, '--', 'app'], text=True, capture_output=True, timeout=15)
+        assert wrong_pair.returncode != 0 and 'missing expected app artifacts' in wrong_pair.stderr, (wrong_pair.returncode, wrong_pair.stderr)
+        (cache_dir / 'other.bin').unlink()
+        (cache_dir / 'other.elf').unlink()
+        # Adding the matching tesla-key-esp32.bin makes both build and app pass.
+        (cache_dir / 'tesla-key-esp32.bin').write_bytes(b'REAL_APP')
+        for target_arg in ('build', 'app'):
+            ok_real = subprocess.run(['bash', '-c', local_sync, '--', target_arg], text=True, capture_output=True, timeout=15)
+            assert ok_real.returncode == 0, (target_arg, ok_real.stderr)
+        (cache_dir / 'tesla-key-esp32.bin').unlink()
+        (cache_dir / 'tesla-key-esp32.elf').unlink()
+        (cache_dir / 'project_description.json').write_text('{}')
         (cache_dir / 'app.bin').write_bytes(b'NEW_APP')
         (cache_dir / 'app.elf').write_bytes(b'NEW_ELF')
 

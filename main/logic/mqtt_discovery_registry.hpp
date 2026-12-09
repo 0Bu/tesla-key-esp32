@@ -433,11 +433,11 @@ inline std::string discovery_unique_id(std::string_view node,
     return result;
 }
 
-template <class Entry>
-inline std::string discovery_config_topic(std::string_view prefix, std::string_view node,
-                                          const Entry& entry) {
-    const std::string_view component = discovery_component_name(discovery_component(entry));
-    const auto object_id = discovery_text(entry, DiscoveryTextField::ObjectId);
+inline std::string format_discovery_config_topic(std::string_view prefix,
+                                                 DiscoveryComponent component_kind,
+                                                 std::string_view node,
+                                                 std::string_view object_id) {
+    const std::string_view component = discovery_component_name(component_kind);
     std::string result;
     result.reserve(prefix.size() + component.size() + node.size() + object_id.size() + 10);
     result.append(prefix.data(), prefix.size());
@@ -449,6 +449,30 @@ inline std::string discovery_config_topic(std::string_view prefix, std::string_v
     result.append(object_id.data(), object_id.size());
     result.append("/config");
     return result;
+}
+
+template <class Entry>
+inline std::string discovery_config_topic(std::string_view prefix, std::string_view node,
+                                          const Entry& entry) {
+    return format_discovery_config_topic(
+        prefix, discovery_component(entry), node,
+        discovery_text(entry, DiscoveryTextField::ObjectId));
+}
+
+// Entities previously published as retained HA discovery configs and since removed. Publishing
+// an empty retained payload to each config topic removes the orphaned entity from existing brokers.
+struct RetiredDiscoveryEntry {
+    DiscoveryComponent component;
+    std::string_view object_id;
+};
+
+inline constexpr std::array<RetiredDiscoveryEntry, 1> kRetiredDiscoveryEntries{{
+    {DiscoveryComponent::BinarySensor, "safe_mode"},
+}};
+
+inline std::string retired_discovery_config_topic(std::string_view prefix, std::string_view node,
+                                                  const RetiredDiscoveryEntry& entry) {
+    return format_discovery_config_topic(prefix, entry.component, node, entry.object_id);
 }
 
 inline std::string discovery_state_topic(std::string_view base, StateDomain domain) {

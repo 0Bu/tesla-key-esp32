@@ -71,7 +71,7 @@ Start with focused [host/runtime/browser checks](../test/README.md#run-it). `--c
 
 ### ESP-IDF migration inputs
 
-An approved toolchain migration updates: `esp-idf-toolchain.txt` (tag + digest), dependency-verifier IDF/Mbed TLS pins, all 4 lockfiles, harness `MBEDTLS_REF`, `build.yml` `logic-harness` version assertion, both resource baselines' toolchain identities, SDK-default/build-semantic version literals, compiled X509 bundle hash, and [ESP-IDF matrix](ESP_IDF_MATRIX.md) links/rows. Re-review the PSA patch and canonical postimages, rerun protocol vectors and the full 4-target contract, and keep all four targets in both matrices. (Checklist only—no pin-change authority.)
+An approved toolchain migration updates: `esp-idf-toolchain.txt` (tag + digest), dependency-verifier IDF/Mbed TLS pins, all 4 lockfiles, harness `MBEDTLS_REF`, `build.yml` `logic-harness` version assertion, both resource baselines' toolchain identities, SDK-default/build-semantic version literals, compiled X509 bundle hash, [ESP-IDF matrix](ESP_IDF_MATRIX.md) links/rows, and (once CI publishes the new toolchain's bootloaders) the multi-version [`scripts/bootloader-references.json`](../scripts/bootloader-references.json) entries. Re-review the PSA patch and canonical postimages, rerun protocol vectors and the full 4-target contract, and keep all four targets in both matrices. (Checklist only—no pin-change authority.)
 
 ## Configuration-only maintenance role
 
@@ -125,7 +125,7 @@ Cleanup reports `kept-eligible`, `already-absent` or `removed` (the latter two r
 
 ### Retained-bootloader references
 
-`scripts/check-bootloader-compat.py` compares ESP-IDF descriptors before app-only USB writes. When `esptool` reports no version (e.g., `esptool 5.6.0` on `esp32c6` v6.1), it requires an exact byte match against [`scripts/bootloader-references.json`](../scripts/bootloader-references.json) (never guess versions or assume current app bootloader). Each entry binds image length/SHA-256, source commit, CI run/artifact ID and ZIP digest, toolchain tag/digest, and accepted local-rebuild source/receipt digests; entries certify only the recorded bootloader bytes and toolchain, not app delivery or whole-workflow approval.
+`scripts/check-bootloader-compat.py` compares ESP-IDF descriptors before app-only USB writes. When `esptool` reports no version (e.g., `esptool 5.6.0` on `esp32c6` v6.1/v6.1.1), it requires an exact byte match against one reviewed entry for that target in [`scripts/bootloader-references.json`](../scripts/bootloader-references.json) (retaining prior shipped toolchains alongside the current one; never guess versions or assume current app bootloader). Each entry binds image length/SHA-256, source commit, CI run/artifact ID and ZIP digest, toolchain tag/digest, and accepted local-rebuild source/receipt digests; entries certify only the recorded bootloader bytes and toolchain, not app delivery or whole-workflow approval.
 
 Adding/updating a reference requires independently verifying CI source + toolchain, GitHub artifact ZIP digest, exact bootloader path/bytes, and a byte-equal local rebuild plus independent review (schema checks alone do not suffice). Unreported-version check accepts only the exact recorded image or full confirmed region with `0xff` suffix (`0x1000/0x7000` ESP32, `0x0/0x8000` S3/C3/C6); unknown bytes, partial padding, missing provenance or wrong target fail closed (checker contacts no device; proves neither bootability, signature authority, identity nor runtime stack).
 

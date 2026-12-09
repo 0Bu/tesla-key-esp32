@@ -87,7 +87,7 @@ static bool mark_throw, throw_after_mark;
 static Owner expected_mark_owner = Owner::ConfigRestart;
 static int refreshes, polls, max_polls = 121, post_refusal = -1;
 static uint32_t ticks;
-static bool timed_fixture = false, network_up = true;
+static bool timed_fixture = false, network_up = true, live_ip = true;
 static int wait_polls = 0, throw_health_field = -1;
 static uint32_t refreshed_raw_state;
 static tk::RuntimeAdmissionAction admission_action = tk::RuntimeAdmissionAction::Run;
@@ -116,7 +116,7 @@ static bool runtime_admission_vehicle_ready() {
     health_reads.emplace_back('R', s_operation_gate.state()); return ready && !post_fault(0);
 }
 static RuntimeAdmissionAction runtime_admission_action() { return polls <= wait_polls ? RuntimeAdmissionAction::Wait : admission_action; }
-static bool net_is_up() { return network_up; }
+static bool net_has_live_ip() { return network_up && live_ip && !post_fault(4); }
 static const char* net_link_str(int) { return "test"; }
 static int net_kind() { return 0; }
 }
@@ -184,7 +184,7 @@ static void reset_state(uint32_t state=ESP_OTA_IMG_PENDING_VERIFY) {
     reference_loads=reference_done_reads=reference_cleanup_reads=reference_slot_reads=0;
     resets=0; largest=recovery_required; app_count=2; reads=marks=logs=mark_failure=0; mark_throw=false;
     expected_mark_owner=Owner::ConfigRestart; refreshes=polls=0; max_polls=121; post_refusal=-1;
-    throw_after_mark=false; network_up=true; wait_polls=0; throw_health_field=-1; refreshed_raw_state=99;
+    throw_after_mark=false; network_up=true; live_ip=true; wait_polls=0; throw_health_field=-1; refreshed_raw_state=99;
     ticks=0; timed_fixture=false; admission_action=tk::RuntimeAdmissionAction::Run;
     health_reads.clear(); messages.clear();
 
@@ -259,6 +259,16 @@ static void timed_health_tests() {
     CHECK(std::any_of(messages.begin(),messages.end(),[](const std::string& line) {
         return line.find("never proved link")!=std::string::npos;
     }));
+    // Cached link still true during ESP-IDF's 120 s LOST_IP timer, while live DHCP IPv4 is zero:
+    // OTA confirmation must stay refused (no rollback cancellation without a live IP).
+    reset_state(); timed_fixture=true; network_up=true; live_ip=false;
+    try { ota_health_gate_task(nullptr); } catch (const TaskEnd&) {}
+    CHECK(polls==120 && marks==0 && refreshes==0);
+    // Live IP drops right after acquiring HealthCommit ownership: post-CAS recheck refuses commit.
+    reset_state(); timed_fixture=true; expected_mark_owner=Owner::HealthCommit;
+    max_polls=18; post_refusal=4;
+    try { ota_health_gate_task(nullptr); } catch (const TaskEnd&) {}
+    CHECK(marks==0 && refreshes==0 && polls==19 && s_operation_gate.state()==Owner::Idle);
     for (auto owner : {Owner::Ota,Owner::IdentityMutation,Owner::FaultRestart,Owner::HealthCommit,Owner::ConfigRestart}) {
         reset_state(); timed_fixture=true; expected_mark_owner=Owner::HealthCommit; max_polls=18;
         CHECK(s_operation_gate.try_begin(owner));

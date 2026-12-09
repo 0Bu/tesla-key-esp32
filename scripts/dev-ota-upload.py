@@ -552,13 +552,30 @@ def validate_device(board: dict, status: dict, ota: dict) -> None:
             "exact boot/build identity is unavailable")
 
 
-def retention(status: dict) -> str:
+def wifi_ssid_unobservable_on_eth(status: dict) -> bool:
+    # An Ethernet-first boot deliberately leaves the WiFi driver stopped, so /status omits
+    # wifi.ssid (emitting an empty wifi object beside eth.link=true) without modifying stored NVS.
+    eth = status.get("eth")
+    wifi = status.get("wifi")
+    return (
+        isinstance(eth, dict) and eth.get("link") is True
+        and isinstance(wifi, dict) and wifi.get("ssid") is None
+    )
+
+
+def retention(status: dict, *, include_wifi: bool = True) -> str:
     # Retain only a digest of observable durable identity/configuration, never raw VIN/SSID/URI.
     fields = {key: status.get(key) for key in ("vin", "key_present", "key_fingerprint", "key_created", "paired", "paired_at")}
-    for key, names in (("wifi", ("ssid",)), ("mqtt", ("broker",)), ("syslog", ("host", "port"))):
+    groups = (("wifi", ("ssid",)), ("mqtt", ("broker",)), ("syslog", ("host", "port"))) if include_wifi else (("mqtt", ("broker",)), ("syslog", ("host", "port")))
+    for key, names in groups:
         source = status.get(key, {})
         fields[key] = {name: source.get(name) for name in names} if isinstance(source, dict) else None
     return digest(canonical(fields))
+
+
+def retention_matches(before: dict, after: dict) -> bool:
+    include_wifi = not (wifi_ssid_unobservable_on_eth(before) or wifi_ssid_unobservable_on_eth(after))
+    return retention(before, include_wifi=include_wifi) == retention(after, include_wifi=include_wifi)
 
 
 def read_device(board: dict, *, deadline: float | None = None) -> tuple[dict, dict]:
@@ -626,7 +643,7 @@ def execute(case: Case, approved_case: str, *, observe_seconds: float = 180) -> 
                     raise IdentityMismatch("new boot is not the selected build; rollback or installation mismatch")
             validate_device(board, status, ota)
             if ota["boot_id"] != old_ota["boot_id"] and ota["elf_sha256"] == image["elf_sha256"] and status.get("version") == image["version"]:
-                if retention(status) != retention(before):
+                if not retention_matches(before, status):
                     case.record("device", result="observable_retention_changed", image_sha256=image["sha256"])
                     raise IdentityMismatch("observable identity/configuration changed")
                 result = {"boot": "new", "build": "exact", "health": "ready_stable",

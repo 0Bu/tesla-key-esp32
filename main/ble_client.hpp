@@ -304,6 +304,9 @@ private:
     std::atomic<int64_t> connect_started_us_{0};
     std::atomic<bool> cancel_connect_pending_{false};
     std::atomic<bool> cancel_scan_pending_{false};
+    // Monotonic esp_timer_get_time() deadline for the active manual discovery scan; prevents a
+    // stale timer callback already popped by the timer task from canceling a freshly extended scan.
+    std::atomic<int64_t> discovery_deadline_us_{0};
     std::atomic<uint32_t> terminate_enotconn_streak_{0};
     std::atomic<int> last_scan_err_rc_{0};
     std::atomic<int64_t> last_scan_err_log_us_{0};

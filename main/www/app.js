@@ -2,7 +2,7 @@
 var $=function(id){return document.getElementById(id)};
 // Preserve DOM nodes and animation phase when polled markup is unchanged.
 function setHTML(el,html){ if(el && el.__h!==html){ el.__h=html; el.innerHTML=html; } }
-var state=null, otaTimer=null, otaAvail=null, otaOffer=null, waking=false, wakeTimeout=null, wakeToken=0, chgBusy=false, cfgBusy=false, feedOk=false, feedStale=false, chargeRefreshNeeded=false, chargeRefreshEpoch=0;
+var state=null, otaTimer=null, otaAvail=null, otaOffer=null, waking=false, wakeTimeout=null, wakeToken=0, chgBusy=false, cfgBusy=false, feedOk=false, feedStale=false, chargeRefreshNeeded=false, chargeRefreshEpoch=0, chargeRefreshBaseline=null;
 var otaBusy=false, otaPhase=null, otaPollState=null, otaDeadline=0, otaExpectedVersion=null, otaExpectedElf=null, otaPrevBootId=null, otaChannel='release', otaChannelInitialSet=false;
 var otaChannelInFlight=false, otaPrompting=false;
 var otaFlowToken=null;
@@ -154,7 +154,45 @@ function toast(msg, type, key){
    request is shared by interval and action refreshes so a stalled device cannot accumulate polls.
    waitReboot() has a separate post-OTA reboot detection path. */
 var statusPoll=null;
-function markChargeOutcomeUnknown(){ chargeRefreshNeeded=true; chargeRefreshEpoch++; }
+function chargeSampleSnapshot(s){
+  if(!s) return null;
+  var seq = num(s.charge_seq);
+  var age = num(s.charge_age_s);
+  var status = (s.vehicle && s.vehicle.status) || (s.last && s.last.status) || '';
+  if(!s.vehicle && seq == null && age == null) return null;
+  return {
+    seq: seq,
+    age: age,
+    up: num(s.sys && s.sys.uptime_s),
+    status: status
+  };
+}
+function chargeSampleIsNewer(base, s){
+  if(!base) return true;
+  var cur = chargeSampleSnapshot(s);
+  if(!cur) return true;
+  if(cur.up != null && base.up != null && cur.up < base.up) return true;
+  if(base.seq != null && cur.seq != null) return cur.seq !== base.seq;
+  if(cur.status !== base.status) return true;
+  if(base.age != null && cur.age != null){
+    if(cur.age < base.age) return true;
+    if(cur.up != null && base.up != null && (cur.up - cur.age) - (base.up - base.age) >= 2) return true;
+    return false;
+  }
+  return true;
+}
+function chargeBaselineForOutcome(beforeSnap, currentState){
+  var curSnap = chargeSampleSnapshot(currentState);
+  if(beforeSnap && curSnap && chargeSampleIsNewer(beforeSnap, currentState) && curSnap.status === beforeSnap.status){
+    return curSnap;
+  }
+  return beforeSnap;
+}
+function markChargeOutcomeUnknown(baseline){
+  chargeRefreshNeeded=true;
+  chargeRefreshEpoch++;
+  chargeRefreshBaseline=(baseline!==undefined)?baseline:chargeSampleSnapshot(state);
+}
 function poll(){
   if(statusPoll) return statusPoll;
   // OTA has its own small progress response. Avoid a second full status tree during TLS,
@@ -164,7 +202,10 @@ function poll(){
   statusPoll=requestJsonWithTimeout('/status?ms='+Date.now(),{cache:'no-store'},8000)
     .then(function(s){
       feedOk=true; feedStale=false;
-      if(pollEpoch===chargeRefreshEpoch) chargeRefreshNeeded=false;
+      if(chargeRefreshNeeded && pollEpoch===chargeRefreshEpoch && chargeSampleIsNewer(chargeRefreshBaseline, s)){
+        chargeRefreshNeeded=false;
+        chargeRefreshBaseline=null;
+      }
       render(s);
       var status=$("feedStatus"); if(status) status.classList.add('hide');
       settleWakeToast();
@@ -180,7 +221,7 @@ function poll(){
     })
     .then(function(){
       statusPoll=null;
-      if(chargeRefreshNeeded && feedOk && !isOtaFlowBusy()) poll();
+      if(chargeRefreshNeeded && pollEpoch!==chargeRefreshEpoch && feedOk && !isOtaFlowBusy()) poll();
     });
   return statusPoll;
 }
@@ -735,14 +776,17 @@ function toggleCharge(){
   // pointless charge_start at/above the charge limit even if this is reached another way.
   if(chargeComplete(v,isCharging)){ toast('Battery is already fully charged','info'); return; }
   var cmd=isCharging?'charge_stop':'charge_start';
+  var beforeSnap=chargeSampleSnapshot(state);
   chgBusy=true; if(state)render(state);
   toast(isCharging?'Stopping charge…':'Starting charge…', 'load', 'charge');
   return requestJsonResultWithTimeout('/api/1/vehicles/'+encodeURIComponent(vin)+'/command/'+cmd,{method:'POST'},35000)
     .then(function(res){
       var j=res.json;
-      if(degradedReply(j)){ markChargeOutcomeUnknown(); showDegradedReply(j,'charge'); return; }
+      var baseline=chargeBaselineForOutcome(beforeSnap, state);
+      if(degradedReply(j)){ markChargeOutcomeUnknown(baseline); showDegradedReply(j,'charge'); return; }
       if(j && j.response && typeof j.response.result === 'boolean'){
         if(j.response.result && j.response.noop){
+          markChargeOutcomeUnknown(baseline);
           var noop=j.response.noop;
           toast(noop==='complete'?'Charging is already complete':
             noop==='is_charging'?'Vehicle is already charging':
@@ -750,9 +794,13 @@ function toggleCharge(){
             'info','charge');
           return;
         }
-        if(j.response.result){ toast(isCharging?'Charging stopped':'Charging started', 'ok', 'charge'); return; }
+        if(j.response.result){
+          markChargeOutcomeUnknown(baseline);
+          toast(isCharging?'Charging stopped':'Charging started', 'ok', 'charge');
+          return;
+        }
         var reason=(j.response.reason)||'';
-        if(String(reason).toLowerCase().indexOf('command outcome unknown')===0) markChargeOutcomeUnknown();
+        if(String(reason).toLowerCase().indexOf('command outcome unknown')===0) markChargeOutcomeUnknown(baseline);
         var f=chargeFailMsg(reason, isCharging);
         toast(f.msg, f.type, 'charge');
         return;
@@ -761,13 +809,13 @@ function toggleCharge(){
         toast('Command failed (HTTP '+res.status+')', 'err', 'charge');
         return;
       }
-      markChargeOutcomeUnknown();
+      markChargeOutcomeUnknown(baseline);
       toast((!res.ok && res.status)
         ? 'Command outcome unknown (HTTP '+res.status+') — waiting for fresh status'
         : 'Command outcome unknown — waiting for fresh status', 'err', 'charge');
     })
     .catch(function(){
-      markChargeOutcomeUnknown();
+      markChargeOutcomeUnknown(chargeBaselineForOutcome(beforeSnap, state));
       toast('Command outcome unknown — waiting for fresh status', 'err', 'charge');
     })
     .then(function(){ chgBusy=false; if(state) render(state); poll(); });
@@ -1145,27 +1193,33 @@ function wakeCar(){
     .then(function(res){
       if(!waking || tok!==wakeToken) return;
       var j=res.json;
-      if(showDegradedReply(j,'wake')){ wakeStop(); return; }
+      if(showDegradedReply(j,'wake')){ wakeStop(); if(state) render(state); poll(); return; }
       if(j && j.response && typeof j.response.result === 'boolean'){
         if(j.response.result){
           toast('Wake sent · waiting for the car…', 'load', 'wake');
         } else {
           wakeStop();
           var r=(j.response.reason||'').trim();
-          toast(r?('Wake failed — '+r):'Wake failed — is the car in range?', 'err', 'wake');
+          if(r.toLowerCase().indexOf('command outcome unknown')===0) toast(r, 'err', 'wake');
+          else toast(r?('Wake failed — '+r):'Wake failed — is the car in range?', 'err', 'wake');
         }
         poll();
         return;
       }
       wakeStop();
-      var msg=(!res.ok && res.status)?('Wake failed (HTTP '+res.status+')'):'Wake failed — is the car in range?';
-      toast(msg, 'err', 'wake');
+      if(!res.ok && res.status && res.status < 500){
+        toast('Wake failed (HTTP '+res.status+')', 'err', 'wake');
+      } else {
+        toast((!res.ok && res.status)
+          ? 'Wake outcome unknown (HTTP '+res.status+') — waiting for status'
+          : 'Wake outcome unknown — waiting for status', 'err', 'wake');
+      }
       poll();
     })
     .catch(function(){
       if(!waking || tok!==wakeToken) return;
       wakeStop();
-      toast('Wake failed — is the car in range?', 'err', 'wake');
+      toast('Wake outcome unknown — waiting for status', 'err', 'wake');
       poll();
     });
 }

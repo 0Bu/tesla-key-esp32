@@ -267,13 +267,26 @@ static NvsStorageAdapter* g_config=&config_store;
 static tk::ConfigBlob stored, captured_cfg;
 static int mqtt_probes, config_loads;
 static bool config_readable;
+static bool wifi_ever_up_stub = false;
+static int ota_update_busy_remaining = 0;
 // Parser classification is a platform seam here; the shipped handlers own admission ordering.
 static tk::ConfigSubmissionStatus submitted_status;
 namespace tk {
+static bool net_wifi_ever_up() { return wifi_ever_up_stub; }
 static bool cfg_load_for_update(NvsStorageAdapter&,ConfigBlob& cfg) { ++config_loads; if (!config_readable) return false; cfg=stored; return true; }
 static bool cfg_save(NvsStorageAdapter&,const ConfigBlob& cfg) {
     if (require_config_owner) CHECK(s_operation_gate.state()==tk::OtaIdentityGateState::ConfigRestart);
     captured_cfg=cfg; ++saves; effect_done(); return save_ok;
+}
+enum class ConfigUpdateResult : uint8_t { Saved, Busy, Error };
+static ConfigUpdateResult cfg_update_ota_channel(NvsStorageAdapter& store,uint8_t ota_channel,bool (*wifi_proven_fn)()) {
+    if (ota_update_busy_remaining > 0) { --ota_update_busy_remaining; return ConfigUpdateResult::Busy; }
+    ConfigBlob loaded;
+    if (!cfg_load_for_update(store, loaded)) return ConfigUpdateResult::Error;
+    loaded.ota_channel = ota_channel;
+    loaded.has_ota = true;
+    if (wifi_proven_fn) (void)clear_proven_wifi_trial(loaded, wifi_proven_fn(), false);
+    return cfg_save(store, loaded) ? ConfigUpdateResult::Saved : ConfigUpdateResult::Error;
 }
 }
 static bool strict_vin_plausibility = false;
@@ -365,6 +378,7 @@ static void reset(Handler handler) {
     response_attempts=0; response_status=0; response_ends=0; wire_size=0; wire[0]='\0';
     rotation=tk::KeyRotationResult::Complete; vin_result=tk::VinTransitionApply::Complete;
     config_loads=0; config_readable=true; submitted_status=tk::ConfigSubmissionStatus::Ready;
+    wifi_ever_up_stub=false; ota_update_busy_remaining=0;
     captured_cfg={}; mqtt_probes=0; stored={}; stored.vin="OLDVIN00000000001"; previous_key_id.clear();
     strict_vin_plausibility=false;
 }
@@ -764,6 +778,58 @@ int main() {
         }
         if (legacy_wifi_reply.empty()) legacy_wifi_reply=wire;
         else CHECK(legacy_wifi_reply==wire); // unchanged and changed credentials get the same reply
+    }
+    // Deferred WiFi trial proven in RAM: A -> B armed (Eth deferred), then B gets WiFi IP
+    // (wifi_ever_up_stub=true) -> saving C must back up B rather than retaining stale A.
+    {
+        reset(handle_set_wifi);
+        wifi_ever_up_stub = true;
+        stored.wifi_ssid = "net-b"; stored.wifi_pass = "pass-b-123";
+        stored.wifi_ssid_backup = "net-a"; stored.wifi_pass_backup = "pass-a-123";
+        stored.wifi_rollback_active = true;
+        req.input = "{\"ssid\":\"net-c\",\"pass\":\"pass-c-123\"}";
+        CHECK(handle_all(&req) == 0 && (response_status ? response_status : 200) == 200 && saves == 1);
+        CHECK(captured_cfg.wifi_ssid == "net-c" && captured_cfg.wifi_ssid_backup == "net-b");
+        CHECK(captured_cfg.wifi_pass_backup == "pass-b-123" && captured_cfg.wifi_rollback_active);
+        wifi_ever_up_stub = false;
+    }
+    // Deferred WiFi trial proven in RAM must also be cleared by /set_mqtt, /set_syslog, /set_vin,
+    // and /set_ota (which retries brief ConfigEncodeLease Busy contention without failing 500).
+    for (auto handler : {handle_set_mqtt, handle_set_syslog, handle_set_vin, handle_set_ota}) {
+        for (bool proven : {false, true}) {
+            reset(handler);
+            wifi_ever_up_stub = proven;
+            if (handler == handle_set_ota) ota_update_busy_remaining = 2;
+            stored.wifi_ssid = "net-b"; stored.wifi_pass = "pass-b-123";
+            stored.wifi_ssid_backup = "net-a"; stored.wifi_pass_backup = "pass-a-123";
+            stored.wifi_rollback_active = true;
+            if (handler == handle_set_mqtt) req.input = "{\"broker\":\"example.test:1883\"}";
+            else if (handler == handle_set_syslog) req.input = "{\"server\":\"example.test:514\"}";
+            else if (handler == handle_set_vin) req.input = "{\"vin\":\"NEWVIN00000000002\"}";
+            else req.input = "{\"channel\":\"dev\"}";
+            CHECK(handle_all(&req) == 0 && (response_status ? response_status : 200) == 200);
+            CHECK(saves >= 1);
+            CHECK(captured_cfg.wifi_rollback_active == !proven);
+            CHECK(captured_cfg.wifi_ssid_backup == (proven ? "" : "net-a"));
+            CHECK(captured_cfg.wifi_pass_backup == (proven ? "" : "pass-a-123"));
+            if (handler == handle_set_ota) CHECK(ota_update_busy_remaining == 0);
+        }
+    }
+    // Exhausted /set_ota ConfigEncodeLease Busy contention still fails closed with HTTP 500.
+    {
+        reset(handle_set_ota);
+        ota_update_busy_remaining = 10;
+        req.input = "{\"channel\":\"dev\"}";
+        CHECK(handle_all(&req) == 0 && response_status == 500 && saves == 0);
+    }
+    // Busy config_restart lease must reject /set_mqtt with HTTP 409 BEFORE dialing mqtt_probe_broker().
+    {
+        reset(handle_set_mqtt);
+        CHECK(s_operation_gate.try_begin(tk::OtaIdentityGateState::ConfigRestart));
+        req.input = "{\"broker\":\"example.test:1883\"}";
+        CHECK(handle_all(&req) == 0 && response_status == 409);
+        CHECK(mqtt_probes == 0 && saves == 0 && restarts == 0);
+        CHECK(s_operation_gate.finish(tk::OtaIdentityGateState::ConfigRestart));
     }
     for (auto handler : {handle_set_time,handle_ota_check}) {
         for (auto status : {BrowserClockStatus::Applied, BrowserClockStatus::AlreadyNtpSynced,

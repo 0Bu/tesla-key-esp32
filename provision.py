@@ -40,6 +40,7 @@ import zlib
 
 DEFAULT_TIMEOUT = 15.0
 MAX_RESPONSE_BYTES = 262144
+MAX_REDIRECTS = 2
 VIN_RE = re.compile(r"^[A-HJ-NPR-Z0-9]{17}$")
 SETUP_PORTAL_MARKERS = (
     "<title>tesla-key-esp32 · setup</title>",
@@ -55,12 +56,17 @@ class ProvisionError(RuntimeError):
 
 def normalize_base_url(value: str) -> str:
     value = value.strip().rstrip("/")
-    parsed = urllib.parse.urlsplit(value)
+    try:
+        parsed = urllib.parse.urlsplit(value)
+    except ValueError as error:
+        raise ProvisionError(f"invalid --url: {error}") from error
     if parsed.scheme != "http" or not parsed.netloc or parsed.path not in ("", "/"):
         raise ProvisionError("--url must be an HTTP origin, for example http://192.168.4.1")
-    if parsed.query or parsed.fragment or parsed.username or parsed.password:
+    if parsed.query or parsed.fragment or parsed.username is not None or parsed.password is not None:
         raise ProvisionError("--url must not contain credentials, a query string or fragment")
-    return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
+    normalized = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
+    url_origin(normalized)
+    return normalized
 
 
 def validate_vin(value: str) -> str:
@@ -166,6 +172,107 @@ def decode_response_body(raw: bytes, encoding: str, path: str) -> str:
     raise ProvisionError(f"{path} returned unsupported Content-Encoding: {encoding}")
 
 
+def url_origin(url: str) -> tuple[str, str, int]:
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError as error:
+        raise ProvisionError(f"invalid URL: {url}") from error
+    scheme = parsed.scheme.lower()
+    if (
+        scheme != "http"
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ProvisionError(f"unsupported or unsafe HTTP origin: {url}")
+    try:
+        port = parsed.port if parsed.port is not None else 80
+    except ValueError as error:
+        raise ProvisionError(f"invalid port in URL: {url}") from error
+    if not 1 <= port <= 65535:
+        raise ProvisionError(f"invalid port in URL: {url}")
+    return scheme, parsed.hostname.lower(), port
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Allow bounded same-origin GET redirects (setup portal /status -> /); refuse all others."""
+
+    def __init__(self, expected_origin: tuple[str, str, int], *, allow_redirect: bool) -> None:
+        super().__init__()
+        self._expected_origin = expected_origin
+        self._allow_redirect = allow_redirect
+        self._redirects = 0
+
+    @staticmethod
+    def _refuse(fp, reason: str) -> None:
+        if fp is not None:
+            try:
+                fp.close()
+            except OSError:
+                pass
+        raise ProvisionError(reason)
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not self._allow_redirect:
+            self._refuse(
+                fp,
+                f"refusing HTTP {code} redirect on {req.get_method()} request "
+                "(will not forward provisioning data to another target)",
+            )
+        try:
+            target_origin = url_origin(newurl)
+        except ProvisionError as error:
+            self._refuse(fp, str(error))
+        if target_origin != self._expected_origin:
+            self._refuse(
+                fp,
+                f"refusing cross-origin HTTP {code} redirect from {req.full_url} to {newurl} "
+                "(pass the intended device origin directly with --url)",
+            )
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is None:
+            return None
+        try:
+            new_origin = url_origin(new_req.full_url)
+        except ProvisionError as error:
+            self._refuse(fp, str(error))
+        if new_req.get_method() != "GET" or new_origin != self._expected_origin:
+            self._refuse(
+                fp,
+                f"refusing unsafe HTTP {code} redirect from {req.full_url} to {new_req.full_url}",
+            )
+        return new_req
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        if not self._allow_redirect:
+            self._refuse(
+                fp,
+                f"refusing HTTP {code} redirect on {req.get_method()} request "
+                "(will not forward provisioning data to another target)",
+            )
+        # Match stdlib HTTPRedirectHandler precedence ("location" before "uri").
+        location = headers["location"] if "location" in headers else headers.get("uri")
+        if not location or any(ord(ch) < 32 or ord(ch) == 127 for ch in location):
+            self._refuse(fp, f"HTTP {code} redirect missing or invalid Location header")
+        try:
+            resolved = urllib.parse.urljoin(req.full_url, location)
+            target_origin = url_origin(resolved)
+        except (ProvisionError, ValueError) as error:
+            self._refuse(fp, f"HTTP {code} redirect target is invalid: {error}")
+        if target_origin != self._expected_origin:
+            self._refuse(
+                fp,
+                f"refusing cross-origin HTTP {code} redirect from {req.full_url} to {resolved} "
+                "(pass the intended device origin directly with --url)",
+            )
+        self._redirects += 1
+        if self._redirects > MAX_REDIRECTS:
+            self._refuse(fp, f"too many HTTP redirects (>{MAX_REDIRECTS}) while contacting {req.full_url}")
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
 def request(
     base_url: str,
     path: str,
@@ -174,6 +281,7 @@ def request(
     form: bool = False,
     timeout: float = DEFAULT_TIMEOUT,
 ) -> tuple[str, str]:
+    expected_origin = url_origin(base_url)
     data = None
     headers = {"Accept": "application/json, text/html;q=0.9"}
     method = "GET"
@@ -186,15 +294,27 @@ def request(
             data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
             headers["Content-Type"] = "application/json"
     req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _SameOriginRedirectHandler(expected_origin, allow_redirect=(payload is None)),
+    )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as response:
+        with opener.open(req, timeout=timeout) as response:
+            final_url = response.geturl() if hasattr(response, "geturl") else None
+            if isinstance(final_url, str) and final_url and url_origin(final_url) != expected_origin:
+                raise ProvisionError(
+                    f"response origin {final_url} does not match requested origin {base_url}"
+                )
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise ProvisionError(f"{path} response exceeds {MAX_RESPONSE_BYTES} bytes")
             encoding = response.headers.get("Content-Encoding", "")
             return decode_response_body(raw, encoding, path), response.headers.get_content_type()
     except urllib.error.HTTPError as error:
-        body = error.read(4096).decode("utf-8", "replace")
+        try:
+            body = error.read(4096).decode("utf-8", "replace")
+        finally:
+            error.close()
         raise ProvisionError(f"{path} returned HTTP {error.code}: {body[:300]}") from error
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise ProvisionError(f"cannot reach {base_url}{path}: {error}") from error
