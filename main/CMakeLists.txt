@@ -109,7 +109,7 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
     -Werror=unused-result
 )
 
-# Bound the OTA implementation to a reviewed size profile so its signed C6 app fits the slot.
+# Size-optimize the OTA implementation and MQTT bridge to fit the signed C6 app in its slot.
 # Every other project unit keeps -Og. The effective-build gate admits only this exact list,
 # owner and ordered -Og -Os vector; stack reports and independent byte rebuilds still apply.
 set_source_files_properties(
@@ -121,6 +121,9 @@ set_source_files_properties(
     "ota_writer.cpp"
     PROPERTIES COMPILE_OPTIONS "-Os"
 )
+if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)
+    set_source_files_properties("mqtt_ha.cpp" PROPERTIES COMPILE_OPTIONS "-Os")
+endif()
 
 # Assemble + pre-compress the web UI at build time. The sources are split for edit
 # locality — www/index.html (markup with inline markers), www/style.css, www/app.js —

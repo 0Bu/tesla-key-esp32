@@ -49,6 +49,9 @@ def render_adapter(source: str) -> str:
         body = body_in(lookup, name)
         prefix = source[start:source.index(body, start)]
         parts.append(prefix + body)
+    startup = body_in(source, "net_start_eth")
+    wait = startup.index("    EventBits_t bits = 0;")
+    parts.append("static bool actual_wait_for_ethernet() {\n" + startup[wait:])
     return "// Complete production bodies; generated, not a mirrored cleanup.\n" + "\n\n".join(parts) + "\n"
 
 

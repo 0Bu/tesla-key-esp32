@@ -43,26 +43,32 @@ inline std::string mqtt_trim(const std::string& in) {
 // Is this a broker value we are willing to store? Empty is fine (it DISABLES MQTT); otherwise it
 // must be host:port — a non-empty host, a ':' separator, and a numeric port in 1..65535. An
 // optional "mqtt://" or "mqtts://" scheme prefix (case-insensitive) is tolerated, and so is
-// "user:pass@host:port" userinfo, because rfind(':') takes the LAST colon and the port is what
-// follows it.
+// "user:pass@host:port" userinfo and bracketed IPv6. Only the authority can contain the port.
 inline bool mqtt_broker_is_plausible(const std::string& broker) {
     if (broker.empty()) return true;                  // empty = disable
     if (broker.size() > kServiceTargetInputMaxBytes) return false;
     if (broker.find_first_of(" \t\r\n") != std::string::npos) return false;
 
-    std::string authority = broker;
+    std::string_view authority = broker;
     const size_t scheme = authority.find("://");
     if (scheme != std::string::npos) {
-        const std::string s = mqtt_ascii_lower(std::string_view(authority).substr(0, scheme));
+        const std::string s = mqtt_ascii_lower(authority.substr(0, scheme));
         if (s != "mqtt" && s != "mqtts") return false;
-        authority = authority.substr(scheme + 3);
+        authority.remove_prefix(scheme + 3);
     }
-
+    if (authority.find_first_of("/?#") != std::string_view::npos) return false;
+    const auto at = authority.find('@');
+    if (at != std::string_view::npos) authority.remove_prefix(at + 1);
+    if (authority.find('@') != std::string_view::npos) return false;
     const size_t colon = authority.rfind(':');
-    if (colon == std::string::npos || colon == 0) return false;   // need host:port
-    const std::string host = authority.substr(0, colon);
-    const std::string port = authority.substr(colon + 1);
-    if (host.empty() || port.empty() || port.size() > 5) return false;
+    if (colon == std::string_view::npos || colon == 0) return false;
+    auto host = authority.substr(0, colon);
+    const bool bracketed = host.front() == '[' && host.back() == ']';
+    if (bracketed) host = host.substr(1, host.size() - 2);
+    if (host.empty() || host.find_first_of(bracketed ? "[]" : ":[]") != std::string_view::npos)
+        return false;
+    const auto port = authority.substr(colon + 1);
+    if (port.empty() || port.size() > 5) return false;
     for (char c : port) if (c < '0' || c > '9') return false;
     unsigned p = 0;
     for (char c : port) p = p * 10u + static_cast<unsigned>(c - '0');

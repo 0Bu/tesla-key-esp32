@@ -40,6 +40,8 @@ void finish_operation(Owner owner) { CHECK(s_operation_gate.finish(owner)); }
 uint64_t clock_ms = 0;
 size_t largest = 65536, free_bytes = 100000;
 bool synced = true, network_up = true, wifi_ever_up = false, ota_busy = false;
+bool previous_wired_lease = false;
+unsigned retry_portals = 0, terminal_portals = 0;
 bool station_credentials_match_flag = true, deferred_rollback_due_flag = false;
 std::atomic<bool> s_deferred_wifi_trial_pending{false};
 bool s_verify_previous_wifi_restore = false;
@@ -126,9 +128,12 @@ uint32_t ble_host_reset_count() noexcept { ++host_reads; return host_resets; }
 bool ota_is_busy() { return ota_busy; }
 void ota_request_heap_abort() noexcept { ++ota_abort_requests; }
 void clock_service_ntp_checkpoint() noexcept {}
+void provisioning_run(NvsStorageAdapter&) { ++terminal_portals; }
+void provisioning_run_with_retry(NvsStorageAdapter&) { ++retry_portals; }
 namespace tk {
 bool net_is_up() { return network_up; }
 bool net_wifi_ever_up() { return wifi_ever_up; }
+bool net_ever_up() { return network_up || wifi_ever_up || previous_wired_lease; }
 void wifi_service_deferred_trial_commit() noexcept {}
 }
 
@@ -295,6 +300,7 @@ void reset(const char* counter = "0", Cause cause = Cause::Fault,
     load_error = load_throws = false;
     clock_ms = 0; stop_supervisor_ms = UINT64_MAX; largest = 65536; free_bytes = 100000;
     s_deferred_wifi_trial_pending = false; s_verify_previous_wifi_restore = false; wifi_ever_up = false;
+    previous_wired_lease = false; retry_portals = terminal_portals = 0;
     station_credentials_match_flag = true; deferred_rollback_due_flag = false;
     synced = network_up = true; ota_busy = false; host_resets = 0;
     partition_ok = query_ok = true; query_throws = false; image_state = ESP_OTA_IMG_VALID;
@@ -756,6 +762,21 @@ void test_bootstrap_and_progress() {
     tk::ConfigBlob wired; wired.wifi_rollback_active = true;
     actual_wifi_handoff(true, false, wired, false);
     CHECK(!s_deferred_wifi_trial_pending); // Early wired boot never attempted a trial.
+    // The station wait may observe an Ethernet lease that is gone before boot selects
+    // its fallback. A wire arriving just after the wait timed out has the same effect.
+    for (auto start : {tk::WifiStartResult::DeferredToEthernet, tk::WifiStartResult::Failed}) {
+        for (bool trial : {false, true}) {
+            reset("0", Cause::Clean);
+            previous_wired_lease = true; network_up = false;
+            tk::ConfigBlob blob; blob.wifi_rollback_active = trial;
+            bool uncertain = false;
+            actual_wifi_boot_fallback(start, blob, cfg, uncertain);
+            CHECK(retry_portals == (trial ? 0u : 1u) && terminal_portals == 0);
+            CHECK(!uncertain && config_saves == 0 && restart_calls == 0);
+            actual_wifi_handoff(false, uncertain, blob, false);
+            CHECK(s_deferred_wifi_trial_pending == trial);
+        }
+    }
     {
         using Res = tk::WifiTrialResolution;
         reset("0", Cause::Clean);

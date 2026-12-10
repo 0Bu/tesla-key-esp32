@@ -153,7 +153,7 @@ function toast(msg, type, key){
    Keep the last received frame on transport failure, but label it as unavailable. One bounded
    request is shared by interval and action refreshes so a stalled device cannot accumulate polls.
    waitReboot() has a separate post-OTA reboot detection path. */
-var statusPoll=null, chargeReplyAt=null, vehicleStatusEpoch=0, vehicleStatusNeedsPoll=false;
+var statusPoll=null, chargeReplyAt=null, vehicleStatusEpoch=0, vehicleStatusNeedsPoll=false, vehicleStatusAt=null;
 function chargeSampleSnapshot(s){
   if(!s) return null;
   var seq = num(s.charge_seq);
@@ -205,17 +205,28 @@ function pauseVehicleStatus(){
   vehicleStatusNeedsPoll=true;
   if(state) render(state);
 }
-function vehicleStatusUnavailable(){ return feedStale || vehicleStatusNeedsPoll || isOtaFlowBusy(); }
+function vehicleStatusUnavailable(){
+  var elapsed=vehicleStatusAt==null?0:Date.now()-vehicleStatusAt;
+  var age=Math.max(0,num(state && state.vehicle && state.charge_age_s)||0);
+  // Reported age is in whole seconds; at 30 the next device tick can expire the sample.
+  // Wall time also advances while a laptop sleeps. Refresh after backwards clock changes.
+  return feedStale || vehicleStatusNeedsPoll || isOtaFlowBusy() ||
+    elapsed<0 || elapsed>=(30-age)*1000;
+}
+function vehiclePollPaused(){ return isOtaFlowBusy() && otaPhase!=='status'; }
 function poll(){
   if(statusPoll) return statusPoll;
   // OTA has its own small progress response. Avoid a second full status tree during TLS,
   // and retain the existing in-flight promise so starts can wait for its complete body.
-  if(isOtaFlowBusy()) return Promise.resolve();
+  if(vehiclePollPaused()) return Promise.resolve();
   var pollEpoch=chargeRefreshEpoch, statusEpoch=vehicleStatusEpoch, startedAt=monotonicNow();
-  statusPoll=requestJsonWithTimeout('/status?ms='+Date.now(),{cache:'no-store'},8000)
+  var wallStart=Date.now();
+  statusPoll=requestJsonWithTimeout('/status?ms='+wallStart,{cache:'no-store'},8000)
     .then(function(s){
-      if(statusEpoch!==vehicleStatusEpoch || isOtaFlowBusy()) return;
-      feedOk=true; feedStale=false; vehicleStatusNeedsPoll=false;
+      if(statusEpoch!==vehicleStatusEpoch || vehiclePollPaused()) return;
+      if(s.ota && s.ota.busy===true){ observeOta(); return; }
+      if(otaPhase==='status') otaReset();
+      feedOk=true; feedStale=false; vehicleStatusNeedsPoll=false; vehicleStatusAt=wallStart;
       if(chargeRefreshNeeded && pollEpoch===chargeRefreshEpoch && chargeSampleAfterReply(s,startedAt)){
         chargeRefreshNeeded=false;
         chargeRefreshBaseline=null;
@@ -225,7 +236,7 @@ function poll(){
       settleWakeToast();
     })
     .catch(function(){
-      if(statusEpoch!==vehicleStatusEpoch || isOtaFlowBusy()) return;
+      if(statusEpoch!==vehicleStatusEpoch || vehiclePollPaused()) return;
       feedOk=false; feedStale=true;
       if(state) render(state);
       var status=$("feedStatus");
@@ -1128,9 +1139,12 @@ function editMqtt(){
         if(sch!=='mqtt'&&sch!=='mqtts') return 'Unsupported scheme — use mqtt:// or mqtts://';
         auth=auth.slice(scheme+3);
       }
+      if(/[/?#]/.test(auth)) return 'Use a broker host and port without a path, query or fragment';
+      auth=auth.slice(auth.indexOf('@')+1);
       var colon=auth.lastIndexOf(':');
       if(colon<=0) return 'Invalid broker — use host:port';
       var host=auth.slice(0,colon), port=auth.slice(colon+1);
+      if(!/^(?:\[[^\[\]@]+\]|[^:\[\]@]+)$/.test(host)) return 'Invalid broker host';
       if(!host||!port||!/^\d{1,5}$/.test(port)) return 'Invalid port (1–65535)';
       var p=parseInt(port,10);
       if(p<1||p>65535) return 'Port out of range (1–65535)';
@@ -1438,7 +1452,16 @@ function otaAfterStatusPoll(start){
     return start();
   });
 }
-function otaFail(message,changed){ if(changed){otaAvail=null;otaOffer=null;} otaReset(); if(typeof closeOtaModal === 'function') closeOtaModal(false); toast(message, 'err', 'ota'); if(typeof syncOtaUi === 'function') syncOtaUi(); }
+function otaFail(message,changed){
+  // When small progress diagnostics fail during an observed operation, allow the
+  // next periodic full status poll to resolve ownership while controls stay locked.
+  if(otaFlowToken && otaFlowToken.observing){ otaPhase='status'; clearTimeout(otaTimer); return; }
+  if(changed){ otaAvail=null; otaOffer=null; }
+  otaReset();
+  if(typeof closeOtaModal === 'function') closeOtaModal(false);
+  toast(message, 'err', 'ota');
+  if(typeof syncOtaUi === 'function') syncOtaUi();
+}
 function otaSchedule(fn,delay){
   if(!otaDeadline||Date.now()<otaDeadline){ otaTimer=setTimeout(fn,delay); return; }
   otaFail(otaPhase==='check'?'check timed out':'update timed out');
@@ -1824,6 +1847,15 @@ function otaCheck(){
     return otaCheckPoll();
   }).catch(function(err){ if(otaFlowToken===token) otaFail((err && err.message) || 'check failed',err&&err.offerChanged); });
 }
+// A check started in another client owns its confirmation dialog. Follow progress only.
+function observeOta(){
+  otaBusy=true;
+  otaBegin('check',OTA_CHECK_TIMEOUT_MS);
+  otaFlowToken.observing=true;
+  syncOtaUi();
+  otaBarProgress('indet');
+  return otaCheckPoll();
+}
 function otaCheckPoll(){
   var token=otaFlowToken;
   clearTimeout(otaTimer);
@@ -1836,7 +1868,9 @@ function otaCheckPoll(){
       otaChannelInitialSet=true;
       renderChanMenu();
     }
-    if(o.state==='checking'){ otaSchedule(otaCheckPoll,1200); return; }
+    if(o.state==='checking'||(token.observing && o.busy===true && (o.state==='idle'||o.state==='error'))){
+      otaSchedule(otaCheckPoll,1200); return;
+    }
     if(o.state==='downloading'||o.state==='done'){
       otaExpectedVersion=o.available||null;
       otaExpectedElf=otaSha256(o.target_elf_sha256)?o.target_elf_sha256:null;
@@ -1845,6 +1879,7 @@ function otaCheckPoll(){
     }
     if(o.state==='error'){ otaFail('check failed'+(o.message?' — '+o.message:'')); return; }
     if(o.state!=='idle'){ otaFail('invalid check state'); return; }
+    if(token.observing){ otaReset(); poll(); return; }
     if(o.offer_changed||o.channel!==token.channel||configured!==token.channel||(o.pr==null?0:o.pr)!==token.pr){
       otaFail('Update offer changed — check again and confirm the new offer'); return;
     }
@@ -1944,7 +1979,7 @@ function otaProgress(o){
   else if(o.state==='checking'){ otaSchedule(otaPoll,1000); }
   else { otaFail('update entered an unexpected state'); }
 }
-function resumeOta(){
+function resumeOta(startup){
   return otaStatus().then(function(o){
     if(o&&(o.state==='downloading'||o.state==='done')){
       otaBusy=true;
@@ -1952,8 +1987,10 @@ function resumeOta(){
       otaExpectedElf=otaSha256(o.target_elf_sha256)?o.target_elf_sha256:null;
       otaPrevBootId=otaBootId(o.boot_id)?o.boot_id:null;
       otaBegin('update',OTA_UPDATE_TIMEOUT_MS); otaProgress(o);
+    } else if(o.state==='checking'||o.busy===true){
+      return observeOta();
     }
-  }).catch(function(){});
+  }).catch(function(){ if(startup && !otaPhase) otaPhase='status'; });
 }
 var OTA_REBOOT_TIMEOUT_MS=90000;
 var OTA_VERIFY_TIMEOUT_MS=180000;
@@ -2093,8 +2130,12 @@ function fwRefocus(){
 /* ---------- boot ---------- */
 function boot(){
   requestJson('/set_time',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ms:Date.now()})}).catch(function(){});
-  poll(); setInterval(poll,4000);
+  otaBusy=true;
+  syncOtaUi();
+  resumeOta(true).then(function(){
+    if(!otaPhase){ otaBusy=false; syncOtaUi(); }
+    poll(); setInterval(poll,4000);
+  });
   setInterval(function(){ if(feedOk) paintCd(); },1000);
-  resumeOta();
 }
 if(!(typeof window!=='undefined'&&window.__TESLA_UI_NO_BOOT__)) boot();

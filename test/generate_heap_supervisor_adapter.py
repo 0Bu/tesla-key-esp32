@@ -50,6 +50,9 @@ wifi_marker = ('            {\n                OtaConfigRestartGuard owner;\n'
                '                rollback_unpersisted = !owner.try_begin();')
 wifi = ('bool actual_wifi_rollback(tk::ConfigBlob& cfg_blob, NvsStorageAdapter& config_store) {\n'
         'bool rollback_unpersisted = false;\n' + unique_block(wifi_marker) + '\nreturn rollback_unpersisted;\n}')
+wifi += ('\nvoid actual_wifi_boot_fallback(tk::WifiStartResult wifi_start, tk::ConfigBlob& cfg_blob, '
+         'NvsStorageAdapter& config_store, bool& rollback_unpersisted) '
+         + unique_block('if (!on_wire && !wifi_proven)'))
 start = main.index('    if (!on_wire && (rollback_unpersisted')
 end = main.index('    if (!on_wire) log_heap', start)
 wifi += ('\nvoid actual_wifi_handoff(bool on_wire, bool rollback_unpersisted, const tk::ConfigBlob& cfg_blob, '

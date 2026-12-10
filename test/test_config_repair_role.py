@@ -119,7 +119,9 @@ class Role(unittest.TestCase):
     build=load('repair_build_profile_controls',ROOT/'scripts/check-build-semantics.py')
     profile_sources=re.findall(r'"([^"\n]+\.cpp)"',build.OTA_SIZE_COMPILE_BLOCK)
     self.assertEqual({'main/'+name for name in profile_sources},build.OTA_SIZE_SOURCES)
-    expected_profile=';'.join([*profile_sources,'PROPERTIES','COMPILE_OPTIONS','-Os'])
+    self.assertEqual(profile_sources[-1], 'mqtt_ha.cpp')
+    shared_profile=';'.join([*profile_sources[:-1],'PROPERTIES','COMPILE_OPTIONS','-Os'])
+    mqtt_profile='mqtt_ha.cpp;PROPERTIES;COMPILE_OPTIONS;-Os'
     # Execute the actual full component CMake with owned command doubles. No SDK, generator,
     # compiler or target is run; only the role-dependent source registrations are observed.
     prefix='cmake_minimum_required(VERSION 3.16)\nfunction(idf_component_register)\n    cmake_parse_arguments(OWNER "" "" "SRCS;INCLUDE_DIRS;EMBED_FILES;REQUIRES" ${ARGN})\n    set(COMPONENT_LIB owned_fake_main PARENT_SCOPE)\n    file(WRITE "${TRACE}" "base=${OWNER_SRCS}\\n")\nendfunction()\nfunction(target_sources owner visibility)\n    if(NOT owner STREQUAL "owned_fake_main" OR NOT visibility STREQUAL "PRIVATE")\n        message(FATAL_ERROR "unowned source registration")\n    endif()\n    file(APPEND "${TRACE}" "extra=${ARGN}\\n")\nendfunction()\nfunction(target_compile_options)\nendfunction()\nfunction(add_custom_command)\nendfunction()\nfunction(add_custom_target)\nendfunction()\nfunction(add_dependencies)\nendfunction()\n'
@@ -139,7 +141,8 @@ class Role(unittest.TestCase):
         lines=trace.read_text().splitlines()
         self.assertEqual(lines[0],'base='+';'.join(expected))
         self.assertEqual(lines[1:],['extra='+';'.join(C.C.MAINTENANCE_SOURCES)] if enabled else [])
-        self.assertEqual(properties.read_text().splitlines(),[expected_profile])
+        self.assertEqual(properties.read_text().splitlines(),
+                         [shared_profile] if enabled else [shared_profile, mqtt_profile])
 
  def test_separate_actual_stack_role_admission(self):
     units=S.expected_units(ROOT)

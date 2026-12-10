@@ -142,7 +142,7 @@ static tk::JsonOwner vehicle_state_result_() {
         state.charging_state = cs.charging_state.c_str();
         state.has_charge_limit = tk::charge_limit_soc_valid(cs);
         state.charge_limit = cs.charge_limit_soc;
-        state.has_charge_amps = cs.has_charging_amps;
+        state.has_charge_amps = tk::charge_amps_valid(cs);
         state.charge_amps = cs.charging_amps;
         state.has_charger_power = cs.has_charger_power;
         state.charger_power_kw = cs.charger_power;

@@ -21,7 +21,7 @@ does not perform those steps or deploy to a production device.
 
 The user's `$deploy-bench` invocation, or `$deploy` invocation covering the bench, provides
 explicit user authorization to identify the intended bench, reset/query it over USB, and read its
-bootloader, `otadata`, active app-descriptor header, and partition table outside NVS. That
+bootloader, partition table, `otadata` and the selected boot candidate’s app descriptor outside NVS. That
 authorization covers flashing the verified signed app at `0x20000`, activating it by erasing
 `otadata@0xf000/0x2000`, and running same-board passive acceptance. Acceptance includes bounded
 serial logs and the passive HTTP checks in step 5b. It also covers a clean reset and timed boot
