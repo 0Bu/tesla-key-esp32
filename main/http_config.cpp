@@ -614,7 +614,7 @@ static tk::MqttProbeResult mqtt_probe_broker(std::string uri) {
     if (s_mqtt_probe_busy.exchange(true)) return tk::MqttProbeResult::Busy;
     auto* job = new (std::nothrow) MqttProbeJob(std::move(uri));
     if (job) job->done = xSemaphoreCreateBinary();
-    if (!job || !job->done || xTaskCreate(mqtt_probe_task, "mqtt_probe", 4096, job,
+    if (!job || !job->done || xTaskCreate(mqtt_probe_task, "mqtt_probe", 6144, job,
                                           tk::kPrioMqttPub, nullptr) != pdPASS) {
         delete job;
         s_mqtt_probe_busy.store(false);

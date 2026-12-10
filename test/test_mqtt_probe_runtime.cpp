@@ -49,7 +49,8 @@ static int xSemaphoreTake(SemaphoreHandle_t sem, TickType_t wait) {
     }
     return *sem;
 }
-static int xTaskCreate(void (*task)(void*), const char*, int, void* arg, int, void*) {
+static int xTaskCreate(void (*task)(void*), const char*, int stack, void* arg, int, void*) {
+    assert(stack >= 6144);
     if (!spawn_ok) return 0;
     assert(!pending);
     pending = task;
