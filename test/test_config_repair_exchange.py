@@ -100,10 +100,17 @@ class Exchange(unittest.TestCase):
         config = dict(wifi_ssid='', wifi_pass='', vin='A' * 17, mqtt_uri='', syslog_uri='', ota_channel=0)
         for key, good, bad in (
             ('mqtt_uri', ('', 'MQTTS://user:pass@broker:8883', 'broker:1',
-                          'mqtts://user:p%40ss@[2001:db8::1]:8883'),
+                          'mqtts://user:p%40ss@[2001:db8::1]:8883', 'xn--bcher-kva.example:1883',
+                          'u%3aser:p%2F%25@host:65535', '[::ffff:192.0.2.1]:1883',
+                          '[fe80::1%25eth0]:1883', '[1:2:3:4:5:6:7:8]:1', '[::]:1'),
              ('broker', 'broker:0', 'broker:65536', 'https://broker:8883', 'bad host:1',
               'mqtt://broker/path:2883', 'broker?port:2883', 'broker#port:2883',
-              'user:pw@:1883', 'user@@host:1883', '2001:db8::1:1883', '[]:1883', '[::1:1883')),
+              'user:pw@:1883', 'user@@host:1883', '2001:db8::1:1883', '[]:1883', '[::1:1883',
+              'mqtts://[broker.local]:8883', '[dead]:1883', '[a::b::c]:1', '[1:2:3:4:5:6:7:8::]:1',
+              '[12345::1]:1', '[::ffff:192.0.2.256]:1', '[::ffff:192.00.2.1]:1', '[fe80::1%]:1',
+              'u%:pw@broker:1', 'u%2:pw@broker:1', 'user:p%G0@broker:1',
+              'u%00ser:pass@broker:1', 'user:pa%00ss@broker:1',
+              'host_name:1', 'bücher.example:1', 'u|ser:pass@broker:1')),
             ('syslog_uri', ('', 'logger', 'logger:65535'),
              ('logger:', 'logger:65536', 'log/path', 'udp://logger:514', 'a:b:514')),
         ):

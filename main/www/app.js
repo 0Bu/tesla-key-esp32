@@ -1140,11 +1140,17 @@ function editMqtt(){
         auth=auth.slice(scheme+3);
       }
       if(/[/?#]/.test(auth)) return 'Use a broker host and port without a path, query or fragment';
-      auth=auth.slice(auth.indexOf('@')+1);
+      var at=auth.indexOf('@');
+      if(at>=0 && /[^a-z0-9._!~*'();:&=+$,%\-]|%(?:00|(?![0-9a-f]{2}))/i.test(auth.slice(0,at))) return 'Invalid broker credentials';
+      auth=auth.slice(at+1);
       var colon=auth.lastIndexOf(':');
       if(colon<=0) return 'Invalid broker — use host:port';
       var host=auth.slice(0,colon), port=auth.slice(colon+1);
-      if(!/^(?:\[[^\[\]@]+\]|[^:\[\]@]+)$/.test(host)) return 'Invalid broker host';
+      if(host[0]==='['){
+        var literal=/^\[([a-f0-9:.]+)(?:%[a-z0-9._~%\-]+)?\]$/i.exec(host);
+        if(!literal) return 'Invalid broker host';
+        try{ new URL('http://['+literal[1]+']/'); }catch(e){ return 'Invalid broker host'; }
+      }else if(!/^[a-z0-9.-]+$/i.test(host)) return 'Invalid broker host';
       if(!host||!port||!/^\d{1,5}$/.test(port)) return 'Invalid port (1–65535)';
       var p=parseInt(port,10);
       if(p<1||p>65535) return 'Port out of range (1–65535)';

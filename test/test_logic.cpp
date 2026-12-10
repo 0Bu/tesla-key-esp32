@@ -6938,8 +6938,8 @@ static void test_tls_memory() {
 }
 
 static void test_mqtt_uri() {
-    CHECK(tk::mqtt_ascii_lower("MQTTS://Broker.Example:8883") ==
-          "mqtts://broker.example:8883");
+    CHECK(tk::mqtt_effective_uri("  MqTtS://User:P%4Ass@Broker.Example:8883  ", false) ==
+          "mqtts://User:P%4Ass@Broker.Example:8883");
     CHECK(tk::mqtt_trim("  host:1883 \r\n") == "host:1883");
     CHECK(tk::mqtt_trim("   ").empty());
 
@@ -6952,10 +6952,19 @@ static void test_mqtt_uri() {
     CHECK(tk::mqtt_broker_is_plausible("mqtts://broker.example:8883"));
     CHECK(tk::mqtt_broker_is_plausible("MQTTS://broker.example:8883"));
     CHECK(tk::mqtt_broker_is_plausible("user:pw@broker.example:1883"));
-    CHECK(tk::mqtt_broker_is_plausible("mqtts://user:p%40ss@[2001:db8::1]:8883"));
+    for (const char* value : {"mqtts://user:p%40ss@[2001:db8::1]:8883", "xn--bcher-kva.example:1883",
+                              "u%3aser:p%2F%25@host:65535", "[::ffff:192.0.2.1]:1883",
+                              "[fe80::1%25eth0]:1883", "[1:2:3:4:5:6:7:8]:1", "[::]:1"}) {
+        CHECK(tk::mqtt_broker_is_plausible(value));
+    }
     for (const char* value : {"mqtt://broker/path:2883", "broker?port:2883",
                               "broker#port:2883", "user:pw@:1883", "user@@host:1883",
-                              "2001:db8::1:1883", "[]:1883", "[::1:1883"}) {
+                              "2001:db8::1:1883", "[]:1883", "[::1:1883", "mqtts://[broker.local]:8883",
+                              "[dead]:1883", "[a::b::c]:1", "[1:2:3:4:5:6:7:8::]:1", "[12345::1]:1",
+                              "[::ffff:192.0.2.256]:1", "[::ffff:192.00.2.1]:1", "[fe80::1%]:1",
+                              "u%:pw@broker:1", "u%2:pw@broker:1", "user:p%G0@broker:1",
+                              "u%00ser:pass@broker:1", "user:pa%00ss@broker:1",
+                              "host_name:1", "bücher.example:1", "u|ser:pass@broker:1"}) {
         CHECK(!tk::mqtt_broker_is_plausible(value));
     }
     CHECK(!tk::mqtt_broker_is_plausible("ws://broker.example:1883"));

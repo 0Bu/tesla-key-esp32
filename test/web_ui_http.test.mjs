@@ -239,6 +239,7 @@ function loadUi(opts = {}) {
     setInterval() { return 1; },
     clearInterval() {},
     AbortController,
+    URL,
     console
   };
   vm.createContext(context);
@@ -1014,7 +1015,7 @@ test("broker and syslog validation mirror the firmware whitespace set and byte l
     assert.equal(await check(() => context.editSyslog(), "h".repeat(size-4)+":514"),
       size<=64?"":"Server too long (max 64 bytes)");
   }
-  assert.equal(await check(() => context.editMqtt(), "ä".repeat(29)+":1883"), "");
+  assert.match(await check(() => context.editMqtt(), "ä".repeat(29)+":1883"), /Invalid broker host/);
   assert.match(await check(() => context.editMqtt(), "ä".repeat(30)+":1883"), /max 64 bytes/);
   assert.match(await check(() => context.editMqtt(), "192.0.2.20:\t1883"), /spaces/);
   assert.match(await check(() => context.editSyslog(), "192.0.2.30\n:514"), /spaces/);
@@ -1025,9 +1026,17 @@ test("broker and syslog validation mirror the firmware whitespace set and byte l
   assert.equal(await check(() => context.editMqtt(), "mqtts://broker.example:8883"), "");
   assert.equal(await check(() => context.editMqtt(), "MQTT://192.0.2.20:1883"), "");
   assert.equal(await check(() => context.editMqtt(), "MQTTS://broker.example:8883"), "");
-  assert.equal(await check(() => context.editMqtt(), "mqtts://user:p%40ss@[2001:db8::1]:8883"), "");
+  for (const good of ["mqtts://user:p%40ss@[2001:db8::1]:8883", "xn--bcher-kva.example:1883",
+                      "u%3aser:p%2F%25@host:65535", "[::ffff:192.0.2.1]:1883", "[fe80::1%25eth0]:1883",
+                      "[1:2:3:4:5:6:7:8]:1", "[::]:1"])
+    assert.equal(await check(() => context.editMqtt(), good), "", good);
   for (const bad of ["mqtt://broker/path:2883", "broker?port:2883", "broker#port:2883",
-                     "user:pw@:1883", "user@@host:1883", "2001:db8::1:1883", "[]:1883", "[::1:1883"])
+                     "user:pw@:1883", "user@@host:1883", "2001:db8::1:1883", "[]:1883", "[::1:1883",
+                     "mqtts://[broker.local]:8883", "[dead]:1883", "[a::b::c]:1", "[1:2:3:4:5:6:7:8::]:1",
+                     "[12345::1]:1", "[::ffff:192.0.2.256]:1", "[::ffff:192.00.2.1]:1", "[fe80::1%]:1",
+                     "u%:pw@broker:1", "u%2:pw@broker:1", "user:p%G0@broker:1",
+                     "u%00ser:pass@broker:1", "user:pa%00ss@broker:1",
+                     "host_name:1", "bücher.example:1", "u|ser:pass@broker:1"])
     assert.ok(await check(() => context.editMqtt(), bad), bad);
   for (const bad of ["ws://192.0.2.20:1883", "wss://broker.example:8883", "http://broker.example:80", "HTTP://broker.example:80", "://192.0.2.20:1883"]) {
     assert.equal(await check(() => context.editMqtt(), bad), "Unsupported scheme — use mqtt:// or mqtts://");
