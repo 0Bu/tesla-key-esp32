@@ -1141,7 +1141,7 @@ function editMqtt(){
       }
       if(/[/?#]/.test(auth)) return 'Use a broker host and port without a path, query or fragment';
       var at=auth.indexOf('@');
-      if(at>=0 && /[^a-z0-9._!~*'();:&=+$,%\-]|%(?![0-9a-f]{2})/i.test(auth.slice(0,at))) return 'Invalid broker credentials';
+      if(at>=0 && /[^a-z0-9._!~*'();:&=+$,%\-]|%(?:00|(?![0-9a-f]{2}))/i.test(auth.slice(0,at))) return 'Invalid broker credentials';
       auth=auth.slice(at+1);
       var colon=auth.lastIndexOf(':');
       if(colon<=0) return 'Invalid broker — use host:port';

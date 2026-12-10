@@ -1035,6 +1035,7 @@ test("broker and syslog validation mirror the firmware whitespace set and byte l
                      "mqtts://[broker.local]:8883", "[dead]:1883", "[a::b::c]:1", "[1:2:3:4:5:6:7:8::]:1",
                      "[12345::1]:1", "[::ffff:192.0.2.256]:1", "[::ffff:192.00.2.1]:1", "[fe80::1%]:1",
                      "u%:pw@broker:1", "u%2:pw@broker:1", "user:p%G0@broker:1",
+                     "u%00ser:pass@broker:1", "user:pa%00ss@broker:1",
                      "host_name:1", "bücher.example:1", "u|ser:pass@broker:1"])
     assert.ok(await check(() => context.editMqtt(), bad), bad);
   for (const bad of ["ws://192.0.2.20:1883", "wss://broker.example:8883", "http://broker.example:80", "HTTP://broker.example:80", "://192.0.2.20:1883"]) {

@@ -70,7 +70,7 @@ def service_target(value, *, mqtt):
         if any(c in authority for c in b'/?#') or authority.count(b'@') > 1:
             raise ValueError('invalid MQTT authority')
         userinfo, _, authority = authority.rpartition(b'@')
-        if re.search(rb"[^a-zA-Z0-9._!~*'();:&=+$,%\-]|%(?![0-9a-fA-F]{2})", userinfo):
+        if re.search(rb"[^a-zA-Z0-9._!~*'();:&=+$,%\-]|%(?:00|(?![0-9a-fA-F]{2}))", userinfo):
             raise ValueError('invalid MQTT credentials')
     host, separator, port = authority.rpartition(b':')
     if not separator and not mqtt:

@@ -129,6 +129,8 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
         for (auto i = userinfo.find('%'); i != userinfo.npos; i = userinfo.find('%', i + 3)) {
             if (i + 2 >= userinfo.size() || !mqtt_ascii_hex(userinfo[i + 1]) ||
                 !mqtt_ascii_hex(userinfo[i + 2])) return false;
+            // esp-mqtt decodes before strdup; a decoded NUL would shorten the credentials.
+            if (userinfo[i + 1] == '0' && userinfo[i + 2] == '0') return false;
         }
         authority.remove_prefix(at + 1);
     }

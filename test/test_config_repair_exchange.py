@@ -109,6 +109,7 @@ class Exchange(unittest.TestCase):
               'mqtts://[broker.local]:8883', '[dead]:1883', '[a::b::c]:1', '[1:2:3:4:5:6:7:8::]:1',
               '[12345::1]:1', '[::ffff:192.0.2.256]:1', '[::ffff:192.00.2.1]:1', '[fe80::1%]:1',
               'u%:pw@broker:1', 'u%2:pw@broker:1', 'user:p%G0@broker:1',
+              'u%00ser:pass@broker:1', 'user:pa%00ss@broker:1',
               'host_name:1', 'bücher.example:1', 'u|ser:pass@broker:1')),
             ('syslog_uri', ('', 'logger', 'logger:65535'),
              ('logger:', 'logger:65536', 'log/path', 'udp://logger:514', 'a:b:514')),
