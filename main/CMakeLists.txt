@@ -119,9 +119,11 @@ set_source_files_properties(
     "ota_http.cpp"
     "ota_coordinator.cpp"
     "ota_writer.cpp"
-    "mqtt_ha.cpp"
     PROPERTIES COMPILE_OPTIONS "-Os"
 )
+if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)
+    set_source_files_properties("mqtt_ha.cpp" PROPERTIES COMPILE_OPTIONS "-Os")
+endif()
 
 # Assemble + pre-compress the web UI at build time. The sources are split for edit
 # locality — www/index.html (markup with inline markers), www/style.css, www/app.js —
