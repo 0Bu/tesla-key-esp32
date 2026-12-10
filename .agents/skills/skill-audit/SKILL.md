@@ -70,8 +70,9 @@ workflow scripts and [deep document owners](../../../docs/README.md), not histor
 - **`$deploy-bench`**: physical USB identity across Tesla/Daikin firmware, no probing unrelated or
   ambiguous boards, direct user invocation or authorized `$deploy` handoff carries its standard USB
   preflight and passive acceptance scope through delegated skills. Verify automatic `$deploy` mode
-  (passive single-board/inventory filter, NVS-excluding `0x8000`/`otadata`/active `esp_app_desc_t`
-  `tesla-key-esp32` check, no overwrite of foreign firmware, skip without asking when ineligible,
+  (passive single-board/inventory filter, validated partition table and NVS-excluding reads of
+  `otadata` and the boot candidate's `esp_app_desc_t`, matching `tesla-key-esp32` project names
+  in that descriptor and the fresh boot log from the same port, no overwrite of foreign firmware, skip without asking when ineligible,
   `$deploy` local bench-isolation assumption unless production/VIN evidence applies) vs. direct
   interactive mode (explicit boot-isolation proof and Daikin cross-flash support), retained-layout
   checks, app-only recovery inputs and the pairing-timestamp guard on the status read, explicit
