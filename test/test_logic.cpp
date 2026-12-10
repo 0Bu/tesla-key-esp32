@@ -6938,8 +6938,8 @@ static void test_tls_memory() {
 }
 
 static void test_mqtt_uri() {
-    CHECK(tk::mqtt_ascii_lower("MQTTS://Broker.Example:8883") ==
-          "mqtts://broker.example:8883");
+    CHECK(tk::mqtt_effective_uri("  MqTtS://User:P%4Ass@Broker.Example:8883  ", false) ==
+          "mqtts://User:P%4Ass@Broker.Example:8883");
     CHECK(tk::mqtt_trim("  host:1883 \r\n") == "host:1883");
     CHECK(tk::mqtt_trim("   ").empty());
 

@@ -22,12 +22,8 @@
 
 namespace tk {
 
-inline std::string mqtt_ascii_lower(std::string_view in) {
-    std::string out(in);
-    for (char& c : out) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    return out;
+inline char mqtt_ascii_lower(char c) {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
 // Surrounding whitespace, as every entry path trims it: the web UI form, a curl body and the NVS
@@ -115,9 +111,8 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
     const size_t scheme = authority.find("://");
     if (scheme != std::string::npos) {
         if (scheme != 4 && scheme != 5) return false;
-        // ASCII upper- and lowercase letters differ by bit 0x20. Compare in place.
         for (size_t i = 0; i < scheme; ++i) {
-            if ((authority[i] | 0x20) != "mqtts"[i]) return false;
+            if (mqtt_ascii_lower(authority[i]) != "mqtts"[i]) return false;
         }
         authority.remove_prefix(scheme + 3);
     }
@@ -160,11 +155,12 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
 // "present" if credentials are configured or the authority embeds userinfo. A bare, credential-free
 // local broker stays on plaintext. An explicit scheme is always honoured, in either direction.
 inline std::string mqtt_effective_uri(const std::string& broker, bool have_credentials) {
-    const std::string b = mqtt_trim(broker);
+    std::string b = mqtt_trim(broker);
     if (b.empty()) return {};
     const size_t scheme = b.find("://");
     if (scheme != std::string::npos) {
-        return mqtt_ascii_lower(std::string_view(b).substr(0, scheme)) + b.substr(scheme);
+        for (size_t i = 0; i < scheme; ++i) b[i] = mqtt_ascii_lower(b[i]);
+        return b;
     }
     const bool has_creds = have_credentials || b.find('@') != std::string::npos;
     return (has_creds ? "mqtts://" : "mqtt://") + b;
@@ -188,7 +184,12 @@ inline std::string mqtt_broker_display(const std::string& uri) {
 // Does this URI open a TLS session? Decides both the CA bundle attachment and the pre-flight's
 // memory budget below.
 inline bool mqtt_uri_is_tls(const std::string& uri) {
-    return uri.size() >= 8 && mqtt_ascii_lower(std::string_view(uri).substr(0, 8)) == "mqtts://";
+    constexpr std::string_view tls = "mqtts://";
+    if (uri.size() < tls.size()) return false;
+    for (size_t i = 0; i < tls.size(); ++i) {
+        if (mqtt_ascii_lower(uri[i]) != tls[i]) return false;
+    }
+    return true;
 }
 
 // ── save-time pre-flight ────────────────────────────────────────────────────────────────────────
