@@ -24,9 +24,10 @@ from typing import Any
 TARGETS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
 COMPILE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".s"}
 MAIN_SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
+# Exact application units size-optimized for the signed OTA slot.
 OTA_SIZE_SOURCES = frozenset({
     "main/http_ota.cpp", "main/ota_update.cpp", "main/ota_transport.cpp",
-    "main/ota_http.cpp", "main/ota_coordinator.cpp", "main/ota_writer.cpp",
+    "main/ota_http.cpp", "main/ota_coordinator.cpp", "main/ota_writer.cpp", "main/mqtt_ha.cpp",
 })
 OTA_SIZE_COMPILE_BLOCK = '''set_source_files_properties(
     "http_ota.cpp"
@@ -35,6 +36,7 @@ OTA_SIZE_COMPILE_BLOCK = '''set_source_files_properties(
     "ota_http.cpp"
     "ota_coordinator.cpp"
     "ota_writer.cpp"
+    "mqtt_ha.cpp"
     PROPERTIES COMPILE_OPTIONS "-Os"
 )'''
 MANAGED_COMPONENTS = {
@@ -2443,6 +2445,8 @@ def self_test_build_graph_contract(repository_root: Path) -> None:
         for label, changed in (
             ("missing OTA profile", main_cmake_text.replace(OTA_SIZE_COMPILE_BLOCK, "")),
             ("duplicate OTA profile", main_cmake_text + "\n" + OTA_SIZE_COMPILE_BLOCK),
+            ("MQTT bridge omitted from size profile", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('    "mqtt_ha.cpp"\n', ""))),
             ("extra OTA source", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',
                 '"vehicle_ctrl.cpp"\n    PROPERTIES COMPILE_OPTIONS "-Os"')),
             ("OTA override", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',

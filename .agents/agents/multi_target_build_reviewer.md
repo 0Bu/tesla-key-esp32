@@ -48,13 +48,13 @@ Protect these exact contracts:
   `config_repair_console.cpp` to `${COMPONENT_LIB}` when `CONFIG_TESLA_CONFIG_REPAIR_USB` is enabled
   for `TESLA_BUILD_ROLE=config-repair`. Configuration and actual `tesla-key-config-repair` project
   identity must agree; the default-off application graph stays unchanged. The one exact literal OTA size-profile property block in main/CMakeLists.txt may append
-  -Os only to http_ota.cpp, ota_update.cpp, ota_transport.cpp, ota_http.cpp, ota_coordinator.cpp
-  and ota_writer.cpp. All other `target_sources`, include/subdirectory/property attachment and
+  -Os only to http_ota.cpp, ota_update.cpp, ota_transport.cpp, ota_http.cpp, ota_coordinator.cpp,
+  ota_writer.cpp and mqtt_ha.cpp. All other `target_sources`, include/subdirectory/property attachment and
   paths escaping `main/` remain forbidden. Enabled maintenance uses its separate reviewed exact TU/frame inventory, unchanged
   stack threshold/absolute cap and ordinary size caps; its artifacts never enter ordinary OTA
   manifests. Effective-build semantics must select every C/C++ `__idf_main` compile output, reject
-  source/output ownership mismatches, and enforce exactly `-Og` plus one `-fstack-usage` for ordinary main units; only the six
-  exact OTA sources and their main-component object owners append one `-Os` after `-Og`.
+  source/output ownership mismatches, and enforce exactly `-Og` plus one `-fstack-usage` for ordinary main units; only the seven
+  listed sources and their main-component object owners append one `-Os` after `-Og`.
 - Size data obey physical non-negative RAM/IRAM/flash invariants before baseline comparisons.
 - `main/idf_component.yml` resolves tesla-ble, mdns and w5500 from commit-pinned Git sources and
   cjson and mqtt from exact registry releases (their Git trees carry submodules, whose gitlinks
@@ -62,12 +62,12 @@ Protect these exact contracts:
   `CONFIG_TESLA_ETH_ENABLED depends on IDF_TARGET_ESP32S3`; every other lock entry agrees across
   the four targets. Effective application C/C++ optimization tokens are checked by
   check-build-semantics.py against closed source/owner rules: ordinary main and component units use
-  exactly `-Og`; the six closed OTA units use exactly `-Og -Os`; the pinned SDK's private Mbed TLS/TF-PSA-Crypto targets append `-Os`, while its two
+  exactly `-Og`; the listed OTA and MQTT units use exactly `-Og -Os`; the pinned SDK's private Mbed TLS/TF-PSA-Crypto targets append `-Os`, while its two
   PQCP units remain `-Og`. Only the six admitted C3/C6 libc primitives append `-O2` when
   CONFIG_LIBC_OPTIMIZED_MISALIGNED_ACCESS is enabled. The exact generated project-anchor recipe
   has no optimization flag. Missing, duplicate, reordered or overriding tokens must fail; these
   SDK exceptions preserve existing SDK behavior. The explicit OTA profile changes only those
-  six project units; unknown sources/owners, extra property blocks, missing/reordered/overriding
+  seven project units; unknown sources/owners, extra property blocks, missing/reordered/overriding
   flags and dependency changes remain forbidden.
 - Root and signed-preview Pages trees are compared locally across all 16 parts with the merged
   artifacts before any upload/branch mutation; Release/live Pages remain additional boundaries.
