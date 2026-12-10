@@ -99,8 +99,11 @@ class Exchange(unittest.TestCase):
         encoder = load('synthetic_encoder', HOST.parent / 'encode_request.py')
         config = dict(wifi_ssid='', wifi_pass='', vin='A' * 17, mqtt_uri='', syslog_uri='', ota_channel=0)
         for key, good, bad in (
-            ('mqtt_uri', ('', 'MQTTS://user:pass@broker:8883', 'broker:1'),
-             ('broker', 'broker:0', 'broker:65536', 'https://broker:8883', 'bad host:1')),
+            ('mqtt_uri', ('', 'MQTTS://user:pass@broker:8883', 'broker:1',
+                          'mqtts://user:p%40ss@[2001:db8::1]:8883'),
+             ('broker', 'broker:0', 'broker:65536', 'https://broker:8883', 'bad host:1',
+              'mqtt://broker/path:2883', 'broker?port:2883', 'broker#port:2883',
+              'user:pw@:1883', 'user@@host:1883', '2001:db8::1:1883', '[]:1883', '[::1:1883')),
             ('syslog_uri', ('', 'logger', 'logger:65535'),
              ('logger:', 'logger:65536', 'log/path', 'udp://logger:514', 'a:b:514')),
         ):

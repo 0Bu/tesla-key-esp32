@@ -964,11 +964,6 @@ extern "C" void app_main() {
             if (rollback_unpersisted)
                 ESP_LOGW(TAG, "WiFi credential rollback unconfirmed; checking for a usable link");
         }
-        // LAST look before surrendering the running firmware to the portal. The Ethernet
-        // driver keeps polling through the whole WiFi boot window, so a cable plugged in
-        // during those ~30 s can have taken the link while this branch was being reached —
-        // and dropping a working, reachable device into a captive AP would be the worst
-        // possible answer to "the network is up".
         // A brief lease still hands an armed trial to the supervisor. Waiting in the
         // portal for another lease would prevent a bad trial from restoring its backup.
         const bool trial_pending = cfg_blob.wifi_rollback_active || rollback_unpersisted;

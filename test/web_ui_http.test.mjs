@@ -1025,6 +1025,10 @@ test("broker and syslog validation mirror the firmware whitespace set and byte l
   assert.equal(await check(() => context.editMqtt(), "mqtts://broker.example:8883"), "");
   assert.equal(await check(() => context.editMqtt(), "MQTT://192.0.2.20:1883"), "");
   assert.equal(await check(() => context.editMqtt(), "MQTTS://broker.example:8883"), "");
+  assert.equal(await check(() => context.editMqtt(), "mqtts://user:p%40ss@[2001:db8::1]:8883"), "");
+  for (const bad of ["mqtt://broker/path:2883", "broker?port:2883", "broker#port:2883",
+                     "user:pw@:1883", "user@@host:1883", "2001:db8::1:1883", "[]:1883", "[::1:1883"])
+    assert.ok(await check(() => context.editMqtt(), bad), bad);
   for (const bad of ["ws://192.0.2.20:1883", "wss://broker.example:8883", "http://broker.example:80", "HTTP://broker.example:80", "://192.0.2.20:1883"]) {
     assert.equal(await check(() => context.editMqtt(), bad), "Unsupported scheme — use mqtt:// or mqtts://");
   }
@@ -4705,7 +4709,7 @@ test("an open dashboard follows an external check and resumes from a fresh statu
 });
 
 test("returning to a sleeping browser refreshes stale vehicle controls before a charge or wake request", async () => {
-  for (const [asleep, age, elapsed] of [[false, 2, 120000], [true, null, 120000], [false, 30, 1000], [false, 0, -1000]]) {
+  for (const [asleep, age, elapsed] of [[false, 2, 120000], [true, null, 120000], [false, 29, 1000], [false, 0, -1000]]) {
     const {context} = loadUi();
     let wall = 1000000, reads = 0;
     context.Date = {now: () => wall};
@@ -4714,7 +4718,7 @@ test("returning to a sleeping browser refreshes stale vehicle controls before a 
       ...(asleep ? {} : {vehicle: {status: "Stopped", soc: 40}, charge_age_s: age})};
     const commands = [];
     context.fetch = async url => {
-      if (url.startsWith("/status")) { reads++; return {ok: true, json: async () => frame}; }
+      if (url.startsWith("/status")) { reads++; return {ok: true, json: async () => ({...frame, charge_age_s: reads > 1 ? 0 : age})}; }
       commands.push(url.split("/").pop());
       return {ok: true, json: async () => ({response: {result: true}})};
     };
@@ -4726,4 +4730,73 @@ test("returning to a sleeping browser refreshes stale vehicle controls before a 
     await context.heroTap();
     assert.deepEqual(commands, [asleep ? "wake_up" : "charge_start"]);
   }
+});
+
+test("failed progress diagnostics keep firmware and settings locked until a full status confirms idle", async () => {
+  const {context, element} = loadUi();
+  const calls = [];
+  let busy = true;
+  context.fetch = async url => {
+    calls.push(url.split("?")[0]);
+    if (url === "/ota/status") return {ok: false, status: 404};
+    return {ok: true, json: async () => ({vin: "TESTVIN0000000001", paired: true, link: "asleep", ota: {busy}})};
+  };
+  for (let i = 0; i < 2; i++) {
+    await context.poll();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(context.isOtaBusy(), true);
+    assert.equal(element("fwCheckBtn").disabled, true);
+    assert.equal(element("mqttBtn").disabled, true);
+    await context.otaCheck();
+    assert.equal(calls.length, 2 * (i + 1), "only one status/progress pair per poll");
+  }
+  busy = false;
+  await context.poll();
+  assert.equal(context.isOtaBusy(), false);
+  assert.equal(element("fwCheckBtn").disabled, false);
+  assert.equal(element("mqttBtn").disabled, false);
+  assert.match(element("hicon").innerHTML, /Wake the car/);
+});
+
+test("a live charge sample on its last whole second is visible and waits for a fresher action", async () => {
+  const {context, element} = loadUi();
+  let age = 30;
+  const calls = [];
+  context.fetch = async url => {
+    calls.push(url.split("?")[0]);
+    return {ok: true, json: async () => ({vin: "TESTVIN0000000001", paired: true, link: "awake",
+      vehicle: {status: "Stopped", soc: 40}, charge_age_s: age})};
+  };
+  await context.poll();
+  assert.match(element("hicon").innerHTML, /disabled.*battery 40 %/);
+  await context.heroTap();
+  age = 29;
+  await context.toggleCharge();
+  assert.deepEqual(calls, ["/status", "/status"]);
+  assert.match(element("hicon").innerHTML, /Start charging/);
+});
+
+test("failed startup progress diagnostics retain the lock across a failed full poll until a legacy status arrives", async () => {
+  const {context, element} = loadUi();
+  let interval, finishStatus;
+  context.setInterval = (fn, delay) => { if (delay === 4000) interval = fn; };
+  context.fetch = async url => {
+    if (url === "/ota/status") return {ok: false, status: 404};
+    if (url.startsWith("/status")) return new Promise(resolve => { finishStatus = resolve; });
+    return {ok: true, json: async () => ({})};
+  };
+  context.boot();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(element("fwCheckBtn").disabled, true);
+  assert.equal(element("mqttBtn").disabled, true);
+  finishStatus({ok: false, status: 503});
+  await context.statusPoll;
+  assert.equal(context.isOtaBusy(), true);
+  const retry = interval();
+  finishStatus({ok: true, json: async () => ({vin: "TESTVIN0000000001", paired: true, link: "asleep"})});
+  await retry;
+  assert.equal(context.isOtaBusy(), false);
+  assert.equal(element("fwCheckBtn").disabled, false);
+  assert.equal(element("mqttBtn").disabled, false);
+  assert.match(element("hicon").innerHTML, /Wake the car/);
 });

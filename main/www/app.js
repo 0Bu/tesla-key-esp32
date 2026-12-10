@@ -207,22 +207,25 @@ function pauseVehicleStatus(){
 }
 function vehicleStatusUnavailable(){
   var elapsed=vehicleStatusAt==null?0:Date.now()-vehicleStatusAt;
-  var age=num(state && state.vehicle && state.charge_age_s)||0;
-  // Wall time also advances while a laptop sleeps. A clock step backwards needs a fresh poll.
+  var age=Math.max(0,num(state && state.vehicle && state.charge_age_s)||0);
+  // Reported age is in whole seconds; at 30 the next device tick can expire the sample.
+  // Wall time also advances while a laptop sleeps. Refresh after backwards clock changes.
   return feedStale || vehicleStatusNeedsPoll || isOtaFlowBusy() ||
-    elapsed<0 || elapsed>=Math.min(30000,(31-age)*1000);
+    elapsed<0 || elapsed>=(30-age)*1000;
 }
+function vehiclePollPaused(){ return isOtaFlowBusy() && otaPhase!=='status'; }
 function poll(){
   if(statusPoll) return statusPoll;
   // OTA has its own small progress response. Avoid a second full status tree during TLS,
   // and retain the existing in-flight promise so starts can wait for its complete body.
-  if(isOtaFlowBusy()) return Promise.resolve();
+  if(vehiclePollPaused()) return Promise.resolve();
   var pollEpoch=chargeRefreshEpoch, statusEpoch=vehicleStatusEpoch, startedAt=monotonicNow();
   var wallStart=Date.now();
   statusPoll=requestJsonWithTimeout('/status?ms='+wallStart,{cache:'no-store'},8000)
     .then(function(s){
-      if(statusEpoch!==vehicleStatusEpoch || isOtaFlowBusy()) return;
+      if(statusEpoch!==vehicleStatusEpoch || vehiclePollPaused()) return;
       if(s.ota && s.ota.busy===true){ observeOta(); return; }
+      if(otaPhase==='status') otaReset();
       feedOk=true; feedStale=false; vehicleStatusNeedsPoll=false; vehicleStatusAt=wallStart;
       if(chargeRefreshNeeded && pollEpoch===chargeRefreshEpoch && chargeSampleAfterReply(s,startedAt)){
         chargeRefreshNeeded=false;
@@ -233,7 +236,7 @@ function poll(){
       settleWakeToast();
     })
     .catch(function(){
-      if(statusEpoch!==vehicleStatusEpoch || isOtaFlowBusy()) return;
+      if(statusEpoch!==vehicleStatusEpoch || vehiclePollPaused()) return;
       feedOk=false; feedStale=true;
       if(state) render(state);
       var status=$("feedStatus");
@@ -1449,7 +1452,16 @@ function otaAfterStatusPoll(start){
     return start();
   });
 }
-function otaFail(message,changed){ if(changed){otaAvail=null;otaOffer=null;} otaReset(); if(typeof closeOtaModal === 'function') closeOtaModal(false); toast(message, 'err', 'ota'); if(typeof syncOtaUi === 'function') syncOtaUi(); }
+function otaFail(message,changed){
+  // When small progress diagnostics fail during an observed operation, allow the
+  // next periodic full status poll to resolve ownership while controls stay locked.
+  if(otaFlowToken && otaFlowToken.observing){ otaPhase='status'; clearTimeout(otaTimer); return; }
+  if(changed){ otaAvail=null; otaOffer=null; }
+  otaReset();
+  if(typeof closeOtaModal === 'function') closeOtaModal(false);
+  toast(message, 'err', 'ota');
+  if(typeof syncOtaUi === 'function') syncOtaUi();
+}
 function otaSchedule(fn,delay){
   if(!otaDeadline||Date.now()<otaDeadline){ otaTimer=setTimeout(fn,delay); return; }
   otaFail(otaPhase==='check'?'check timed out':'update timed out');
@@ -1967,7 +1979,7 @@ function otaProgress(o){
   else if(o.state==='checking'){ otaSchedule(otaPoll,1000); }
   else { otaFail('update entered an unexpected state'); }
 }
-function resumeOta(){
+function resumeOta(startup){
   return otaStatus().then(function(o){
     if(o&&(o.state==='downloading'||o.state==='done')){
       otaBusy=true;
@@ -1978,7 +1990,7 @@ function resumeOta(){
     } else if(o.state==='checking'||o.busy===true){
       return observeOta();
     }
-  }).catch(function(){});
+  }).catch(function(){ if(startup && !otaPhase) otaPhase='status'; });
 }
 var OTA_REBOOT_TIMEOUT_MS=90000;
 var OTA_VERIFY_TIMEOUT_MS=180000;
@@ -2120,7 +2132,7 @@ function boot(){
   requestJson('/set_time',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ms:Date.now()})}).catch(function(){});
   otaBusy=true;
   syncOtaUi();
-  resumeOta().then(function(){
+  resumeOta(true).then(function(){
     if(!otaPhase){ otaBusy=false; syncOtaUi(); }
     poll(); setInterval(poll,4000);
   });

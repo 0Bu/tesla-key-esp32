@@ -6951,7 +6951,13 @@ static void test_mqtt_uri() {
     CHECK(tk::mqtt_broker_is_plausible("MQTT://broker.example:1883"));
     CHECK(tk::mqtt_broker_is_plausible("mqtts://broker.example:8883"));
     CHECK(tk::mqtt_broker_is_plausible("MQTTS://broker.example:8883"));
-    CHECK(tk::mqtt_broker_is_plausible("user:pw@broker.example:1883"));   // last colon is the port
+    CHECK(tk::mqtt_broker_is_plausible("user:pw@broker.example:1883"));
+    CHECK(tk::mqtt_broker_is_plausible("mqtts://user:p%40ss@[2001:db8::1]:8883"));
+    for (const char* value : {"mqtt://broker/path:2883", "broker?port:2883",
+                              "broker#port:2883", "user:pw@:1883", "user@@host:1883",
+                              "2001:db8::1:1883", "[]:1883", "[::1:1883"}) {
+        CHECK(!tk::mqtt_broker_is_plausible(value));
+    }
     CHECK(!tk::mqtt_broker_is_plausible("ws://broker.example:1883"));
     CHECK(!tk::mqtt_broker_is_plausible("wss://broker.example:8883"));
     CHECK(!tk::mqtt_broker_is_plausible("http://broker.example:1883"));

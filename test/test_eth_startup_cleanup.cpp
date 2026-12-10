@@ -47,7 +47,18 @@ static esp_eth_netif_glue_handle_t s_eth_glue;
 static esp_netif_t* s_eth_netif;
 static EventGroupHandle_t s_eth_events;
 static std::atomic<bool> s_eth_link{true};
+static std::atomic<bool> s_eth_lease{false};
 static std::atomic<bool> s_eth_started{false};
+using EventBits_t = unsigned;
+static constexpr unsigned ETH_GOT_IP_BIT = 1, pdFALSE = 0;
+static constexpr int kEthLinkGraceMs = 4000, kEthLinkPollMs = 100;
+static constexpr int CONFIG_TESLA_ETH_WAIT_S = 20, kEthLeaseLinkedCapFactor = 3;
+#define pdMS_TO_TICKS(ms) (ms)
+static bool reported_lease, lease_on_resume;
+static EventBits_t xEventGroupWaitBits(EventGroupHandle_t, unsigned, unsigned, unsigned, int) {
+    s_eth_lease.store(lease_on_resume);
+    return reported_lease ? ETH_GOT_IP_BIT : 0;
+}
 enum class NetLink { Eth };
 static constexpr int IP_EVENT = 1, IP_EVENT_ETH_GOT_IP = 2, IP_EVENT_ETH_LOST_IP = 4, ETH_EVENT = 3, ESP_EVENT_ANY_ID = -1;
 static void eth_event_handler(void*, int, int, void*) {}
@@ -140,6 +151,8 @@ static bool eth_release_spi_bus() {
 struct Fatal { const char* component; };
 [[noreturn]] static void boot_fatal(const char* component) { throw Fatal{component}; }
 #define ESP_LOGE(...) ((void)0)
+#define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
 #include "eth_startup_adapter.generated.hpp"
 #undef ESP_LOGE
 
@@ -288,6 +301,13 @@ static void actual_callers_park_on_retention() {
     CHECK(!eth_startup_fallback(r) && !model.spi_up);
 }
 int main() {
+    for (bool wake_bit : {false, true}) {
+        for (bool current_lease : {false, true}) {
+            s_eth_link.store(true); s_eth_lease.store(false);
+            reported_lease = wake_bit; lease_on_resume = current_lease;
+            CHECK(actual_wait_for_ethernet() == current_lease);
+        }
+    }
     activated_graph_is_retained();
     passive_acquisition_prefixes_unwind();
     passive_failures_retain_the_dependent_tail();

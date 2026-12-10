@@ -3943,6 +3943,9 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
         raise AssertionError("WiFi proof and Ethernet-disconnect/lost-IP fallback must remain transport-specific")
     if "if (s_eth_lease.load()) { s_eth_last_loss_s.store(static_cast<uint32_t>(esp_timer_get_time() / 1000000)); s_last_disco_reason.store(0); } s_eth_lease.store(false);" not in link_down_code:
         raise AssertionError("Ethernet lease loss must record loss time and clear stale WiFi disconnect reasons before clearing the lease")
+    require_before("an interrupted boot trial hands its fresh recovery window to the supervisor",
+                   wifi[wifi.index("tk::RollbackWatch watch{};"):], "if (net_ever_up())",
+                   "tk::rollback_step_for_link(")
     if not re.search(r"else \{ esp_wifi_connect\(\); s_retry_num\+\+;", event):
         raise AssertionError("remaining boot retries must be accounted for independently of portal scheduling")
     # First-time setup stays terminal; the stored-credential portal returns only through the

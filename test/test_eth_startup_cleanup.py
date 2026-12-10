@@ -83,7 +83,10 @@ def main() -> None:
             else:
                 raise AssertionError("changed actual W5500 source bypassed reviewed model admission")
         run_case(directory, source, "positive", False)
-        for label, mutant in (("activated-quarantine-omitted", no_quarantine),
+        stale_lease = replace_once(source, "if (s_eth_lease.load()) {\n        ESP_LOGI(TAG, \"Ethernet up",
+                                   "if (bits & ETH_GOT_IP_BIT) {\n        ESP_LOGI(TAG, \"Ethernet up")
+        for label, mutant in (("stale-wired-lease", stale_lease),
+                              ("activated-quarantine-omitted", no_quarantine),
                               ("old-netif-before-driver-order", reordered),
                               ("uninstall-failure-continues", unconfirmed_uninstall),
                               ("mac-failure-continues", unconfirmed_mac)):
@@ -121,7 +124,7 @@ def main() -> None:
             expected = 42 if negative else 0
             if result.returncode != expected or (negative and "Portal CHECK" not in result.stderr):
                 raise AssertionError(label + " did not reach its runtime oracle:\n" + result.stderr[-3000:])
-    print("Ethernet actual cleanup: PASS (2 positives, 4 executable safety controls, 3 pin controls; passive SDK model only)")
+    print("Ethernet lease and cleanup: PASS (2 positives, 5 executable safety controls, 3 pin controls; passive SDK model only)")
     print("Portal actual wait/cleanup: PASS (2 positives, 3 executable safety controls; passive SDK/clock model only)")
 
 
