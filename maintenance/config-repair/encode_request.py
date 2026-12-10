@@ -2,9 +2,11 @@
 """Encode a private one-boot request offline; never opens USB, a device or the network."""
 from __future__ import annotations
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import sys
@@ -67,7 +69,9 @@ def service_target(value, *, mqtt):
     if mqtt:
         if any(c in authority for c in b'/?#') or authority.count(b'@') > 1:
             raise ValueError('invalid MQTT authority')
-        authority = authority.rsplit(b'@', 1)[-1]
+        userinfo, _, authority = authority.rpartition(b'@')
+        if re.search(rb"[^a-zA-Z0-9._!~*'();:&=+$,%\-]|%(?![0-9a-fA-F]{2})", userinfo):
+            raise ValueError('invalid MQTT credentials')
     host, separator, port = authority.rpartition(b':')
     if not separator and not mqtt:
         host = authority
@@ -75,8 +79,12 @@ def service_target(value, *, mqtt):
         raise ValueError('invalid service host or port')
     if mqtt:
         bracketed = host.startswith(b'[') and host.endswith(b']')
-        address = host[1:-1] if bracketed else host
-        if not address or any(c in address for c in (b'[]' if bracketed else b':[]')):
+        if bracketed:
+            address, scoped, zone = host[1:-1].partition(b'%')
+            if scoped and not re.fullmatch(rb'[A-Za-z0-9._~%\-]+', zone):
+                raise ValueError('invalid MQTT IPv6 zone')
+            ipaddress.IPv6Address(address.decode('ascii'))
+        elif not re.fullmatch(rb'[A-Za-z0-9.-]+', host):
             raise ValueError('invalid MQTT host')
     if not mqtt and (b'/' in host or b':' in host):
         raise ValueError('invalid syslog host')

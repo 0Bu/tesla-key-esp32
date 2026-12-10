@@ -40,6 +40,71 @@ inline std::string mqtt_trim(const std::string& in) {
     return in.substr(s, e - s + 1);
 }
 
+inline bool mqtt_ascii_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+// The SDK's strict authority grammar permits different punctuation in host, zone and userinfo.
+inline bool mqtt_authority_chars(std::string_view value, std::string_view punctuation) {
+    for (char c : value) {
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) continue;
+        if (punctuation.find(c) == punctuation.npos) return false;
+    }
+    return true;
+}
+
+// A dotted IPv4 tail occupies the last two groups of an IPv6 literal.
+inline bool mqtt_ipv4_tail(std::string_view tail) {
+    for (unsigned part = 0; part < 4; ++part) {
+        const auto dot = tail.find('.');
+        if ((dot == tail.npos) != (part == 3)) return false;
+        const auto digits = tail.substr(0, dot);
+        if (digits.empty() || digits.size() > 3 || (digits.size() > 1 && digits[0] == '0')) return false;
+        unsigned value = 0;
+        for (char c : digits) {
+            if (c < '0' || c > '9') return false;
+            value = value * 10 + (c - '0');
+        }
+        if (value > 255) return false;
+        if (part != 3) tail.remove_prefix(dot + 1);
+    }
+    return true;
+}
+
+// Keep the syntax check available in IPv4-only firmware and in the offline repair image.
+inline bool mqtt_ipv6_literal(std::string_view host) {
+    const auto zone = host.find('%');
+    if (zone != host.npos) {
+        const auto id = host.substr(zone + 1);
+        if (id.empty() || !mqtt_authority_chars(id, "-._~%")) return false;
+        host = host.substr(0, zone);
+    }
+    bool compressed = host.substr(0, 2) == "::";
+    if (compressed) host.remove_prefix(2);
+    unsigned groups = 0;
+    while (!host.empty()) {
+        const auto end = host.find(':');
+        const auto group = host.substr(0, end);
+        if (end == host.npos && group.find('.') != group.npos) {
+            if (!mqtt_ipv4_tail(group)) return false;
+            groups += 2;
+            break;
+        }
+        if (group.empty() || group.size() > 4) return false;
+        for (char c : group) if (!mqtt_ascii_hex(c)) return false;
+        ++groups;
+        if (end == host.npos) break;
+        host.remove_prefix(end + 1);
+        if (host.empty()) return false;  // trailing single colon
+        if (host.front() == ':') {
+            if (compressed) return false;
+            compressed = true;
+            host.remove_prefix(1);
+        }
+    }
+    return compressed ? groups < 8 : groups == 8;
+}
+
 // Is this a broker value we are willing to store? Empty is fine (it DISABLES MQTT); otherwise it
 // must be host:port — a non-empty host, a ':' separator, and a numeric port in 1..65535. An
 // optional "mqtt://" or "mqtts://" scheme prefix (case-insensitive) is tolerated, and so is
@@ -58,20 +123,30 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
     }
     if (authority.find_first_of("/?#") != std::string_view::npos) return false;
     const auto at = authority.find('@');
-    if (at != std::string_view::npos) authority.remove_prefix(at + 1);
+    if (at != authority.npos) {
+        const auto userinfo = authority.substr(0, at);
+        if (!mqtt_authority_chars(userinfo, "-_.!~*'();:&=+$,%")) return false;
+        for (auto i = userinfo.find('%'); i != userinfo.npos; i = userinfo.find('%', i + 3)) {
+            if (i + 2 >= userinfo.size() || !mqtt_ascii_hex(userinfo[i + 1]) ||
+                !mqtt_ascii_hex(userinfo[i + 2])) return false;
+        }
+        authority.remove_prefix(at + 1);
+    }
     if (authority.find('@') != std::string_view::npos) return false;
     const size_t colon = authority.rfind(':');
     if (colon == std::string_view::npos || colon == 0) return false;
     auto host = authority.substr(0, colon);
     const bool bracketed = host.front() == '[' && host.back() == ']';
-    if (bracketed) host = host.substr(1, host.size() - 2);
-    if (host.empty() || host.find_first_of(bracketed ? "[]" : ":[]") != std::string_view::npos)
-        return false;
+    if (bracketed) {
+        if (!mqtt_ipv6_literal(host.substr(1, host.size() - 2))) return false;
+    } else if (!mqtt_authority_chars(host, ".-")) return false;
     const auto port = authority.substr(colon + 1);
     if (port.empty() || port.size() > 5) return false;
-    for (char c : port) if (c < '0' || c > '9') return false;
     unsigned p = 0;
-    for (char c : port) p = p * 10u + static_cast<unsigned>(c - '0');
+    for (char c : port) {
+        if (c < '0' || c > '9') return false;
+        p = p * 10u + static_cast<unsigned>(c - '0');
+    }
     return p >= 1 && p <= 65535;
 }
 
