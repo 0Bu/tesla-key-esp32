@@ -54,21 +54,19 @@ inline bool mqtt_authority_chars(std::string_view value, std::string_view punctu
 }
 
 // A dotted IPv4 tail occupies the last two groups of an IPv6 literal.
-inline bool mqtt_ipv4_tail(std::string_view tail) {
+inline bool mqtt_ipv4_tail(const char* p, const char* end) {
     for (unsigned part = 0; part < 4; ++part) {
-        const auto dot = tail.find('.');
-        if ((dot == tail.npos) != (part == 3)) return false;
-        const auto digits = tail.substr(0, dot);
-        if (digits.empty() || digits.size() > 3 || (digits.size() > 1 && digits[0] == '0')) return false;
-        unsigned value = 0;
-        for (char c : digits) {
-            if (c < '0' || c > '9') return false;
-            value = value * 10 + (c - '0');
+        const char* start = p;
+        unsigned octet = 0;
+        while (p != end && *p >= '0' && *p <= '9') {
+            octet = octet * 10 + (*p++ - '0');
+            if (octet > 255) return false;
         }
-        if (value > 255) return false;
-        if (part != 3) tail.remove_prefix(dot + 1);
+        if (p == start || (p - start > 1 && *start == '0')) return false;
+        if (p == end) return part == 3;
+        if (*p++ != '.') return false;
     }
-    return true;
+    return false;
 }
 
 // Keep the syntax check available in IPv4-only firmware and in the offline repair image.
@@ -79,27 +77,27 @@ inline bool mqtt_ipv6_literal(std::string_view host) {
         if (id.empty() || !mqtt_authority_chars(id, "-._~%")) return false;
         host = host.substr(0, zone);
     }
-    bool compressed = host.substr(0, 2) == "::";
-    if (compressed) host.remove_prefix(2);
+    const char* p = host.data();
+    const char* end = p + host.size();
+    bool compressed = host.size() >= 2 && p[0] == ':' && p[1] == ':';
+    if (compressed) p += 2;
     unsigned groups = 0;
-    while (!host.empty()) {
-        const auto end = host.find(':');
-        const auto group = host.substr(0, end);
-        if (end == host.npos && group.find('.') != group.npos) {
-            if (!mqtt_ipv4_tail(group)) return false;
+    while (p != end) {
+        const char* start = p;
+        while (p != end && mqtt_ascii_hex(*p)) ++p;
+        if (p != end && *p == '.') {
+            if (!mqtt_ipv4_tail(start, end)) return false;
             groups += 2;
             break;
         }
-        if (group.empty() || group.size() > 4) return false;
-        for (char c : group) if (!mqtt_ascii_hex(c)) return false;
+        if (p == start || p - start > 4) return false;
         ++groups;
-        if (end == host.npos) break;
-        host.remove_prefix(end + 1);
-        if (host.empty()) return false;  // trailing single colon
-        if (host.front() == ':') {
+        if (p == end) break;
+        if (*p++ != ':' || p == end) return false;  // trailing single colon
+        if (*p == ':') {
             if (compressed) return false;
             compressed = true;
-            host.remove_prefix(1);
+            ++p;
         }
     }
     return compressed ? groups < 8 : groups == 8;
@@ -112,16 +110,17 @@ inline bool mqtt_ipv6_literal(std::string_view host) {
 inline bool mqtt_broker_is_plausible(const std::string& broker) {
     if (broker.empty()) return true;                  // empty = disable
     if (broker.size() > kServiceTargetInputMaxBytes) return false;
-    if (broker.find_first_of(" \t\r\n") != std::string::npos) return false;
 
     std::string_view authority = broker;
     const size_t scheme = authority.find("://");
     if (scheme != std::string::npos) {
-        const std::string s = mqtt_ascii_lower(authority.substr(0, scheme));
-        if (s != "mqtt" && s != "mqtts") return false;
+        if (scheme != 4 && scheme != 5) return false;
+        // ASCII upper- and lowercase letters differ by bit 0x20. Compare in place.
+        for (size_t i = 0; i < scheme; ++i) {
+            if ((authority[i] | 0x20) != "mqtts"[i]) return false;
+        }
         authority.remove_prefix(scheme + 3);
     }
-    if (authority.find_first_of("/?#") != std::string_view::npos) return false;
     const auto at = authority.find('@');
     if (at != authority.npos) {
         const auto userinfo = authority.substr(0, at);
@@ -134,7 +133,6 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
         }
         authority.remove_prefix(at + 1);
     }
-    if (authority.find('@') != std::string_view::npos) return false;
     const size_t colon = authority.rfind(':');
     if (colon == std::string_view::npos || colon == 0) return false;
     auto host = authority.substr(0, colon);
