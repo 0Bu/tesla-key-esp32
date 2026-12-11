@@ -997,6 +997,38 @@ test("editVin, editMqtt, editSyslog render server reason on HTTP 4xx/5xx", async
 });
 
 
+test("service target dialogs only strip the firmware's four ASCII whitespace characters", async () => {
+  const { context, element } = loadUi();
+  context.state = { mqtt: { broker: "saved.example:1883" }, syslog: { host: "saved.example:514" } };
+  const requests = [];
+  context.fetch = async (path, options) => {
+    requests.push([path, JSON.parse(options.body)]);
+    return { ok: true, status: 200, json: async () => ({ response: { result: true, reason: "unchanged" } }) };
+  };
+  for (const [open, path, key, target] of [
+    [() => context.editMqtt(), "/set_mqtt", "broker", "new.example:1883"],
+    [() => context.editSyslog(), "/set_syslog", "server", "new.example:514"]
+  ]) {
+    for (const input of ["\u00a0", "\u2003", "\ufeff", "\v", "\f", " \u00a0\t", `\u00a0${target}`, `${target}\u2003`]) {
+      const done = open();
+      element("askInput").value = input;
+      context.askSubmit();
+      assert.equal(element("askOk").disabled, true, JSON.stringify(input));
+      assert.equal(element("askModal").classList.contains("hide"), false);
+      context.askClose(null);
+      await done;
+      assert.deepEqual(requests, []);
+    }
+    for (const [input, expected] of [[` \t${target}\r\n`, target], ["", ""], [" \t\r\n", ""]]) {
+      const done = open();
+      element("askInput").value = input;
+      context.askSubmit();
+      await done;
+      assert.deepEqual(requests.splice(0), [[path, { [key]: expected }]]);
+    }
+  }
+});
+
 test("broker and syslog validation mirror the firmware whitespace set and byte length", async () => {
   const { context, element } = loadUi();
   const check = async (open, value) => {

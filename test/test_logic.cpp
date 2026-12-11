@@ -716,6 +716,12 @@ static void test_syslog_policy() {
     // malformed one, or one carrying whitespace, is rejected.
     CHECK(tk::syslog_target_is_plausible(""));
     CHECK(tk::syslog_target_is_plausible("192.0.2.1:514"));
+    CHECK(tk::syslog_target_is_plausible(u8"bücher.example:514"));
+    for (const char* address : {u8"\u00a0", u8"log\u2003name:514", u8"\ufefflogger",
+                                u8"logger\u3000", "log\vname", "log\fname"}) {
+        CHECK(!tk::syslog_target_is_plausible(address));
+        CHECK(tk::syslog_target_parse(address, host, port));  // existing stored target
+    }
     CHECK(!tk::syslog_target_is_plausible("192.0.2.1:abc"));
     CHECK(!tk::syslog_target_is_plausible("192.0.2.1: 514"));
     CHECK(!tk::syslog_target_is_plausible(std::string(200, 'a') + ":514"));
@@ -2359,14 +2365,24 @@ static void test_charge_control() {
     // Tesla's actionStatus=OK is not sufficient. Only a fresh ChargeState with the
     // requested effective charging_amps value verifies the command.
     CHECK(tk::verify_charging_amps(8, true, true, 8) == ChargingAmpsReadback::Verified);
+    CHECK(tk::verify_charging_amps(0, true, true, 0) == ChargingAmpsReadback::Verified);
+    CHECK(tk::verify_charging_amps(8, true, true, 0) == ChargingAmpsReadback::Mismatch);
     CHECK(tk::verify_charging_amps(8, true, true, 16) == ChargingAmpsReadback::Mismatch);
     CHECK(tk::verify_charging_amps(8, true, false, 0) == ChargingAmpsReadback::Missing);
     CHECK(tk::verify_charging_amps(8, false, true, 8) == ChargingAmpsReadback::Missing);
 
-    tk::ChargingAmpsVerificationState state{};
-    tk::note_charging_amps_readback(state, ChargingAmpsReadback::Mismatch, 12);
-    tk::note_charging_amps_readback(state, ChargingAmpsReadback::Missing, 0);
-    CHECK(state.saw_mismatch && state.mismatch_amps == 12);
+    auto verify_pair = [](int first, int second) {
+        tk::ChargingAmpsVerificationState state{};
+        for (int applied : {first, second}) {
+            const auto readback = tk::verify_charging_amps(8, true, true, applied);
+            tk::note_charging_amps_readback(state, readback, applied);
+        }
+        return state;
+    };
+    CHECK(tk::verify_charging_amps(8, true, true, -1) == ChargingAmpsReadback::Missing);
+    CHECK(!verify_pair(-1, -1).saw_mismatch);
+    const auto mismatch = verify_pair(12, -1);
+    CHECK(mismatch.saw_mismatch && mismatch.mismatch_amps == 12);
 }
 
 // ─── /status field contract (logic/status_model.hpp <- http_status.cpp) ──────────

@@ -111,8 +111,9 @@ class Exchange(unittest.TestCase):
               'u%:pw@broker:1', 'u%2:pw@broker:1', 'user:p%G0@broker:1',
               'u%00ser:pass@broker:1', 'user:pa%00ss@broker:1',
               'host_name:1', 'bücher.example:1', 'u|ser:pass@broker:1')),
-            ('syslog_uri', ('', 'logger', 'logger:65535'),
-             ('logger:', 'logger:65536', 'log/path', 'udp://logger:514', 'a:b:514')),
+            ('syslog_uri', ('', 'logger', 'logger:65535', 'bücher.example:514'),
+             ('logger:', 'logger:65536', 'log/path', 'udp://logger:514', 'a:b:514',
+              '\u00a0', 'log\u2003name:514', '\ufefflogger', 'logger\u3000', 'log\vname')),
         ):
             for value in good:
                 with self.subTest(key=key, value=value):
