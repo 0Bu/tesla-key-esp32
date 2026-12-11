@@ -77,12 +77,45 @@ export BOOTLOADER=boot.bin PARTITION_TABLE=table.bin BOOT_OFFSET=0x0
 TARGET=esp32s3 PORT=/dev/cu.EXPLICIT_TEST APP=app.bin
 esptool() { printf '%s\\n' "$*"; }
 """
-    for recipe_block, reset_args in zip(recipes, ("", "--before no-reset --after no-reset "), strict=True):
+    manual = "--before no-reset --after no-reset"
+    modes = [("--after no-reset", "--before no-reset --after hard-reset"), (manual, manual)]
+    for recipe_block, (write, activate) in zip(recipes, modes, strict=True):
         result = subprocess.run(["bash", "-c", prefix + scrub + recipe_block],
                                 capture_output=True, text=True, timeout=10)
-        port_args = f"--chip esp32s3 -p /dev/cu.EXPLICIT_TEST {reset_args}"
-        expected = [f"{port_args}write_flash 0x20000 app.bin", f"{port_args}erase_region 0xf000 0x2000"]
+        port_args = "--chip esp32s3 -p /dev/cu.EXPLICIT_TEST"
+        expected = [f"{port_args} {write} write_flash 0x20000 app.bin",
+                    f"{port_args} {activate} erase_region 0xf000 0x2000"]
         assert result.returncode == 0 and result.stdout.splitlines() == expected, result
+
+
+def check_ship_reset() -> None:
+    source = (ROOT / ".agents/skills/ship/SKILL.md").read_text()
+    [block] = [b for b in re.findall(r"```bash\n(.*?)```", source, re.S) if "DELIVERY=usb" in b]
+    prefix = r"""
+PORT=/dev/null TARGET=esp32s3 FAMILY=ESP32-S3 VERSION=1.2.3 APP=app.bin BOOT_IMAGE=boot.bin
+python3() { return 0; }
+esptool() {
+  case "$*" in
+    image-info*) printf 'Detected image type: ESP32-S3\nApp version: 1.2.3\n' ;;
+    *chip-id*) echo 'Chip type: ESP32-S3' ;;
+    *write_flash*) echo "$*"; [ "$FAIL_WRITE" = 0 ] ;;
+    *erase_region*) echo "$*" ;;
+    *) return 1 ;;
+  esac
+}
+"""
+    for manual in (0, 1):
+        for fail in (0, 1):
+            script = f"NO_AUTO_RESET={manual} FAIL_WRITE={fail}\n" + prefix + block
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+            write = "--before no-reset --after no-reset" if manual else "--after no-reset"
+            reset = "no-reset" if manual else "hard-reset"
+            port = "--chip esp32s3 -p /dev/null"
+            expected = [f"{port} {write} write_flash 0x20000 app.bin"]
+            if not fail:
+                expected.append(f"{port} --before no-reset --after {reset} erase_region 0xf000 0x2000")
+            assert (result.returncode != 0) == bool(fail), result
+            assert result.stdout.splitlines()[2:] == expected, result
 
 
 def check_local_port(block: str) -> None:
@@ -207,6 +240,7 @@ def main() -> None:
     write_sections = recovery.split("**s3 / c3 / c6 / classic esp32**", 1)[1].split("\n## 4.", 1)[0]
     recovery_writes = re.findall(r"```bash\n(.*?)```", write_sections, re.S)
     check_recovery_scope(scrub, recovery_writes)
+    check_ship_reset()
     try:
         check_recovery_scope("", recovery_writes)
     except AssertionError:

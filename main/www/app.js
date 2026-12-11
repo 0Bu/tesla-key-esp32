@@ -981,7 +981,7 @@ function askClose(value){
   askValidateFn=null;
   var err=$("askErr"), inp=$("askInput"), ok=$("askOk");
   if(err){ err.textContent=''; err.classList.add('hide'); }
-  if(inp){ inp.classList.remove('invalid'); if(inp.removeAttribute) inp.removeAttribute('aria-invalid'); }
+  if(inp){ inp.value=''; inp.classList.remove('invalid'); if(inp.removeAttribute) inp.removeAttribute('aria-invalid'); }
   if(ok) ok.disabled=false;
   var r=askResolve; askResolve=null;
   var back=askReturnFocus; askReturnFocus=null;
@@ -1193,7 +1193,7 @@ function editSyslog(){
     validate:function(x){
       var v=trimServiceTarget(x);
       if(!v) return null;
-      if(/\s/.test(v)) return 'Invalid server — spaces not allowed';
+      if(/[\s\x00-\x1f\x7f]/.test(v)) return 'Invalid server — spaces and control characters not allowed';
       if(utf8Len(v)>64) return 'Server too long (max 64 bytes)';
       if(v.indexOf('://')>=0) return 'Invalid server — no scheme allowed';
       if(v.indexOf('/')>=0) return 'Invalid server — path not allowed';

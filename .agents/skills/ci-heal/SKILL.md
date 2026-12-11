@@ -92,7 +92,7 @@ flowchart TD
 
 1. **Detect PR Context**:
    ```bash
-   gh pr view --repo github.com/0Bu/tesla-key-esp32 --json number,headRefName,headRefOid
+   gh pr view --repo github.com/0Bu/tesla-key-esp32 "$(git branch --show-current)" --json number,headRefName,headRefOid
    ```
    The current branch (`git rev-parse --abbrev-ref HEAD`) must be the PR's `headRefName`; the
    script refuses otherwise.

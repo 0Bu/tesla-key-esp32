@@ -9,8 +9,8 @@
 # version without claiming release identity.
 set -euo pipefail
 
-STABLE_TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-VERSION_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+# Match the nine-digit arithmetic bound in next-version.sh, including on tag reuse.
+VERSION_RE='^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
 MAX_VERSION_BYTES=31
 
 valid_stable_version() {
@@ -20,7 +20,7 @@ valid_stable_version() {
 
 valid_stable_tag() {
   local tag="$1"
-  [[ "$tag" =~ $STABLE_TAG_RE ]] && (( ${#tag} - 1 <= MAX_VERSION_BYTES ))
+  [[ "$tag" == v* ]] && valid_stable_version "${tag#v}"
 }
 
 validate_sha() {
@@ -58,11 +58,11 @@ fetch_current_main() {
 }
 
 latest_valid_tag() {
-  local repo_root="$1" tag rows=""
+  local tag_rows="$1" tag rows=""
   while IFS= read -r tag; do
     valid_stable_tag "$tag" || continue
     rows+="${rows:+$'\n'}$tag"
-  done < <(git -C "$repo_root" tag -l 'v*')
+  done <<< "$tag_rows"
   [[ -n "$rows" ]] || return 0
   printf '%s\n' "$rows" | sort -V | tail -n1
 }
@@ -159,8 +159,8 @@ select_version() {
   local -a matching=()
 
   validate_current_main "$repo_root" "$source_sha" "$current_main_sha" || return
-  latest_tag="$(latest_valid_tag "$repo_root")" || return
   tag_rows="$(git -C "$repo_root" tag -l 'v*')" || return
+  latest_tag="$(latest_valid_tag "$tag_rows")" || return
   while IFS= read -r tag; do
     valid_stable_tag "$tag" || continue
     resolved="$(git -C "$repo_root" rev-parse "${tag}^{commit}")" || return
@@ -208,8 +208,8 @@ require_current_release() {
     echo "invalid or overlong release version: $version" >&2; return 2;
   }
   tag="v$version"
-  latest_tag="$(latest_valid_tag "$repo_root")" || return
   tag_rows="$(git -C "$repo_root" tag -l 'v*')" || return
+  latest_tag="$(latest_valid_tag "$tag_rows")" || return
   while IFS= read -r candidate; do
     valid_stable_tag "$candidate" || continue
     resolved="$(git -C "$repo_root" rev-parse "${candidate}^{commit}")" || return
@@ -362,6 +362,7 @@ self_test() {
     echo "overlong release fixture is not overlong" >&2; return 1;
   }
   git -C "$tmp" tag "v$overlong_version" "$sha_b"
+  git -C "$tmp" tag v1000000000.0.0 "$sha_b"
   got="$(select_version "$tmp" "$sha_b" "$sha_b")"
   [[ "$got" == 1.2.1 ]] || {
     echo "overlong stable tag changed same-SHA selection: $got" >&2; return 1;

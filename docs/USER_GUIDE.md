@@ -48,7 +48,7 @@ python3 provision.py --url 'http://<ESP32-IP>' --mode lan \
   --vin-only --vin '<VIN>' --confirm-vin-change
 ```
 
-- SSID must be 1–32 UTF-8 bytes. Use an 8–63-byte UTF-8 WPA2/WPA3 passphrase or 64 ASCII hex digits for a raw PSK.
+- SSID and password must not contain NUL bytes. SSID must be 1–32 UTF-8 bytes. Use an 8–63-byte UTF-8 WPA2/WPA3 passphrase or 64 ASCII hex digits for a raw PSK.
 - For open WiFi, leave the password blank in the setup portal or LAN API. Use `--open-network` with
   `provision.py`.
 - For low-level recovery, verify a complete NVS backup before writing to `0x9000`.
