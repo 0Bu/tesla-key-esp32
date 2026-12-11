@@ -60,7 +60,7 @@ bump_stable_patch() {
 
 next_release_version() {
   local repo_root="$1" level="${2:-patch}" base base_normalized tag version core candidate result
-  local -a candidates=()
+  local -a candidates=() stable=()
   local tag_rows identifier
   local -a identifiers
   base="$(tr -d '[:space:]' < "$repo_root/version.txt")" || return
@@ -84,10 +84,22 @@ next_release_version() {
       done
       candidate="$(normalize_core "$core")" || continue
     else
-      candidate="$(bump_version "$core" "$level")" || continue
+      normalize_core "$core" >/dev/null || continue
+      stable+=("$core")
+      continue
     fi
     candidates+=("$candidate")
   done <<< "$tag_rows"
+
+  # Bump only the newest stable core. An older exhausted patch series is irrelevant.
+  if ((${#stable[@]})); then
+    core="$(printf '%s\n' "${stable[@]}" | sort -V | tail -n1)" || return 2
+    candidate="$(bump_version "$core" "$level")" || {
+      echo "cannot increment $level for v$core within the supported range" >&2
+      return 2
+    }
+    candidates+=("$candidate")
+  fi
 
   result="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n1)" || return
   [[ "$result" =~ $CORE_RE ]] || {
@@ -184,6 +196,14 @@ self_test() {
     return 1
   fi
 
+  git -C "$tmp/rc-only" tag v1.2.999999999
+  if next_release_version "$tmp/rc-only" >/dev/null 2>&1; then
+    echo "patch overflow silently fell back to the floor" >&2
+    return 1
+  fi
+
+  self_test_case "$tmp" exhausted-older 2.0.1 1.2.0 v1.2.999999999 v2.0.0
+
   # Dev version fails closed when latest tag is not an ancestor of HEAD
   git -C "$tmp/current-stable" checkout -qb side-branch
   echo "side" > "$tmp/current-stable/side.txt"
@@ -200,7 +220,7 @@ self_test() {
   local self_script
   self_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/next-version.sh"
   local invalid
-  for invalid in "" 1000000000.0.0; do
+  for invalid in "" 1000000001.0.0; do
     if (cd "$tmp/current-stable" && "$self_script" --exact "$invalid" >/dev/null 2>&1); then
       echo "invalid exact version was accepted" >&2
       return 1

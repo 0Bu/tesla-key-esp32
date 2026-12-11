@@ -9,8 +9,8 @@
 # version without claiming release identity.
 set -euo pipefail
 
-STABLE_TAG_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-VERSION_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+# Match the nine-digit arithmetic bound in next-version.sh, including on tag reuse.
+VERSION_RE='^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$'
 MAX_VERSION_BYTES=31
 
 valid_stable_version() {
@@ -20,7 +20,7 @@ valid_stable_version() {
 
 valid_stable_tag() {
   local tag="$1"
-  [[ "$tag" =~ $STABLE_TAG_RE ]] && (( ${#tag} - 1 <= MAX_VERSION_BYTES ))
+  [[ "$tag" == v* ]] && valid_stable_version "${tag#v}"
 }
 
 validate_sha() {
@@ -362,6 +362,7 @@ self_test() {
     echo "overlong release fixture is not overlong" >&2; return 1;
   }
   git -C "$tmp" tag "v$overlong_version" "$sha_b"
+  git -C "$tmp" tag v1000000000.0.0 "$sha_b"
   got="$(select_version "$tmp" "$sha_b" "$sha_b")"
   [[ "$got" == 1.2.1 ]] || {
     echo "overlong stable tag changed same-SHA selection: $got" >&2; return 1;
