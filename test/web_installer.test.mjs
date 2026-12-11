@@ -749,6 +749,58 @@ test("probe and install refuse a detected flash below 4 MB before downloading or
   }
 });
 
+test("a timed-out inspection cannot acknowledge late data on a handed-off port", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fake = fakeEsptool();
+  const port = openPort();
+  const reply = deferred();
+  const started = deferred();
+  let acknowledgement;
+  fake.Transport.prototype.write = async () => { fake.calls.push("late write"); };
+  fake.Loader.prototype.readFlash = function readFlash() {
+    acknowledgement = reply.promise.then(() => this.options.transport.write(new Uint8Array(4)));
+    started.resolve();
+    return acknowledgement;
+  };
+  const probing = probeDevice({
+    port, manifest: firmwareFixture().document, expectedPartitionTables: new Map([["ESP32-S3", PARTITION_TABLE]]),
+    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, delay: noDelay, keepOpen: true
+  });
+  await started.promise;
+  t.mock.timers.tick(2500);
+  assert.match((await probing).installed.error, /timed out/);
+  assert.equal(serialPortLease(port), undefined);
+  assert.equal(port.closes, 0);
+  reply.resolve();
+  await assert.rejects(acknowledgement, { name: "AbortError" });
+  assert.ok(!fake.calls.includes("late write"));
+});
+
+test("a timed-out inspection holds the port until a pending acknowledgement settles", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fake = fakeEsptool();
+  const port = openPort();
+  const pending = deferred();
+  const started = deferred();
+  fake.Transport.prototype.write = () => { started.resolve(); return pending.promise; };
+  fake.Loader.prototype.readFlash = function readFlash() {
+    return this.options.transport.write(new Uint8Array(4));
+  };
+  const probing = probeDevice({
+    port, manifest: firmwareFixture().document, expectedPartitionTables: new Map([["ESP32-S3", PARTITION_TABLE]]),
+    TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader, delay: noDelay
+  });
+  await started.promise;
+  t.mock.timers.tick(2500);
+  await drainNativeTasks();
+  assert.equal(serialPortLease(port)?.phase, "probe");
+  assert.equal(port.closes, 0);
+  pending.resolve();
+  assert.match((await probing).installed.error, /timed out/);
+  assert.equal(port.closes, 1);
+  assert.equal(serialPortLease(port), undefined);
+});
+
 test("device probing resets when loader startup fails after the flasher stub starts", async () => {
   const startupError = new Error("Flash ID validation failed after stub startup");
   const fake = fakeEsptool();

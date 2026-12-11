@@ -718,7 +718,7 @@ static void test_syslog_policy() {
     CHECK(tk::syslog_target_is_plausible("192.0.2.1:514"));
     CHECK(tk::syslog_target_is_plausible(u8"bücher.example:514"));
     for (const char* address : {u8"\u00a0", u8"log\u2003name:514", u8"\ufefflogger",
-                                u8"logger\u3000", "log\vname", "log\fname"}) {
+                                u8"logger\u3000", "log\vname", "log\fname", "log\x1bname", "log\x7fname"}) {
         CHECK(!tk::syslog_target_is_plausible(address));
         CHECK(tk::syslog_target_parse(address, host, port));  // existing stored target
     }

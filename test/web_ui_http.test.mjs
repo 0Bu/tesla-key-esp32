@@ -4009,6 +4009,19 @@ test("cfgBusy serializes config and key saves against overlapping submissions an
   }
 });
 
+test("closing the text prompt clears credentials after submit or cancel", async () => {
+  const { context, element } = loadUi();
+  const uri = "mqtt://user:example@broker.invalid";
+  for (const submit of [true, false]) {
+    const pending = context.askText({ title: "Broker", value: uri });
+    assert.equal(element("askInput").value, uri);
+    if (submit) context.askSubmit();
+    else context.askClose(null);
+    assert.equal(element("askInput").value, "");
+    assert.equal(await pending, submit ? uri : null);
+  }
+});
+
 test("editSyslog host validation mirrors firmware syslog_policy.hpp", async () => {
   const { context, element } = loadUi();
   const check = async (value) => {
@@ -4034,7 +4047,7 @@ test("editSyslog host validation mirrors firmware syslog_policy.hpp", async () =
   for (const badColon of ["192.0.2.30:1:514", "foo:bar:514", "[::1]:514", "::1", ":514", "192.0.2.30:", "192.0.2.30:0", "192.0.2.30:65536"]) {
     assert.notEqual(await check(badColon), "", `expected colon/port rejection: ${badColon}`);
   }
-  for (const badSpace of ["192.0.2.30 :514", "192.0.2.30\t514", "192.0.2.30\r514"]) {
+  for (const badSpace of ["192.0.2.30 :514", "192.0.2.30\t514", "192.0.2.30\r514", "log\x1bname", "log\x7fname"]) {
     assert.match(await check(badSpace), /spaces/i, `expected whitespace rejection: ${JSON.stringify(badSpace)}`);
   }
 });

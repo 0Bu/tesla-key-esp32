@@ -58,11 +58,11 @@ fetch_current_main() {
 }
 
 latest_valid_tag() {
-  local repo_root="$1" tag rows=""
+  local tag_rows="$1" tag rows=""
   while IFS= read -r tag; do
     valid_stable_tag "$tag" || continue
     rows+="${rows:+$'\n'}$tag"
-  done < <(git -C "$repo_root" tag -l 'v*')
+  done <<< "$tag_rows"
   [[ -n "$rows" ]] || return 0
   printf '%s\n' "$rows" | sort -V | tail -n1
 }
@@ -159,8 +159,8 @@ select_version() {
   local -a matching=()
 
   validate_current_main "$repo_root" "$source_sha" "$current_main_sha" || return
-  latest_tag="$(latest_valid_tag "$repo_root")" || return
   tag_rows="$(git -C "$repo_root" tag -l 'v*')" || return
+  latest_tag="$(latest_valid_tag "$tag_rows")" || return
   while IFS= read -r tag; do
     valid_stable_tag "$tag" || continue
     resolved="$(git -C "$repo_root" rev-parse "${tag}^{commit}")" || return
@@ -208,8 +208,8 @@ require_current_release() {
     echo "invalid or overlong release version: $version" >&2; return 2;
   }
   tag="v$version"
-  latest_tag="$(latest_valid_tag "$repo_root")" || return
   tag_rows="$(git -C "$repo_root" tag -l 'v*')" || return
+  latest_tag="$(latest_valid_tag "$tag_rows")" || return
   while IFS= read -r candidate; do
     valid_stable_tag "$candidate" || continue
     resolved="$(git -C "$repo_root" rev-parse "${candidate}^{commit}")" || return

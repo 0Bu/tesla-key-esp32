@@ -209,8 +209,12 @@ set -euo pipefail
 : "${PORT:?set PORT to the explicitly identified serial device}"
 [ -c "$PORT" ] || { echo "REFUSING: PORT is not a character device: $PORT" >&2; exit 1; }
 case "${NO_AUTO_RESET:-0}" in
-  0) RESET_ARGS=() ;;
-  1) RESET_ARGS=(--before no-reset --after no-reset) ;;
+  0) RESET_ARGS=()
+     WRITE_ARGS=(--after no-reset)
+     ACTIVATE_ARGS=(--before no-reset --after hard-reset) ;;
+  1) RESET_ARGS=(--before no-reset --after no-reset)
+     WRITE_ARGS=("${RESET_ARGS[@]}")
+     ACTIVATE_ARGS=("${RESET_ARGS[@]}") ;;
   *) echo "REFUSING: NO_AUTO_RESET must be 0 or 1" >&2; exit 1 ;;
 esac
 APP_INFO=$(esptool image-info "$APP")
@@ -230,11 +234,11 @@ case "$CHIP_RAW" in ESP32-S3*) DETECTED=esp32s3 ;; ESP32-C3*) DETECTED=esp32c3 ;
   echo "REFUSING: selected port is $DETECTED, requested target is $TARGET" >&2; exit 1;
 }
 python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "${BOOT_IMAGE:?collect the retained bootloader for this board first}" --app "$APP"
-if ! esptool --chip "$TARGET" -p "$PORT" ${RESET_ARGS[@]+"${RESET_ARGS[@]}"} \
+if ! esptool --chip "$TARGET" -p "$PORT" "${WRITE_ARGS[@]}" \
     write_flash 0x20000 "$APP"; then
   echo "REFUSING: signed app write failed; otadata was not activated" >&2; exit 1
 fi
-if ! esptool --chip "$TARGET" -p "$PORT" ${RESET_ARGS[@]+"${RESET_ARGS[@]}"} \
+if ! esptool --chip "$TARGET" -p "$PORT" "${ACTIVATE_ARGS[@]}" \
     erase_region 0xf000 0x2000; then
   echo "DEPLOYMENT INCOMPLETE: app wrote but otadata activation erase failed" >&2; exit 1
 fi
