@@ -39,6 +39,10 @@ enum class ChargingAmpsReadback {
     Mismatch,
 };
 
+inline constexpr bool reported_charge_amps_valid(bool present, int amps) noexcept {
+    return present && amps >= 0;
+}
+
 // A Tesla actionStatus=OK only acknowledges that the command was accepted. The
 // ChargeState returned by a subsequent, independently completed request is the proof
 // that the requested limit became the vehicle's effective charging-amps setting.
@@ -46,7 +50,8 @@ inline ChargingAmpsReadback verify_charging_amps(int requested_amps,
                                                  bool charge_state_valid,
                                                  bool has_charging_amps,
                                                  int applied_amps) {
-    if (!charge_state_valid || !has_charging_amps) return ChargingAmpsReadback::Missing;
+    if (!charge_state_valid || !reported_charge_amps_valid(has_charging_amps, applied_amps))
+        return ChargingAmpsReadback::Missing;
     return applied_amps == requested_amps
         ? ChargingAmpsReadback::Verified
         : ChargingAmpsReadback::Mismatch;

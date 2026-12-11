@@ -3,9 +3,8 @@
 
 #include <cerrno>
 #include <cstddef>
-#include <cstdlib>
 #include <string>
-#include <utility>
+#include <string_view>
 
 // Pure, hardware-free logic shared by the firmware and the host-side mock build
 // (test/, built without ESP-IDF). Anything in this directory must stay free of IDF,
@@ -13,52 +12,59 @@
 // plain host toolchain. See test/README.md and the project AGENTS.md.
 namespace tk {
 
-// Parse a web-UI "host:port" syslog target (e.g. "192.0.2.1:514") into its parts.
-// A bare host with no ':' defaults to port 514. Returns false (host/port left
-// untouched) for an empty string or anything malformed — callers treat "" as
-// "syslog disabled", not a parse error.
-inline bool syslog_target_parse(const std::string& raw, std::string& host, int& port) {
-    if (raw.empty()) return false;
-    if (raw.find("://") != std::string::npos) return false;
-    if (raw.find_first_of(" \t\r\n") != std::string::npos) return false;
-
-    std::string parsed_host;
-    int parsed_port = 514;
-    const size_t colon = raw.rfind(':');
-    if (colon == std::string::npos) {
-        parsed_host = raw;
-    } else {
-        parsed_host = raw.substr(0, colon);
-        const std::string port_s = raw.substr(colon + 1);
-        if (parsed_host.empty() || port_s.empty() || port_s.size() > 5) return false;
-        for (char c : port_s) if (c < '0' || c > '9') return false;
-        const long p = strtol(port_s.c_str(), nullptr, 10);
-        if (p < 1 || p > 65535) return false;
-        parsed_port = static_cast<int>(p);
+// Additional ECMAScript whitespace that new targets reject. Keep the legacy read
+// grammar below so updating the firmware does not change existing forwarding.
+inline bool syslog_host_has_additional_whitespace(std::string_view host) {
+    if (host.find_first_of("\v\f") != host.npos) return true;
+    static constexpr char spaces[] =
+        "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+        "\u2028\u2029\u202f\u205f\u3000\ufeff";
+    for (const char* space = spaces; *space; ) {
+        const size_t width = static_cast<unsigned char>(*space) < 0xe0 ? 2 : 3;
+        if (host.find(std::string_view(space, width)) != host.npos) return true;
+        space += width;
     }
+    return false;
+}
 
-    if (parsed_host.empty() ||
-        parsed_host.find(':') != std::string::npos ||
-        parsed_host.find('/') != std::string::npos) {
-        return false;
+// Parse a bare host (default UDP port 514) or host:port. Newly submitted and stored
+// targets share this grammar. Stored values can exceed the current input length limit.
+inline bool syslog_target_parts(std::string_view raw, std::string_view& host, int& port) {
+    const size_t colon = raw.find(':');
+    const auto name = raw.substr(0, colon);
+    if (name.empty() || name.find_first_of("/ \t\r\n") != name.npos) return false;
+    int number = 514;
+    if (colon != raw.npos) {
+        const auto digits = raw.substr(colon + 1);
+        if (digits.empty() || digits.size() > 5) return false;
+        number = 0;
+        for (char c : digits) {
+            if (c < '0' || c > '9') return false;
+            number = number * 10 + c - '0';
+        }
+        if (number == 0 || number > 65535) return false;
     }
-
-    host = std::move(parsed_host);
-    port = parsed_port;
+    host = name;
+    port = number;
     return true;
 }
 
-// Validate a POST /set_syslog submission. Empty disables Syslog (always valid);
-// otherwise the value must parse via syslog_target_parse above — same rule the web
-// UI enforces client-side (main/www/app.js), kept here so the authoritative check is
-// host-tested. No scheme is accepted (syslog is UDP, not a URI-style broker).
+inline bool syslog_target_parse(const std::string& raw, std::string& host, int& port) {
+    std::string_view name;
+    int number;
+    if (!syslog_target_parts(raw, name, number)) return false;
+    host.assign(name);
+    port = number;
+    return true;
+}
+
+// Empty disables forwarding. Validate the rest without allocating a temporary hostname.
 inline bool syslog_target_is_plausible(const std::string& raw) {
     if (raw.empty()) return true;
-    if (raw.size() > kServiceTargetInputMaxBytes) return false;
-    if (raw.find_first_of(" \t\r\n") != std::string::npos) return false;
-    std::string host;
-    int port = 0;
-    return syslog_target_parse(raw, host, port);
+    std::string_view name;
+    int port;
+    return raw.size() <= kServiceTargetInputMaxBytes && syslog_target_parts(raw, name, port) &&
+           !syslog_host_has_additional_whitespace(name);
 }
 
 // True when `err` (an errno from sendto()/socket()) indicts the destination or the

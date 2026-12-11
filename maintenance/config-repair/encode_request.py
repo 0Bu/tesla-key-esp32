@@ -86,7 +86,9 @@ def service_target(value, *, mqtt):
             ipaddress.IPv6Address(address.decode('ascii'))
         elif not re.fullmatch(rb'[A-Za-z0-9.-]+', host):
             raise ValueError('invalid MQTT host')
-    if not mqtt and (b'/' in host or b':' in host):
+    # Match the dashboard's ECMAScript whitespace, including BOM and Unicode space separators.
+    if not mqtt and (b'/' in host or b':' in host or re.search(
+            r'[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', value)):
         raise ValueError('invalid syslog host')
     return raw
 

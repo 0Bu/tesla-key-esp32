@@ -8,6 +8,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "logic/charge_control.hpp"
 #include "logic/link_state.hpp"
 #include "logic/units.hpp"
 
@@ -154,7 +155,7 @@ inline bool charge_limit_soc_valid(const ChargeStateResult& cs) noexcept {
 }
 
 inline bool charge_amps_valid(const ChargeStateResult& cs) noexcept {
-    return cs.has_charging_amps && cs.charging_amps >= 0;
+    return reported_charge_amps_valid(cs.has_charging_amps, cs.charging_amps);
 }
 
 inline bool charge_state_known(const ChargeStateResult& cs) noexcept {

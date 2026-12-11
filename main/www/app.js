@@ -1050,6 +1050,8 @@ function utf8Len(v){
   if(typeof TextEncoder!=='undefined') return new TextEncoder().encode(v).length;
   return unescape(encodeURIComponent(v)).length;
 }
+// Match firmware normalization. Other whitespace must never turn a value into a disable request.
+function trimServiceTarget(value){return (value||'').replace(/^[ \t\r\n]+|[ \t\r\n]+$/g,'')}
 function vinValid(v){return /^[A-HJ-NPR-Z0-9]{17}$/i.test(v)}
 // Serialize configuration and key mutations across prompt submission and network settlement.
 function cfgGuardBusy(){
@@ -1129,9 +1131,9 @@ function editMqtt(){
     title:'MQTT broker', label:'Broker (IP:PORT or URI)', value:cur, placeholder:'192.0.2.20:1883', mono:true,
     hint:function(){ return 'Empty disables MQTT'; },
     validate:function(x){
-      var v=(x||'').trim();
+      var v=trimServiceTarget(x);
       if(!v) return null;
-      if(/[ \t\r\n]/.test(v)) return 'Invalid broker — spaces not allowed';
+      if(/\s/.test(v)) return 'Invalid broker — spaces not allowed';
       if(utf8Len(v)>64) return 'Broker too long (max 64 bytes)';
       var auth=v, scheme=auth.indexOf('://');
       if(scheme>=0){
@@ -1160,7 +1162,7 @@ function editMqtt(){
     okLabel:'Save & connect'
   }).then(function(v){
     if(v==null) return;
-    v=v.trim();
+    v=trimServiceTarget(v);
     if(v && v.indexOf(' ')>=0){ toast('Invalid broker — use IP:PORT', 'err', 'mqtt'); return; }
     if(v && v===cur){ toast('MQTT broker unchanged', 'info', 'mqtt'); return; }
     return runCfgSave(function(){
@@ -1189,9 +1191,9 @@ function editSyslog(){
     title:'Syslog server', label:'Server (IP:PORT)', value:cur, placeholder:'192.0.2.30:514', mono:true,
     hint:function(){ return 'Empty disables it'; },
     validate:function(x){
-      var v=(x||'').trim();
+      var v=trimServiceTarget(x);
       if(!v) return null;
-      if(/[ \t\r\n]/.test(v)) return 'Invalid server — spaces not allowed';
+      if(/\s/.test(v)) return 'Invalid server — spaces not allowed';
       if(utf8Len(v)>64) return 'Server too long (max 64 bytes)';
       if(v.indexOf('://')>=0) return 'Invalid server — no scheme allowed';
       if(v.indexOf('/')>=0) return 'Invalid server — path not allowed';
@@ -1209,7 +1211,7 @@ function editSyslog(){
     okLabel:'Save'
   }).then(function(v){
     if(v==null) return;
-    v=v.trim();
+    v=trimServiceTarget(v);
     if(v && v.indexOf(' ')>=0){ toast('Invalid server — use IP:PORT', 'err', 'syslog'); return; }
     if(v && v===cur){ toast('Syslog server unchanged', 'info', 'syslog'); return; }
     return runCfgSave(function(){
