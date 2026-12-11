@@ -31,7 +31,7 @@ the setup portal. Late Ethernet can coexist with station WiFi. See
 ## Provision without rebuilding
 
 Use `provision.py` over HTTP to preserve non-volatile storage (NVS). A partial NVS image replaces the entire partition,
-including private keys and sessions. On first boot, join `tesla-key-esp32-setup`. Open
+including private keys and sessions. For first-time setup over WiFi, join `tesla-key-esp32-setup`. Open
 `http://192.168.4.1/` in a browser if the setup form does not appear automatically, or run the command below.
 
 ```bash
@@ -52,6 +52,12 @@ python3 provision.py --url 'http://<ESP32-IP>' --mode lan \
 - For open WiFi, leave the password blank in the setup portal or LAN API. Use `--open-network` with
   `provision.py`.
 - For low-level recovery, verify a complete NVS backup before writing to `0x9000`.
+
+If the board is retrying WiFi or waiting for Ethernet, the setup AP closes when either
+gets a DHCP lease, after 10 minutes without an AP client, or after 30 minutes total.
+Power-cycle to reopen it if the network is still down. If neither interface can retry,
+or boot could not confirm a WiFi rollback and saw no lease, the AP stays open until
+you save the setup form.
 
 ## Pairing and identity
 
@@ -157,14 +163,14 @@ change state; distinguish them from reading an existing log or cached status.
 | Installer has no serial port | Data cable, browser Web Serial support, port already in use | Close other serial programs or tabs; hold BOOT while connecting or use BOOT + RESET. |
 | Installer: version not seen within 20 s | Adapter without reset lines, a native USB port that reconnected late, or an image that does not boot | The firmware is already on flash: press **Reset** or the board's RESET button, or reconnect the cable, and read the log. If it still does not start, reinstall with **Flash** rather than **Clean flash**. |
 | `.local` will not load | DHCP lease in router | Open the current IP. Use that IP or `.local` for browser saves. |
-| No WiFi | SSID/password, open or WPA2/WPA3 network | Use setup AP or `provision.py` (never write partial NVS; failed LAN changes roll back once). Without WiFi/Ethernet config, AP stays open until saved; otherwise it closes on lease, 10 min idle, or 30 min max (power-cycle to reopen). |
+| No WiFi | SSID/password, open or WPA2/WPA3 network | Use the setup AP or `provision.py`. If the AP closed while the board was waiting for a lease, power-cycle to reopen it. [Provisioning and AP time limits](#provision-without-rebuilding) |
 | No pairing prompt | VIN configured, `key_present`, BLE range, NFC card on reader | Place the keycard on the reader and wait for the automatic same-key retry with backoff, then confirm on the touchscreen. |
 | BLE connection fails | `/status.ble.connect_fail`, `car_connectable`, log cause | Move closer; disconnect another phone/fob if the car advertises non-connectable. |
 | Command times out | BLE availability and vehicle state | Check whether the command took effect before retrying. [Command results](API.md#commands) |
 | evcc shows the car as disconnected while it is plugged in | BLE range, `link` in `/status` | Bring the device back into Bluetooth range. An unreachable car reports `charging_state: Unknown`, which evcc maps to status A until the car answers again. With a charger that reports its own status, only the vehicle card and vehicle detection change; [other chargers](API.md#evcc-integration) end the session. |
 | evcc has no SOC/current | `port: 80`, VIN, cache freshness | Inspect `.response.response.charge_state` from `vehicle_data`; active stale telemetry returns `503`. |
 | Key needs attention | `/status.reauth`, stored session and BLE availability | Reconnection and same-key pairing run automatically. Place the NFC card on the reader and confirm a pairing prompt on the touchscreen. No firmware erase is required. |
-| MQTT save fails | `mqtt.error`; HTTP `400`, `502` or `503` | Check credentials, reachability or contiguous heap respectively. A failed probe saves nothing. |
+| MQTT save fails | HTTP status and reason returned by `/set_mqtt` | For `400`, check the broker URI and credentials. For `502`, check connectivity and TLS. For `503`, retry if the reason reports a busy MQTT connection or insufficient contiguous memory. A failed probe leaves the saved broker unchanged. |
 | Syslog says unreachable | Collector DNS and UDP delivery | ICMP is only advisory; a collector blocking ping may still receive logs. |
 | Restart or crash | `sys.reset_reason`, `last_crash`, `last_reboot`, heap trend | Retain evidence and match a dump to the same build's ELF before clearing it. |
 
