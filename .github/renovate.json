@@ -1,5 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "dependencyDashboard": false,
   "platformAutomerge": true,
   "automergeStrategy": "squash",
   "customManagers": [
