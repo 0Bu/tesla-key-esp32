@@ -55,6 +55,35 @@ class ProvisionTests(unittest.TestCase):
         with self.assertRaises(provision.ProvisionError):
             provision.validate_wifi("é" * 16 + "a", "password")
 
+    def test_invalid_credentials_never_reach_the_device(self):
+        for mode in ("lan", "setup"):
+            with mock.patch.object(provision, "request") as request, \
+                    mock.patch("sys.stdin", io.StringIO("example\0pass\n")), \
+                    mock.patch("sys.stderr", io.StringIO()) as errors:
+                self.assertEqual(provision.main(["--url", "http://device.invalid", "--mode", mode,
+                                                 "--ssid", "wifi", "--password-stdin"]), 2)
+                request.assert_not_called()
+                self.assertNotIn("example", errors.getvalue())
+        with self.assertRaises(provision.ProvisionError):
+            provision.validate_wifi("bad\0ssid", "", allow_open=True)
+        with self.assertRaises(provision.ProvisionError):
+            provision.validate_wifi("wifi", "invalid\udcff")
+        with self.assertRaises(provision.ProvisionError):
+            provision.validate_vin("ß" + "1" * 15)
+
+    def test_rejected_replies_do_not_echo_submitted_data(self):
+        for reply in [("Not Saved examplepass", "text/html"), ("<h2>Saved</h2>", "text/plain")]:
+            with mock.patch.object(provision, "request", return_value=reply), \
+                    self.assertRaises(provision.ProvisionError) as error:
+                provision.provision_setup("http://device.invalid", "wifi", "examplepass", "", 15)
+            self.assertNotIn("examplepass", str(error.exception))
+        with mock.patch.object(provision.urllib.request, "build_opener") as opener:
+            opener.return_value.open.side_effect = provision.urllib.error.HTTPError(
+                "http://device.invalid/set_wifi", 400, "bad request", {}, io.BytesIO(b"examplepass"))
+            with self.assertRaisesRegex(provision.ProvisionError, "HTTP 400") as error:
+                provision.provision_wifi("http://device.invalid", "wifi", "examplepass", 15)
+            self.assertNotIn("examplepass", str(error.exception))
+
     def test_legacy_serial_path_fails_before_any_write(self):
         with mock.patch.object(provision, "request") as request:
             self.assertEqual(provision.main(["--port", "/dev/ttyUSB0"]), 2)
@@ -147,6 +176,8 @@ class ProvisionTests(unittest.TestCase):
             rejected = [
                 firmware_management_reply(False, endpoint),
                 {"result": True},
+                {"response": {"result": True}},
+                firmware_management_reply(True, "different_command"),
                 {"result": True, "response": {"result": False}},
                 {"response": {"result": 1}},
                 {"response": {"result": "true"}},
@@ -169,7 +200,7 @@ class ProvisionTests(unittest.TestCase):
         for endpoint in ("set_wifi", "set_vin"):
             for outcome in ("unknown", "applied_recovery_pending"):
                 body = {"response": {"result": False, "outcome": outcome,
-                                     "reply_degraded": True, "reason": "identity saved; recovery pending"}}
+                                     "reply_degraded": True, "reason": "examplepass"}}
                 with self.subTest(endpoint=endpoint, outcome=outcome), mock.patch.object(
                     provision, "request", return_value=(json.dumps(body), "application/json")
                 ) as request:
@@ -179,8 +210,17 @@ class ProvisionTests(unittest.TestCase):
                         else:
                             provision.provision_vin("http://device", "TESTVIN0000000001", 15.0)
                     self.assertNotIn("refused", str(error.exception))
-                    self.assertIn(body["response"]["reason"], str(error.exception))
+                    self.assertNotIn("examplepass", str(error.exception))
+                    self.assertIn("recovery pending" if outcome == "applied_recovery_pending"
+                                  else "operation outcome unknown", str(error.exception))
                     self.assertEqual(request.call_count, 1)
+
+    def test_degraded_success_requires_explicit_outcome(self):
+        reply = {"response": {"result": True, "reply_degraded": True, "outcome": "succeeded"}}
+        provision.check_management_reply(json.dumps(reply), "application/json", "set_wifi", "WiFi")
+        del reply["response"]["outcome"]
+        with self.assertRaises(provision.ProvisionError):
+            provision.check_management_reply(json.dumps(reply), "application/json", "set_wifi", "WiFi")
 
     def test_vin_change_needs_explicit_confirmation(self):
         with mock.patch.object(provision, "request") as request:

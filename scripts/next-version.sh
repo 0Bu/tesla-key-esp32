@@ -60,7 +60,9 @@ bump_stable_patch() {
 
 next_release_version() {
   local repo_root="$1" level="${2:-patch}" base base_normalized tag version core candidate result
-  local -a candidates=()
+  local -a candidates=() stable=()
+  local tag_rows identifier
+  local -a identifiers
   base="$(tr -d '[:space:]' < "$repo_root/version.txt")" || return
   base_normalized="$(normalize_core "$base")" || {
     echo "invalid version.txt floor (expected canonical X.Y.Z with bounded decimals): $base" >&2
@@ -68,17 +70,36 @@ next_release_version() {
   }
   candidates+=("$base_normalized")
 
+  tag_rows="$(git -C "$repo_root" tag -l 'v*')" || return 2
   while IFS= read -r tag; do
     [[ "$tag" =~ $TAG_RE ]] || continue
     version="${tag#v}"
     core="${version%%-*}"
     if [[ "$version" == *-* ]]; then
+      # Numeric prerelease identifiers must be canonical, including after a dot.
+      [[ "${version#*-}" != .* && "$version" != *. && "$version" != *..* ]] || continue
+      IFS=. read -r -a identifiers <<< "${version#*-}"
+      for identifier in "${identifiers[@]}"; do
+        [[ ! "$identifier" =~ ^0[0-9]+$ ]] || continue 2
+      done
       candidate="$(normalize_core "$core")" || continue
     else
-      candidate="$(bump_version "$core" "$level")" || continue
+      normalize_core "$core" >/dev/null || continue
+      stable+=("$core")
+      continue
     fi
     candidates+=("$candidate")
-  done < <(git -C "$repo_root" tag -l 'v*')
+  done <<< "$tag_rows"
+
+  # Bump only the newest stable core. An older exhausted patch series is irrelevant.
+  if ((${#stable[@]})); then
+    core="$(printf '%s\n' "${stable[@]}" | sort -V | tail -n1)" || return 2
+    candidate="$(bump_version "$core" "$level")" || {
+      echo "cannot increment $level for v$core within the supported range" >&2
+      return 2
+    }
+    candidates+=("$candidate")
+  fi
 
   result="$(printf '%s\n' "${candidates[@]}" | sort -V | tail -n1)" || return
   [[ "$result" =~ $CORE_RE ]] || {
@@ -89,18 +110,20 @@ next_release_version() {
 }
 
 next_dev_version() {
-  local repo_root="$1" next_patch latest_tag="" tag version count
+  local repo_root="$1" next_patch latest_tag="" tag version count tag_rows
   next_patch="$(next_release_version "$repo_root" patch)" || return
 
+  tag_rows="$(git -C "$repo_root" tag -l 'v*')" || return 2
   while IFS= read -r tag; do
     [[ "$tag" =~ $TAG_RE ]] || continue
     version="${tag#v}"
     if [[ "$version" != *-* ]]; then
+      normalize_core "$version" >/dev/null || continue
       if [[ -z "$latest_tag" ]] || [[ "$(printf '%s\n%s\n' "$latest_tag" "$tag" | sort -V | tail -n1)" == "$tag" ]]; then
         latest_tag="$tag"
       fi
     fi
-  done < <(git -C "$repo_root" tag -l 'v*')
+  done <<< "$tag_rows"
 
   if [[ -n "$latest_tag" ]]; then
     git -C "$repo_root" merge-base --is-ancestor "$latest_tag" HEAD 2>/dev/null || {
@@ -143,7 +166,8 @@ self_test() {
   self_test_case "$tmp" rc-only 1.4.76 1.2.0 v1.4.76-rc.1
   self_test_case "$tmp" stable-newer-rc 1.5.0 1.2.0 v1.4.76 v1.5.0-rc.1
   self_test_case "$tmp" stable-older-rc 1.4.77 1.2.0 v1.4.76 v1.4.70-rc.9
-  self_test_case "$tmp" invalid-tags 1.2.0 1.2.0 vbanana v1.2.x v01.2.3 v1.2.3_bad
+  self_test_case "$tmp" invalid-tags 1.2.0 1.2.0 vbanana v1.2.x v01.2.3 v1.2.3_bad v8.0.0-rc.01 v8.0.0-.rc
+  self_test_case "$tmp" alphanumeric 2.0.0 1.2.0 v2.0.0-01a.0
   self_test_case "$tmp" current-stable 1.2.2 1.2.0 v1.2.1
 
   got_minor="$(next_release_version "$tmp/current-stable" minor)"
@@ -154,6 +178,7 @@ self_test() {
   echo "test" > "$tmp/current-stable/dummy.txt"
   git -C "$tmp/current-stable" add dummy.txt
   git -C "$tmp/current-stable" commit -qm "commit 2"
+  git -C "$tmp/current-stable" tag v1000000000.0.0
   got_dev="$(next_dev_version "$tmp/current-stable")"
   [[ "$got_dev" == "1.2.2-dev.1" ]] || { echo "dev version: expected 1.2.2-dev.1 got $got_dev" >&2; return 1; }
 
@@ -165,6 +190,19 @@ self_test() {
     echo "invalid decimal floor was accepted" >&2
     return 1
   fi
+
+  if (git() { return 1; }; next_release_version "$tmp/current-stable") >/dev/null 2>&1; then
+    echo "failed tag listing was treated as an empty repository" >&2
+    return 1
+  fi
+
+  git -C "$tmp/rc-only" tag v1.2.999999999
+  if next_release_version "$tmp/rc-only" >/dev/null 2>&1; then
+    echo "patch overflow silently fell back to the floor" >&2
+    return 1
+  fi
+
+  self_test_case "$tmp" exhausted-older 2.0.1 1.2.0 v1.2.999999999 v2.0.0
 
   # Dev version fails closed when latest tag is not an ancestor of HEAD
   git -C "$tmp/current-stable" checkout -qb side-branch
@@ -181,6 +219,13 @@ self_test() {
   # Test --exact validation
   local self_script
   self_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/next-version.sh"
+  local invalid
+  for invalid in "" 1000000001.0.0; do
+    if (cd "$tmp/current-stable" && "$self_script" --exact "$invalid" >/dev/null 2>&1); then
+      echo "invalid exact version was accepted" >&2
+      return 1
+    fi
+  done
   if (cd "$tmp/current-stable" && "$self_script" --exact 1.1.0 >/dev/null 2>&1); then
     echo "--exact below version.txt floor was accepted" >&2
     return 1
@@ -221,7 +266,8 @@ while [ "$#" -gt 0 ]; do
       dev=yes; shift ;;
     --exact)
       [ "$#" -ge 2 ] || { echo "$0: --exact requires X.Y.Z" >&2; exit 2; }
-      exact="$2"; shift 2 ;;
+      exact="$(normalize_core "$2")" || { echo "$0: --exact requires bounded canonical X.Y.Z" >&2; exit 2; }
+      shift 2 ;;
     patch|minor|major)
       level="$1"; shift ;;
     *)
@@ -232,10 +278,6 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "$exact" ]; then
-  [[ "$exact" =~ $CORE_RE ]] || {
-    echo "$0: --exact requires strict canonical X.Y.Z (got '$exact')" >&2
-    exit 2
-  }
   base="$(tr -d '[:space:]' < "$repo_root/version.txt")" || exit 2
   base_normalized="$(normalize_core "$base")" || {
     echo "$0: invalid version.txt floor: $base" >&2

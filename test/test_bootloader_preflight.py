@@ -39,7 +39,7 @@ def consumer_guards(sources):
     owner = "\n".join(line for block in re.findall(r'```bash\n(.*?)\n```', sources[SKILLS[2]], re.S)
                       for line in block.splitlines() if not line.lstrip().startswith("#"))
     call = CALL + '"$BOOT_IMAGE" --app "$APP"'
-    if owner.count(call) != 1 or owner.index(call) > owner.index('if ! esptool --chip "$TARGET" -p "$PORT" write_flash'):
+    if owner.count(call) != 1 or owner.index(call) > owner.index('if ! esptool --chip "$TARGET" -p "$PORT" --after no-reset write_flash'):
         raise AssertionError('recovery must share the offline checker before any app write')
     return guards
 

@@ -70,15 +70,23 @@ def normalize_base_url(value: str) -> str:
 
 
 def validate_vin(value: str) -> str:
-    vin = value.strip().upper()
+    value = value.strip(" \t\r\n")
+    if not value.isascii():
+        raise ProvisionError("VIN must contain only ASCII letters and digits")
+    vin = value.upper()
     if vin and not VIN_RE.fullmatch(vin):
         raise ProvisionError("VIN must be 17 uppercase letters/digits excluding I, O and Q")
     return vin
 
 
 def validate_wifi(ssid: str, password: str, *, allow_open: bool = False) -> None:
-    ssid_len = len(ssid.encode("utf-8"))
-    password_len = len(password.encode("utf-8"))
+    if "\0" in ssid or "\0" in password:
+        raise ProvisionError("SSID and password must not contain NUL bytes")
+    try:
+        ssid_len = len(ssid.encode("utf-8"))
+        password_len = len(password.encode("utf-8"))
+    except UnicodeEncodeError as error:
+        raise ProvisionError("SSID and password must be valid UTF-8") from error
     if not 1 <= ssid_len <= 32:
         raise ProvisionError("SSID must be 1-32 UTF-8 bytes")
     if not password:
@@ -311,11 +319,9 @@ def request(
             encoding = response.headers.get("Content-Encoding", "")
             return decode_response_body(raw, encoding, path), response.headers.get_content_type()
     except urllib.error.HTTPError as error:
-        try:
-            body = error.read(4096).decode("utf-8", "replace")
-        finally:
-            error.close()
-        raise ProvisionError(f"{path} returned HTTP {error.code}: {body[:300]}") from error
+        # Error pages can echo submitted credentials. Never include them in diagnostics.
+        error.close()
+        raise ProvisionError(f"{path} returned HTTP {error.code}") from error
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as error:
         raise ProvisionError(f"cannot reach {base_url}{path}: {error}") from error
 
@@ -341,7 +347,7 @@ def detect_mode(base_url: str, timeout: float) -> tuple[str, dict[str, object] |
     if content_type == "application/json":
         try:
             status_body = json.loads(body)
-        except json.JSONDecodeError as error:
+        except (ValueError, RecursionError) as error:
             raise ProvisionError(f"{base_url}/status returned malformed JSON") from error
         if is_lan_device_status(status_body):
             return "lan", status_body
@@ -358,61 +364,59 @@ def detect_mode(base_url: str, timeout: float) -> tuple[str, dict[str, object] |
 
 
 def provision_setup(base_url: str, ssid: str, password: str, vin: str, timeout: float) -> str:
-    body, _ = request(
+    body, content_type = request(
         base_url,
         "/save",
         payload={"ssid": ssid, "pass": password, "vin": vin},
         form=True,
         timeout=timeout,
     )
-    if "Saved" not in body:
-        raise ProvisionError(f"setup portal did not confirm the save: {body[:300]}")
-    # This marker is emitted only for the portal's fixed, bounded firmware warning text.
+    if content_type != "text/html" or not re.search(r"<h2>Saved(?: &#9989;)?</h2>", body):
+        raise ProvisionError("setup portal did not confirm the save")
     warning = re.search(r"<p id=firmware-warning>([^<]*)</p>", body)
-    return warning.group(1) if warning else ""
+    if not warning:
+        return ""
+    if warning.group(1) in (
+        "configuration saved for the next boot; firmware remains unconfirmed",
+        "configuration saved for the next boot; firmware verification is uncertain",
+    ):
+        return warning.group(1)
+    return "Firmware verification needs attention. Inspect device status before another attempt."
+
+
+def check_management_reply(body: str, content_type: str, command: str, label: str) -> None:
+    if content_type != "application/json":
+        raise ProvisionError(f"/{command} did not return JSON")
+    try:
+        result = json.loads(body)
+    except (ValueError, RecursionError) as error:
+        raise ProvisionError(f"/{command} returned malformed JSON") from error
+    response = result.get("response") if isinstance(result, dict) else None
+    if not isinstance(response, dict):
+        raise ProvisionError(f"/{command} returned an invalid response")
+    # Allocation-free fallback replies omit the command and carry an explicit outcome.
+    if response.get("reply_degraded") is True:
+        outcome = response.get("outcome")
+        if outcome != "succeeded" or response.get("result") is not True:
+            reason = ("identity saved; recovery pending" if outcome == "applied_recovery_pending"
+                      else "operation outcome unknown")
+            raise ProvisionError(
+                f"{label} update outcome not confirmed; inspect device status before another attempt: {reason}"
+            )
+    elif response.get("command") != command or response.get("result") is not True:
+        raise ProvisionError(f"device did not confirm {label} update")
 
 
 def provision_wifi(base_url: str, ssid: str, password: str, timeout: float) -> None:
     body, content_type = request(
-        base_url,
-        "/set_wifi",
-        payload={"ssid": ssid, "pass": password},
-        timeout=timeout,
+        base_url, "/set_wifi", payload={"ssid": ssid, "pass": password}, timeout=timeout,
     )
-    if content_type != "application/json":
-        raise ProvisionError("/set_wifi did not return JSON")
-    try:
-        result = json.loads(body)
-    except json.JSONDecodeError as error:
-        raise ProvisionError("/set_wifi returned malformed JSON") from error
-    response = result.get("response") if isinstance(result, dict) else None
-    if (isinstance(response, dict) and response.get("reply_degraded") is True
-            and response.get("outcome") in ("unknown", "applied_recovery_pending")):
-        raise ProvisionError(
-            "WiFi update outcome not confirmed; inspect device status before another attempt: "
-            + str(response.get("reason", "operation outcome unknown"))
-        )
-    if not isinstance(response, dict) or response.get("result") is not True:
-        raise ProvisionError(f"device refused WiFi update: {body[:300]}")
+    check_management_reply(body, content_type, "set_wifi", "WiFi")
 
 
 def provision_vin(base_url: str, vin: str, timeout: float) -> None:
     body, content_type = request(base_url, "/set_vin", payload={"vin": vin}, timeout=timeout)
-    if content_type != "application/json":
-        raise ProvisionError("/set_vin did not return JSON")
-    try:
-        result = json.loads(body)
-    except json.JSONDecodeError as error:
-        raise ProvisionError("/set_vin returned malformed JSON") from error
-    response = result.get("response") if isinstance(result, dict) else None
-    if (isinstance(response, dict) and response.get("reply_degraded") is True
-            and response.get("outcome") in ("unknown", "applied_recovery_pending")):
-        raise ProvisionError(
-            "VIN update outcome not confirmed; inspect device status before another attempt: "
-            + str(response.get("reason", "operation outcome unknown"))
-        )
-    if not isinstance(response, dict) or response.get("result") is not True:
-        raise ProvisionError(f"device refused VIN update: {body[:300]}")
+    check_management_reply(body, content_type, "set_vin", "VIN")
 
 
 def build_parser() -> argparse.ArgumentParser:

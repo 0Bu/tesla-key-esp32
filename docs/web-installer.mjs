@@ -1174,6 +1174,9 @@ export async function probeDevice({
       try {
         installed = await inspectInstalledFirmware(loader, expectedTable, flashSize, () => operation.guard());
       } catch (error) {
+        // A step deadline leaves readFlash running. Stop late acknowledgements and drain
+        // any active serial write before handing the port to the monitor or another loader.
+        if (error?.name === "FlashReadTimeoutError") await abortable.settleAbort();
         // A cancelled probe ends in awaitPortOperation regardless of this result.
         installed = { error: errorMessage(error) };
       }

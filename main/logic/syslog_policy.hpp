@@ -12,10 +12,12 @@
 // plain host toolchain. See test/README.md and the project AGENTS.md.
 namespace tk {
 
-// Additional ECMAScript whitespace that new targets reject. Keep the legacy read
+// ASCII controls and additional ECMAScript whitespace that new targets reject. Keep the legacy read
 // grammar below so updating the firmware does not change existing forwarding.
-inline bool syslog_host_has_additional_whitespace(std::string_view host) {
-    if (host.find_first_of("\v\f") != host.npos) return true;
+inline bool syslog_host_has_invalid_characters(std::string_view host) {
+    for (unsigned char c : host) {
+        if (c < 0x20 || c == 0x7f) return true;
+    }
     static constexpr char spaces[] =
         "\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
         "\u2028\u2029\u202f\u205f\u3000\ufeff";
@@ -64,7 +66,7 @@ inline bool syslog_target_is_plausible(const std::string& raw) {
     std::string_view name;
     int port;
     return raw.size() <= kServiceTargetInputMaxBytes && syslog_target_parts(raw, name, port) &&
-           !syslog_host_has_additional_whitespace(name);
+           !syslog_host_has_invalid_characters(name);
 }
 
 // True when `err` (an errno from sendto()/socket()) indicts the destination or the
