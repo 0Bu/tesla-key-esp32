@@ -7,7 +7,8 @@
 - **ESP32, ESP32-S3, ESP32-C3 and ESP32-C6** need at least 4 MB flash for dual OTA. WiFi uses 2.4 GHz.
 - Classic ESP32 requires rev. v3.0 (ECO3) or newer; the web installer blocks older detected revisions,
   and the bootloader rechecks at startup if detection fails.
-- ESP32-C3 requires rev. v0.3 or newer (enforced by ESP-IDF at build/boot, not by the web installer).
+- ESP32-C3 requires rev. v0.3 or newer; the web installer blocks older detected revisions, and
+  the bootloader rechecks at startup if detection fails.
   Its 10 dBm WiFi limit mitigates [reported Super Mini startup failures](https://github.com/0Bu/tesla-key-esp32/issues/415);
   if startup fails, retain the serial log and check USB power and the antenna.
 
@@ -29,8 +30,9 @@ the setup portal. Late Ethernet can coexist with station WiFi. See
 
 ## Provision without rebuilding
 
-Use `provision.py` over HTTP to preserve NVS. A partial NVS image replaces the entire partition,
-including private keys and sessions. On first boot, join `tesla-key-esp32-setup` and run the command below.
+Use `provision.py` over HTTP to preserve non-volatile storage (NVS). A partial NVS image replaces the entire partition,
+including private keys and sessions. For first-time setup over WiFi, join `tesla-key-esp32-setup`. Open
+`http://192.168.4.1/` in a browser if the setup form does not appear automatically, or run the command below.
 
 ```bash
 python3 provision.py --url http://192.168.4.1 --ssid MyNet --vin '<VIN>'
@@ -46,10 +48,16 @@ python3 provision.py --url 'http://<ESP32-IP>' --mode lan \
   --vin-only --vin '<VIN>' --confirm-vin-change
 ```
 
-- SSID must be 1–32 UTF-8 bytes. Use an 8–63-byte UTF-8 WPA2/WPA3 passphrase or 64 ASCII hex digits for a raw PSK.
+- SSID and password must not contain NUL bytes. SSID must be 1–32 UTF-8 bytes. Use an 8–63-byte UTF-8 WPA2/WPA3 passphrase or 64 ASCII hex digits for a raw PSK.
 - For open WiFi, leave the password blank in the setup portal or LAN API. Use `--open-network` with
   `provision.py`.
 - For low-level recovery, verify a complete NVS backup before writing to `0x9000`.
+
+If the board is retrying WiFi or waiting for Ethernet, the setup AP closes when either
+gets a DHCP lease, after 10 minutes without an AP client, or after 30 minutes total.
+Power-cycle to reopen it if the network is still down. If neither interface can retry,
+or boot could not confirm a WiFi rollback and saw no lease, the AP stays open until
+you save the setup form.
 
 ## Pairing and identity
 
@@ -60,8 +68,9 @@ console reader and watch for the prompt. A failed storage read or active OTA pau
 Changing VIN or regenerating the key clears the old pairing. Re-saving the same VIN is a no-op.
 Connection recovery reuses the existing key. [Pairing lifecycle](ARCHITECTURE.md#pairing-lifecycle--invalidation)
 
-If identity recovery is pending (`409`) or unreadable (`503`), leave VIN blank to save network
-settings. Finish identity recovery before setting the VIN.
+If setup reports that VIN recovery is pending or unreadable, leave the VIN blank to save network
+settings first, then boot into normal firmware so automatic recovery can finish (or inspect the
+web UI and diagnostics if recovery stays paused) before setting the VIN.
 
 ## evcc
 
@@ -79,13 +88,14 @@ In **Firmware**, click the version to choose **Release** (default) or **Developm
 Click the download icon, confirm the update and wait for reboot. OTA preserves configuration and
 keys. If a channel change, another check or an updated candidate invalidates the offer, check again.
 
-In the USB installer, **Connect** restarts the board to read its chip, layout and firmware. Choose
-the write mode based on the result.
+In the USB installer, **Connect** restarts the board to read its chip, partition table and selected app header. The log shows the **Boot candidate** with its project, version and slot. The bootloader can fall back to another slot if the rest of that image fails validation. Choose the write mode based on the result.
 
 | Mode | Effect |
 |---|---|
 | **Flash** | Updates the bootloader, partition table, app and OTA selector. Preserves WiFi, VIN, MQTT, pairing and sessions on a compatible tesla-key-esp32 layout. If the log reports `Installed firmware unknown`, choose this only for a known tesla-key-esp32 installation. |
 | **Clean flash** | Erases all flash after confirmation. Use for first installation or intentional recovery. Back up NVS before erasing an existing configuration. |
+
+If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. The installer checks the table’s MD5 checksum when present, its end marker, the OTA slot numbering and the flash ranges. To keep configuration, the installed table must have exactly one partition named `nvs`, with type `data/nvs`, offset `0x9000` and size `0x6000`. Compatible older layouts without a checksum or coredump partition can still keep their settings.
 
 - After an install the log shows `Booted <version>`, or a warning after 20 s.
 - A single authorized port can auto-reconnect and reset the board. After a board reset or with
@@ -99,9 +109,10 @@ Never flash an unsigned local build: it cannot boot. [Verified delivery procedur
 A reviewed same-repository PR with the `signed-preview` label may offer a signed installer at
 `https://0bu.github.io/tesla-key-esp32/PR/<N>/`. Its version is `<stable>-PR-<N>` and it remains on
 the selected update channel. The preview disappears when closed, force-pushed or unlabelled.
-Preview OTA and Dev uploads still enforce numeric-core downgrade protection. A preview based on
-an older stable core cannot replace a newer Development core; use its signed USB installer for
-that case. Equal or newer preview cores can pass the version gate, subject to the normal OTA checks.
+Preview OTA updates and direct Dev uploads still block downgrading the `major.minor.patch` base
+version. A preview built on an older Release version cannot replace a newer Development version
+over OTA—use the preview's signed USB installer instead. Previews on an equal or newer base
+version follow the normal update checks.
 
 ### Update memory recovery
 
@@ -115,7 +126,7 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device saves it in persistent configuration storage and reboots. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
 Use `mqtts://` for credentials and check `mqtt.tls` and `mqtt.error` in `/status`.
@@ -143,7 +154,7 @@ overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
 ## Troubleshooting
 
 Inspect the web UI first, then `/status`, `/diag` and `/heap` as needed. Device requests require
-access to your trusted LAN. Commands, pairing, update checks, verbose logging and artifact deletion
+access to your trusted LAN. Commands, pairing, update checks, verbose logging and clearing a crash dump
 change state; distinguish them from reading an existing log or cached status.
 
 | Symptom | Check | Next step |
@@ -152,14 +163,14 @@ change state; distinguish them from reading an existing log or cached status.
 | Installer has no serial port | Data cable, browser Web Serial support, port already in use | Close other serial programs or tabs; hold BOOT while connecting or use BOOT + RESET. |
 | Installer: version not seen within 20 s | Adapter without reset lines, a native USB port that reconnected late, or an image that does not boot | The firmware is already on flash: press **Reset** or the board's RESET button, or reconnect the cable, and read the log. If it still does not start, reinstall with **Flash** rather than **Clean flash**. |
 | `.local` will not load | DHCP lease in router | Open the current IP. Use that IP or `.local` for browser saves. |
-| No WiFi | SSID/password, open or WPA2/WPA3 network | Use setup AP or `provision.py` (never write partial NVS; failed LAN changes roll back once). Without WiFi/Ethernet config, AP stays open until saved; otherwise it closes on lease, 10 min idle, or 30 min max (power-cycle to reopen). |
+| No WiFi | SSID/password, open or WPA2/WPA3 network | Use the setup AP or `provision.py`. If the AP closed while the board was waiting for a lease, power-cycle to reopen it. [Provisioning and AP time limits](#provision-without-rebuilding) |
 | No pairing prompt | VIN configured, `key_present`, BLE range, NFC card on reader | Place the keycard on the reader and wait for the automatic same-key retry with backoff, then confirm on the touchscreen. |
 | BLE connection fails | `/status.ble.connect_fail`, `car_connectable`, log cause | Move closer; disconnect another phone/fob if the car advertises non-connectable. |
 | Command times out | BLE availability and vehicle state | Check whether the command took effect before retrying. [Command results](API.md#commands) |
 | evcc shows the car as disconnected while it is plugged in | BLE range, `link` in `/status` | Bring the device back into Bluetooth range. An unreachable car reports `charging_state: Unknown`, which evcc maps to status A until the car answers again. With a charger that reports its own status, only the vehicle card and vehicle detection change; [other chargers](API.md#evcc-integration) end the session. |
 | evcc has no SOC/current | `port: 80`, VIN, cache freshness | Inspect `.response.response.charge_state` from `vehicle_data`; active stale telemetry returns `503`. |
-| Key needs attention | `reauth`, stored session and BLE availability | Reconnection and same-key pairing run automatically. Place the NFC card on the reader and confirm a pairing prompt on the touchscreen. No firmware erase is required. |
-| MQTT save fails | `mqtt.error`; HTTP `400`, `502` or `503` | Check credentials, reachability or contiguous heap respectively. A failed probe saves nothing. |
+| Key needs attention | `/status.reauth`, stored session and BLE availability | Reconnection and same-key pairing run automatically. Place the NFC card on the reader and confirm a pairing prompt on the touchscreen. No firmware erase is required. |
+| MQTT save fails | HTTP status and reason returned by `/set_mqtt` | For `400`, check the broker URI and credentials. For `502`, check connectivity and TLS. For `503`, retry if the reason reports a busy MQTT connection or insufficient contiguous memory. A failed probe leaves the saved broker unchanged. |
 | Syslog says unreachable | Collector DNS and UDP delivery | ICMP is only advisory; a collector blocking ping may still receive logs. |
 | Restart or crash | `sys.reset_reason`, `last_crash`, `last_reboot`, heap trend | Retain evidence and match a dump to the same build's ELF before clearing it. |
 
@@ -169,12 +180,14 @@ Failed or timed-out UI polls retain the last values and clear on the next succes
 actions from the button inside the gauge; tapping the surrounding card does nothing. Bottom lines
 show reported charging current/power; the snowflake reflects the last climate, preconditioning,
 overheat-protection or defrost state (possibly cached); the grey ring shows the last charge level
-while parked, asleep or waking.
+while parked, asleep or waking. If the car reports a charge level with a missing or unknown charging state,
+the gauge still shows the level and disables the charge action until the state is known.
 
 **Pairing paused** indicates a local storage or identity-recovery block; storage checks and
 saved-key cleanup retry automatically. If an automatic first-time key save cannot be immediately
 confirmed, the device restarts once to reload the saved identity cleanly. Other mismatches stay
 paused—inspect diagnostics instead of regenerating the key. Normal pairing has no extra key-send button or notice.
+
 **Device recovery required** names the subsystem that failed during startup and indicates that vehicle services are stopped.
 Use HTTP diagnostics when available, or serial logs on early boot failures, and retain
 evidence before recovery.

@@ -1,1 +1,1 @@
-{"version":"1.6.15","changelog":"Preserve VCSEC NominalError reason and align E2E refusal checks"}
+{"version":"1.6.16","changelog":"Retry incomplete ChargeState during wake bootstrap\nInclude <cstdint> in main/logic/mqtt_uri.hpp for standalone header build\nResolve 13 audit findings across provisioning, OTA, WiFi, UI, evcc, MQTT, BLE, and tooling\nPre-warm IDF crypto locks, ISRs and shared GDMA at early boot\nResolve 18 audit findings across provisioning, WiFi recovery, installer, BLE, OTA, MCP, and tooling\nVerify ble.connected strictly in /status check"}

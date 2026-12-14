@@ -54,7 +54,18 @@ const MANIFEST_LAYOUT_VERSION = 2;
 const SUPPORTED_CHIPS = ["ESP32", "ESP32-S3", "ESP32-C3", "ESP32-C6"];
 // Firmware built for these targets refuses to boot on an older silicon revision. Probing the
 // revision up front turns a 100 % write that then boot-loops into an actionable message.
-const MIN_CHIP_REVISION_MAJOR = { ESP32: 3 };
+const MIN_CHIP_REVISION = Object.freeze({
+  ESP32: Object.freeze({
+    major: 3, minor: 0, label: "v3.0 (ECO3)",
+    prefix: "is pre-ECO3.",
+    advice: "Use an ECO3 ESP32 (standard since ~2020) or an esp32s3/c3/c6 board — see Requirements in the README."
+  }),
+  "ESP32-C3": Object.freeze({
+    major: 0, minor: 3, label: "v0.3",
+    prefix: "is below the minimum supported silicon revision.",
+    advice: "Use an ESP32-C3 rev. v0.3 or newer or an esp32/s3/c6 board — see Hardware in docs/USER_GUIDE.md."
+  })
+});
 // partitions.csv fills exactly 4 MB, the smallest flash across the supported boards.
 const MIN_FLASH_BYTES = 0x400000;
 // Mirrors partitions.csv; test/web_installer.test.mjs checks these values against it. Ordinary OTA
@@ -815,7 +826,7 @@ export async function fetchPartitionTable(offer, build, fetchImpl = fetch) {
   return fetchPart(offer, build.parts[1], fetchImpl);
 }
 
-// Read-only look at what the device would boot, taken while the flasher stub runs. Formats follow
+// Read-only look at the boot candidate selected by the partition table and OTA records. Formats follow
 // ESP-IDF: partition table entries, esp_ota_select_entry_t and esp_app_desc_t.
 const PARTITION_ENTRY_MAGIC = 0x50aa;
 const PARTITION_MD5_MAGIC = 0xebeb;
@@ -826,6 +837,7 @@ const MAX_PARTITION_TABLE_BYTES = 0xc00;
 // its middle when a pause outlasted the stub's send timeout.
 const FLASH_READ_CHUNK_BYTES = 0x100;
 const OTA_SELECT_SECTOR_BYTES = 0x1000;
+const OTA_IMG_PENDING_VERIFY = 1;
 const OTA_IMG_INVALID = 3;
 const OTA_IMG_ABORTED = 4;
 const APP_HEAD_BYTES = 0x70; // image and first segment headers (0x20), esp_app_desc_t through project_name
@@ -852,12 +864,14 @@ export function parsePartitionTable(bytes) {
   return partitions;
 }
 
-// The configuration survives a Flash only where the installed table puts nvs exactly where this
-// firmware expects it; the table itself may differ (an older layout without coredump, say).
+// nvs_flash_init() and nvs_open() use the partition named "nvs". A board can also have
+// separately named NVS partitions for other data.
 export function hasCompatibleNvs(partitions) {
-  return partitions.some((partition) => partition.type === PARTITION_TYPE_DATA &&
-    partition.subtype === PARTITION_SUBTYPE_NVS &&
-    partition.offset === FLASH_LAYOUT.nvs.offset && partition.size === FLASH_LAYOUT.nvs.size);
+  const named = partitions.filter((partition) => partition.label === "nvs");
+  if (named.length !== 1) return false;
+  const [partition] = named;
+  return partition.type === PARTITION_TYPE_DATA && partition.subtype === PARTITION_SUBTYPE_NVS &&
+    partition.offset === FLASH_LAYOUT.nvs.offset && partition.size === FLASH_LAYOUT.nvs.size;
 }
 
 export function otaSequenceCrc(sequence) {
@@ -870,8 +884,10 @@ export function otaSequenceCrc(sequence) {
   return ~crc >>> 0;
 }
 
-// Mirrors the bootloader: the valid otadata entry with the highest sequence selects
-// ota[(seq - 1) % count]; without one it boots factory, else ota_0.
+// Mirrors the bootloader with CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE: on reset, an unconfirmed
+// PENDING_VERIFY (1) entry is marked ABORTED before slot selection (bootloader_utility.c), so the
+// highest remaining valid otadata entry selects ota[(seq - 1) % count]; without one it boots
+// factory, else ota_0.
 export function selectBootPartition(partitions, otadataEntries = []) {
   const apps = partitions.filter((partition) => partition.type === 0);
   const ota = apps.filter((partition) => partition.subtype >= 0x10 && partition.subtype < 0x20)
@@ -882,7 +898,8 @@ export function selectBootPartition(partitions, otadataEntries = []) {
     const view = littleEndian(entry);
     const candidate = view.getUint32(0, true);
     const state = view.getUint32(24, true);
-    if (candidate === 0xffffffff || state === OTA_IMG_INVALID || state === OTA_IMG_ABORTED ||
+    if (candidate === 0xffffffff || state === OTA_IMG_PENDING_VERIFY ||
+        state === OTA_IMG_INVALID || state === OTA_IMG_ABORTED ||
         view.getUint32(28, true) !== otaSequenceCrc(candidate)) continue;
     if (sequence === undefined || candidate > sequence) sequence = candidate;
   }
@@ -896,21 +913,104 @@ export function parseAppDescription(bytes) {
   return { version: cString(bytes.subarray(0x30, 0x50)), project: cString(bytes.subarray(0x50, 0x70)) };
 }
 
-// Bytes of a partition table up to and including its MD5 entry, or up to its end marker; undefined
-// while the given bytes do not reach either. The bootloader ignores everything after that point.
+// RFC 1321, used only for the ESP-IDF table checksum. Web Crypto does not expose MD5;
+// the loader's flashMd5sum hashes flash on the board, not the USB bytes parsed here.
+const MD5_CONSTANTS = [
+  0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+  0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+  0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+  0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+  0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+  0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+  0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+  0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391
+];
+const MD5_ROTATIONS = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+
+function partitionDigestMatches(entries, digest) {
+  const padded = new Uint8Array(Math.ceil((entries.length + 9) / 64) * 64);
+  padded.set(entries);
+  padded[entries.length] = 0x80;
+  const words = littleEndian(padded);
+  words.setUint32(padded.length - 8, entries.length * 8, true);
+  const state = new Uint32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]);
+  for (let block = 0; block < padded.length; block += 64) {
+    let [a, b, c, d] = state;
+    for (let i = 0; i < 64; i++) {
+      let mix, index;
+      if (i < 16) { mix = (b & c) | (~b & d); index = i; }
+      else if (i < 32) { mix = (d & b) | (~d & c); index = (5 * i + 1) % 16; }
+      else if (i < 48) { mix = b ^ c ^ d; index = (3 * i + 5) % 16; }
+      else { mix = c ^ (b | ~d); index = (7 * i) % 16; }
+      const sum = (a + mix + words.getUint32(block + 4 * index, true) + MD5_CONSTANTS[i]) | 0;
+      const shift = MD5_ROTATIONS[4 * Math.floor(i / 16) + i % 4];
+      a = d;
+      d = c;
+      c = b;
+      b = (b + ((sum << shift) | (sum >>> (32 - shift)))) | 0;
+    }
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+  }
+  const expected = littleEndian(digest);
+  return state.every((word, i) => word === expected.getUint32(4 * i, true));
+}
+
+// Table bytes used for comparison, excluding the end marker. A checksum row requires
+// another complete row for the end marker, even when it falls in the next USB chunk.
 export function partitionTableLength(bytes) {
   const view = littleEndian(bytes);
   for (let at = 0; at + 32 <= bytes.length; at += 32) {
     const magic = view.getUint16(at, true);
-    if (magic === PARTITION_MD5_MAGIC) return at + 32;
+    if (magic === PARTITION_MD5_MAGIC) return at + 64 <= bytes.length ? at + 32 : undefined;
     if (magic !== PARTITION_ENTRY_MAGIC) return at;
   }
   return undefined;
 }
 
+function validPartitionTableEnd(table, entryBytes) {
+  const marker = table.subarray(entryBytes, entryBytes + 32);
+  if (marker.length !== 32) return false;
+  if (marker.every((byte) => byte === 0xff)) return true;
+  const end = table.subarray(entryBytes + 32, entryBytes + 64);
+  return littleEndian(marker).getUint16(0, true) === PARTITION_MD5_MAGIC &&
+    marker.subarray(2, 16).every((byte) => byte === 0xff) &&
+    end.length === 32 && end.every((byte) => byte === 0xff) &&
+    partitionDigestMatches(table.subarray(0, entryBytes), marker.subarray(16));
+}
+
+// A table supplied by the device can describe foreign or damaged flash. Validate the entire
+// map before following even the first selector: neither a role nor its label proves ownership.
+function hasSafeProbeRanges(table, partitions) {
+  if (!validPartitionTableEnd(table, partitions.length * 32) || !hasCompatibleNvs(partitions)) return false;
+  let previousEnd = FLASH_LAYOUT.nvs.offset;
+  const appSubtypes = new Set();
+  let otaCount = 0;
+  for (const partition of [...partitions].sort((a, b) => a.offset - b.offset)) {
+    const { type, subtype, offset, size } = partition;
+    const end = offset + size;
+    if (!size || offset < previousEnd || end > 0x100000000) return false;
+    previousEnd = end;
+    if (type === PARTITION_TYPE_DATA && subtype === 0 &&
+        (offset !== FLASH_LAYOUT.otadata.offset || size !== FLASH_LAYOUT.otadata.size)) return false;
+    if (type === 0) {
+      if (offset < FLASH_LAYOUT.ota0.offset || offset % 0x10000 !== 0 ||
+          size < APP_HEAD_BYTES || appSubtypes.has(subtype)) return false;
+      appSubtypes.add(subtype);
+      if (subtype >= 0x10 && subtype < 0x20) otaCount++;
+    }
+  }
+  for (let slot = 0; slot < otaCount; slot++) {
+    if (!appSubtypes.has(0x10 + slot)) return false;
+  }
+  return true;
+}
+
 export async function inspectInstalledFirmware(loader, expectedTable, flashSize, guard = () => {}) {
   const limit = flashBytes(flashSize) || MIN_FLASH_BYTES;
-  const tableBytes = expectedTable?.length || MAX_PARTITION_TABLE_BYTES;
+  const tableBytes = MAX_PARTITION_TABLE_BYTES;
   // A read that is skipped or comes back short leaves the installed firmware unknown, never foreign:
   // an unusual flash ID must not push a valid installation into Clean flash.
   const read = async (offset, length) => {
@@ -934,10 +1034,22 @@ export async function inspectInstalledFirmware(loader, expectedTable, flashSize,
     joined.set(chunk, table.length);
     table = joined;
   }
-  const used = partitionTableLength(table) ?? table.length;
-  const expectedUsed = expectedTable ? partitionTableLength(expectedTable) ?? expectedTable.length : -1;
-  const layoutMatches = used === expectedUsed && table.subarray(0, used).every((byte, index) => byte === expectedTable[index]);
+  const used = partitionTableLength(table);
+  const expectedUsed = expectedTable && partitionTableLength(expectedTable);
+  const layoutMatches = used !== undefined && used === expectedUsed &&
+    table.subarray(0, used + 32).every((byte, index) => byte === expectedTable[index]);
   const partitions = parsePartitionTable(table);
+  const unidentified = { layoutMatches: false, nvsMatches: false, firmware: null, slot: "" };
+  if (!partitions.length && table.every((byte) => byte === 0xff)) return unidentified;
+  if (!hasSafeProbeRanges(table, partitions)) return { ...unidentified, unsafeLayout: true };
+  const outside = partitions.find(({ offset, size }) => offset + size > limit);
+  if (outside) {
+    // An unknown flash ID can belong to a larger board. Keep the existing manual choice,
+    // but do not follow the table on the assumption that the board has that capacity.
+    if (!flashBytes(flashSize)) throw errorWithName("FlashReadError",
+      `0x${Math.max(outside.offset, limit).toString(16)} lies beyond the assumed 4MB flash.`);
+    return { ...unidentified, unsafeLayout: true };
+  }
   const otadata = partitions.find((partition) => partition.type === PARTITION_TYPE_DATA && partition.subtype === 0);
   const entries = [];
   if (otadata) {
@@ -977,26 +1089,40 @@ async function requireFlashCapacity(loader) {
 // otherwise cryptic post-flash boot loop into an actionable message. Reads that cannot resolve a
 // numeric revision fail open — the normal flash path and its on-device bootloader still apply.
 async function assertChipRevisionSupported(loader, chipFamily) {
-  const required = MIN_CHIP_REVISION_MAJOR[chipFamily];
+  const required = MIN_CHIP_REVISION[chipFamily];
   const chip = loader && loader.chip;
-  if (required === undefined || !chip || typeof chip.getChipRevision !== "function") return;
-  let revision;
+  if (!required || !chip) return;
+  let major;
+  let minor;
   try {
-    revision = await chip.getChipRevision(loader);
+    if (typeof chip.getMajorChipVersion === "function" && typeof chip.getMinorChipVersion === "function") {
+      // ESP32-C3's esptool-js getChipRevision() only returns the low 3 minor bits; major/minor
+      // reads distinguish v1.0/v1.1 (supported) from v0.0-v0.2 (unsupported).
+      major = await chip.getMajorChipVersion(loader);
+      minor = await chip.getMinorChipVersion(loader);
+    } else if (chipFamily === "ESP32" && typeof chip.getChipRevision === "function") {
+      const revision = await chip.getChipRevision(loader);
+      if (typeof revision !== "number" || !Number.isFinite(revision) || revision < 0) return;
+      major = revision;
+      minor = 0;
+    } else {
+      return;
+    }
   } catch (_error) {
     return;
   }
-  if (typeof revision !== "number" || revision >= required) return;
+  if (typeof major !== "number" || !Number.isFinite(major) || major < 0 ||
+      typeof minor !== "number" || !Number.isFinite(minor) || minor < 0) return;
+  if (major > required.major || (major === required.major && minor >= required.minor)) return;
   let description;
   try {
     if (typeof chip.getChipDescription === "function") description = await chip.getChipDescription(loader);
   } catch (_error) {}
-  const label = description || `${chipFamily} (revision ${revision})`;
+  const label = description || `${chipFamily} (revision v${major}.${minor})`;
   throw errorWithName(
     "UnsupportedChipRevisionError",
-    `${label} is pre-ECO3. The ${chipFamily} firmware requires chip revision v${required}.0 (ECO3) or ` +
-    `newer, so this board would flash but then fail to boot ("chip revision check failed"). Use an ECO3 ` +
-    `ESP32 (standard since ~2020) or an esp32s3/c3/c6 board — see Requirements in the README.`
+    `${label} ${required.prefix} The ${chipFamily} firmware requires chip revision ${required.label} or ` +
+    `newer, so this board would flash but then fail to boot ("chip revision check failed"). ${required.advice}`
   );
 }
 
@@ -1048,6 +1174,9 @@ export async function probeDevice({
       try {
         installed = await inspectInstalledFirmware(loader, expectedTable, flashSize, () => operation.guard());
       } catch (error) {
+        // A step deadline leaves readFlash running. Stop late acknowledgements and drain
+        // any active serial write before handing the port to the monitor or another loader.
+        if (error?.name === "FlashReadTimeoutError") await abortable.settleAbort();
         // A cancelled probe ends in awaitPortOperation regardless of this result.
         installed = { error: errorMessage(error) };
       }
@@ -1542,10 +1671,12 @@ export function attachWebInstaller({
     }
   };
   const describeInstalled = (installed) => {
+    if (installed?.unsafeLayout) return "Installed: unsupported partition layout; firmware was not inspected";
     const firmware = installed?.firmware;
-    const image = firmware?.project ? `${firmware.project} ${firmware.version} (${installed.slot})` : "no app";
-    if (configurationKeepable(installed)) return `Installed: ${image}; configuration can be kept`;
-    return `Installed: ${image}; ${installed?.nvsMatches ? "other firmware" : "NVS layout differs"}`;
+    const image = firmware?.project ?
+      `Boot candidate: ${firmware.project} ${firmware.version} (${installed.slot})` : "Installed: no app";
+    if (configurationKeepable(installed)) return `${image}; configuration can be kept`;
+    return `${image}; ${installed?.nvsMatches ? "other firmware" : "NVS layout differs"}`;
   };
   // Connect always asks with the browser's chooser; `paired` is a port the browser already lists as
   // paired, reconnected without asking (see reconnectPaired), which may leave a busy port unlogged.
