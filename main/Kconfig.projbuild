@@ -69,9 +69,12 @@ menu "Tesla Key Configuration"
         default ""
         help
             MQTT broker for the Home Assistant telemetry bridge, e.g.
-            "mqtt://192.0.2.1:1883". A bare "host:port" is also accepted.
-            Leave empty to disable MQTT. Can be set/changed at runtime in the web
-            UI (Connection → MQTT), which stores it in NVS and overrides this.
+            "mqtt://192.0.2.1:1883" or "mqtts://broker.example:8883". Bare
+            "host:port" is also accepted (`:8883` and credentialed brokers
+            default to `mqtts://`; explicit `mqtt://`/`mqtts://` schemes
+            default omitted ports to `1883`/`8883`). Leave empty to disable
+            MQTT. Can be set/changed at runtime in the web UI
+            (Connection → MQTT), which stores it in NVS and overrides this.
 
     config TESLA_MQTT_USERNAME
         string "MQTT username (optional)"

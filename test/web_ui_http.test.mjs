@@ -1058,11 +1058,17 @@ test("broker and syslog validation mirror the firmware whitespace set and byte l
   assert.equal(await check(() => context.editMqtt(), "mqtts://broker.example:8883"), "");
   assert.equal(await check(() => context.editMqtt(), "MQTT://192.0.2.20:1883"), "");
   assert.equal(await check(() => context.editMqtt(), "MQTTS://broker.example:8883"), "");
-  for (const good of ["mqtts://user:p%40ss@[2001:db8::1]:8883", "xn--bcher-kva.example:1883",
-                      "u%3aser:p%2F%25@host:65535", "[::ffff:192.0.2.1]:1883", "[fe80::1%25eth0]:1883",
+  for (const good of ["mqtts://broker.example", "mqtt://broker.example", "mqtts://[2001:db8::1]",
+                      "broker.example:8883", "mqtts://user:p%40ss@[2001:db8::1]:8883",
+                      "xn--bcher-kva.example:1883", "u%3aser:p%2F%25@host:65535",
+                      "[::ffff:192.0.2.1]:1883", "[fe80::1%25eth0]:1883",
                       "[1:2:3:4:5:6:7:8]:1", "[::]:1"])
     assert.equal(await check(() => context.editMqtt(), good), "", good);
-  for (const bad of ["mqtt://broker/path:2883", "broker?port:2883", "broker#port:2883",
+  for (const bad of ["mqtt://broker/path:2883", "mqtt://broker/path", "mqtts://broker?q",
+                     "mqtts://broker#f", "broker?port:2883", "broker#port:2883",
+                     "mqtts://", "mqtts://user:pw@", "mqtts://broker.example:",
+                     "mqtts://[2001:db8::1]:", "mqtts://[2001:db8::1]x",
+                     "[2001:db8::1]", "mqtts://2001:db8::1",
                      "user:pw@:1883", "user@@host:1883", "2001:db8::1:1883", "[]:1883", "[::1:1883",
                      "mqtts://[broker.local]:8883", "[dead]:1883", "[a::b::c]:1", "[1:2:3:4:5:6:7:8::]:1",
                      "[12345::1]:1", "[::ffff:192.0.2.256]:1", "[::ffff:192.00.2.1]:1", "[fe80::1%]:1",
@@ -1911,9 +1917,39 @@ test("askModal live validation enforces valid input, shows errors, and blocks sa
   context.askValidate();
   assert.equal(element("askOk").disabled, false);
   assert.equal(element("askErr").classList.contains("hide"), true);
+  assert.match(element("askHint").textContent, /Plaintext \(mqtt:\/\/\)/);
+
+  // Port 8883 and mqtts:// hint TLS
+  element("askInput").value = "broker.example:8883";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, false);
+  assert.match(element("askHint").textContent, /TLS \(mqtts:\/\/\)/);
+
+  element("askInput").value = "mqtt://broker.example:8883";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, false);
+  assert.match(element("askHint").textContent, /Plaintext \(mqtt:\/\/\)/);
+
+  element("askInput").value = "mqtts://broker.example";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, false);
+  assert.match(element("askHint").textContent, /TLS \(mqtts:\/\/\)/);
 
   context.askClose(null);
   await mqttPromise;
+
+  // editMqtt pre-fills scheme for active TLS and explicit plaintext :8883
+  context.state = { mqtt: { configured: true, broker: "broker.example:8884", tls: true } };
+  const tlsEdit = context.editMqtt();
+  assert.equal(element("askInput").value, "mqtts://broker.example:8884");
+  context.askClose(null);
+  await tlsEdit;
+
+  context.state = { mqtt: { configured: true, broker: "broker.example:8883", tls: false } };
+  const plain8883Edit = context.editMqtt();
+  assert.equal(element("askInput").value, "mqtt://broker.example:8883");
+  context.askClose(null);
+  await plain8883Edit;
 
   // 3. editSyslog validation
   const syslogPromise = context.editSyslog();

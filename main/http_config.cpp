@@ -473,16 +473,19 @@ static void on_mqtt_probe(void* handler_args, esp_event_base_t, int32_t id, void
     case MQTT_EVENT_ERROR: {
         auto* e = static_cast<esp_mqtt_event_handle_t>(event_data);
         if (e && e->error_handle) {
+            const auto* h = e->error_handle;
             // A refusal and an unreachable broker are different answers to the user: one means
             // "your credentials are wrong" (their input, 400), the other "nothing answered"
             // (the network, 502). Collapsing them into one message is what makes a broker
             // outage look like a typo.
-            if (e->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
-                ctx->result = tk::mqtt_tls_error_present(e->error_handle->esp_tls_stack_err,
-                                                         e->error_handle->esp_tls_cert_verify_flags)
+            if (h->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
+                ctx->result = tk::mqtt_tls_error_present(h->esp_tls_stack_err,
+                                                         h->esp_tls_cert_verify_flags)
                     ? tk::MqttProbeResult::TlsFailed : tk::MqttProbeResult::Unreachable;
-            } else {
+            } else if (h->error_type == MQTT_ERROR_TYPE_CONNECTION_REFUSED) {
                 ctx->result = tk::MqttProbeResult::Refused;
+            } else {
+                ctx->result = tk::MqttProbeResult::Unreachable;
             }
         }
         // Wake the request thread now, with the precise cause, rather than waiting for the
@@ -524,6 +527,17 @@ static tk::MqttProbeResult mqtt_probe_connect(const MqttProbeJob& job) {
     const std::string& uri = job.uri;
     const bool tls = tk::mqtt_uri_is_tls(uri);
 
+    if (!job.remaining()) return tk::MqttProbeResult::Timeout;
+    struct RestoreBridge {
+        bool paused = false;
+        ~RestoreBridge() { if (paused) mqtt_ha_resume_after_probe(); }
+    } bridge;
+    // Pause the live bridge BEFORE sampling INTERNAL heap: stopping an active TLS bridge frees
+    // its mbedTLS buffers and sockets so the probe sees the actual available contiguous block.
+    if (!mqtt_ha_pause_for_probe()) return tk::MqttProbeResult::Busy;
+    bridge.paused = true;
+    if (!job.remaining()) return tk::MqttProbeResult::Timeout;
+
     // The bridge retains its client object while paused. Check the INTERNAL largest block
     // before allocating the temporary client and its TLS buffers. A plain 8BIT query can
     // include PSRAM, which cannot satisfy these allocations.
@@ -537,6 +551,7 @@ static tk::MqttProbeResult mqtt_probe_connect(const MqttProbeJob& job) {
     esp_mqtt_client_config_t cfg = {};
     cfg.broker.address.uri = uri.c_str();
     if (tls) cfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.task.stack_size = tk::mqtt_client_task_stack_bytes(tls);
     // sdkconfig credentials are immortal literals. Referencing them directly avoids two needless
     // std::string allocations and guarantees there is no throwing construction after acquire.
     if (CONFIG_TESLA_MQTT_USERNAME[0] != '\0')
@@ -551,10 +566,6 @@ static tk::MqttProbeResult mqtt_probe_connect(const MqttProbeJob& job) {
     // keep dialling a wrong broker in the background after the answer was already reported.
     cfg.network.disable_auto_reconnect = true;
 
-    struct RestoreBridge {
-        bool paused = false;
-        ~RestoreBridge() { if (paused) mqtt_ha_resume_after_probe(); }
-    } bridge;
     MqttProbeResources resources; // destroyed before resuming the live client
     resources.owner.sem = xSemaphoreCreateBinary();
     resources.ctx.sem = resources.owner.sem;
@@ -569,9 +580,6 @@ static tk::MqttProbeResult mqtt_probe_connect(const MqttProbeJob& job) {
 
     // A failed start emits no event at all, so waiting would burn the whole window and then
     // blame a timeout. Nothing was started, so nothing is stopped.
-    if (!job.remaining()) return tk::MqttProbeResult::Timeout;
-    if (!mqtt_ha_pause_for_probe()) return tk::MqttProbeResult::Busy;
-    bridge.paused = true;
     if (!job.remaining()) return tk::MqttProbeResult::Timeout;
     if (esp_mqtt_client_start(resources.owner.client) != ESP_OK)
         return tk::MqttProbeResult::Internal;

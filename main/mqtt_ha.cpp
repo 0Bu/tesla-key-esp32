@@ -511,8 +511,13 @@ static void mqtt_event_handler(void*, esp_event_base_t, int32_t event_id, void* 
             default: break;
             }
         }
-        if (s_last_err.exchange(code) != code)
-            ESP_LOGE(TAG, "MQTT error (type %d)", ev && ev->error_handle ? ev->error_handle->error_type : -1);
+        if (s_last_err.exchange(code) != code) {
+            const auto* h = ev ? ev->error_handle : nullptr;
+            ESP_LOGE(TAG, "MQTT err %d (%d/%x)",
+                     h ? (int)h->error_type : -1,
+                     h ? h->esp_tls_stack_err : 0,
+                     h ? (unsigned)h->esp_tls_cert_verify_flags : 0u);
+        }
         break;
     }
     default:
@@ -740,6 +745,7 @@ static bool mqtt_ha_start_impl(VehicleController& vehicle,
     // as OTA). A broker presenting an untrusted/self-signed cert fails the handshake and the
     // bridge stays disconnected with an error in /status — we never downgrade to plaintext.
     if (s_tls) cfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
+    cfg.task.stack_size = tk::mqtt_client_task_stack_bytes(s_tls);
     if (!s_user.empty()) cfg.credentials.username = s_user.c_str();
     if (!s_pass.empty()) cfg.credentials.authentication.password = s_pass.c_str();
     cfg.session.last_will.topic     = s_avail.c_str();

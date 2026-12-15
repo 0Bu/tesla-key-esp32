@@ -100,16 +100,39 @@ inline bool mqtt_ipv6_literal(std::string_view host) {
 }
 
 // Is this a broker value we are willing to store? Empty is fine (it DISABLES MQTT); otherwise it
-// must be host:port — a non-empty host, a ':' separator, and a numeric port in 1..65535. An
-// optional "mqtt://" or "mqtts://" scheme prefix (case-insensitive) is tolerated, and so is
-// "user:pass@host:port" userinfo and bracketed IPv6. Only the authority can contain the port.
+// must be host:port (or mqtt[s]://[userinfo@]host[:port]). An optional "mqtt://" or "mqtts://"
+// scheme prefix (case-insensitive) is tolerated, and so is "user:pass@host:port" userinfo and
+// bracketed IPv6. Only the authority can contain the port.
+inline constexpr uint16_t kMqttDefaultPlainPort = 1883u;
+inline constexpr uint16_t kMqttDefaultTlsPort   = 8883u;
+inline constexpr int      kMqttTlsTaskStackBytes = 8192;
+
+// esp-mqtt defaults to 6144 B (MQTT_TASK_STACK), which is tight for TLS 1.2 + multi-CA chain
+// verification; raise only TLS sessions to 8192 B (matching ota_net) while keeping plaintext at 0
+// (= SDK default) so non-TLS bridges pay no extra RAM.
+inline constexpr int mqtt_client_task_stack_bytes(bool tls) noexcept {
+    return tls ? kMqttTlsTaskStackBytes : 0;
+}
+
+inline size_t mqtt_port_colon(std::string_view hp) noexcept {
+    if (hp.empty()) return hp.npos;
+    const size_t colon = hp.rfind(':');
+    if (colon == hp.npos) return hp.npos;
+    if (hp.front() == '[') {
+        const size_t close = hp.find(']');
+        return (close != hp.npos && colon == close + 1) ? colon : hp.npos;
+    }
+    return colon;
+}
+
 inline bool mqtt_broker_is_plausible(const std::string& broker) {
     if (broker.empty()) return true;                  // empty = disable
     if (broker.size() > kServiceTargetInputMaxBytes) return false;
 
     std::string_view authority = broker;
     const size_t scheme = authority.find("://");
-    if (scheme != std::string::npos) {
+    const bool has_scheme = (scheme != std::string_view::npos);
+    if (has_scheme) {
         if (scheme != 4 && scheme != 5) return false;
         for (size_t i = 0; i < scheme; ++i) {
             if (mqtt_ascii_lower(authority[i]) != "mqtts"[i]) return false;
@@ -128,13 +151,15 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
         }
         authority.remove_prefix(at + 1);
     }
-    const size_t colon = authority.rfind(':');
-    if (colon == std::string_view::npos || colon == 0) return false;
-    auto host = authority.substr(0, colon);
-    const bool bracketed = host.front() == '[' && host.back() == ']';
-    if (bracketed) {
-        if (!mqtt_ipv6_literal(host.substr(1, host.size() - 2))) return false;
+    if (authority.empty()) return false;
+    const size_t colon = mqtt_port_colon(authority);
+    if (colon == 0 || (colon == authority.npos && !has_scheme)) return false;
+    const auto host = (colon == authority.npos) ? authority : authority.substr(0, colon);
+    if (host.front() == '[') {
+        if (host.size() < 3 || host.back() != ']' ||
+            !mqtt_ipv6_literal(host.substr(1, host.size() - 2))) return false;
     } else if (!mqtt_authority_chars(host, ".-")) return false;
+    if (colon == authority.npos) return true;
     const auto port = authority.substr(colon + 1);
     if (port.empty() || port.size() > 5) return false;
     unsigned p = 0;
@@ -148,22 +173,39 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
 // The URI the client dials, from the stored broker string.
 //
 // THE SCHEME RULE, which is the part worth having in one place: the web UI keeps the simple
-// "host:port" form, so most entries arrive without a scheme. When credentials are present we
-// default to TLS rather than plaintext, because an MQTT CONNECT carries username and password in
-// the clear on plain mqtt — and a credentialed broker is exactly the one that tends to live off the
-// trusted LAN (a cloud, VLAN or VPN broker in the usual Home Assistant setup). Credentials are
-// "present" if credentials are configured or the authority embeds userinfo. A bare, credential-free
-// local broker stays on plaintext. An explicit scheme is always honoured, in either direction.
+// "host:port" form, so most entries arrive without a scheme. When credentials are present or the
+// broker uses the standard MQTTS port 8883 we default to TLS rather than plaintext, because an MQTT
+// CONNECT carries username and password in the clear on plain mqtt and port 8883 is the IANA
+// MQTT-over-TLS port. A bare, credential-free local broker on any other port stays on plaintext.
+// An explicit scheme is always honoured, in either direction, and defaults an omitted port to
+// 8883 (mqtts) or 1883 (mqtt).
 inline std::string mqtt_effective_uri(const std::string& broker, bool have_credentials) {
     std::string b = mqtt_trim(broker);
     if (b.empty()) return {};
     const size_t scheme = b.find("://");
+    const size_t auth_pos = (scheme != std::string::npos) ? scheme + 3 : 0;
+    const size_t at = b.rfind('@');
+    const size_t hp_pos = (at != std::string::npos && at >= auth_pos) ? at + 1 : auth_pos;
+    const std::string_view hp(b.data() + hp_pos, b.size() - hp_pos);
+    const size_t colon = mqtt_port_colon(hp);
     if (scheme != std::string::npos) {
         for (size_t i = 0; i < scheme; ++i) b[i] = mqtt_ascii_lower(b[i]);
+        if ((scheme == 4 || scheme == 5) && b.compare(0, scheme, "mqtts", scheme) == 0 &&
+            !hp.empty() && colon == hp.npos) {
+            b += (scheme == 5) ? ":8883" : ":1883";
+        }
         return b;
     }
-    const bool has_creds = have_credentials || b.find('@') != std::string::npos;
-    return (has_creds ? "mqtts://" : "mqtt://") + b;
+    bool tls = have_credentials || at != std::string::npos;
+    if (!tls && colon != hp.npos && colon > 0 &&
+        (hp.front() == '[' || hp.find(':') == colon)) {
+        auto ps = hp.substr(colon + 1);
+        if (ps.size() <= 5) {
+            if (ps.size() == 5 && ps.front() == '0') ps.remove_prefix(1);
+            tls = (ps == "8883");
+        }
+    }
+    return (tls ? "mqtts://" : "mqtt://") + b;
 }
 
 // Credential-free authority for status, UI and logs. The stored URI remains untouched for the
