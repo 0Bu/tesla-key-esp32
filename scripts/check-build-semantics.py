@@ -25,9 +25,13 @@ TARGETS = ("esp32", "esp32s3", "esp32c3", "esp32c6")
 COMPILE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".s"}
 MAIN_SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
 # Exact application units size-optimized for the signed OTA slot.
+APP_ONLY_SIZE_SOURCES = frozenset({
+    "main/mqtt_ha.cpp", "main/http_config.cpp",
+})
 OTA_SIZE_SOURCES = frozenset({
     "main/http_ota.cpp", "main/ota_update.cpp", "main/ota_transport.cpp",
-    "main/ota_http.cpp", "main/ota_coordinator.cpp", "main/ota_writer.cpp", "main/mqtt_ha.cpp",
+    "main/ota_http.cpp", "main/ota_coordinator.cpp", "main/ota_writer.cpp",
+    *APP_ONLY_SIZE_SOURCES,
 })
 OTA_SIZE_COMPILE_BLOCK = '''set_source_files_properties(
     "http_ota.cpp"
@@ -39,7 +43,11 @@ OTA_SIZE_COMPILE_BLOCK = '''set_source_files_properties(
     PROPERTIES COMPILE_OPTIONS "-Os"
 )
 if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)
-    set_source_files_properties("mqtt_ha.cpp" PROPERTIES COMPILE_OPTIONS "-Os")
+    set_source_files_properties(
+        "mqtt_ha.cpp"
+        "http_config.cpp"
+        PROPERTIES COMPILE_OPTIONS "-Os"
+    )
 endif()'''
 MANAGED_COMPONENTS = {
     "espressif__cjson",
@@ -1291,7 +1299,7 @@ def validate_effective_optimization(
     if local_source is not None and local_source.as_posix() in OTA_SIZE_SOURCES:
         if output != ota_owner_prefix + local_source.name + ".obj":
             raise SemanticsError(f"OTA size source has unexpected output owner: {file_name}")
-        if local_source.as_posix() != "main/mqtt_ha.cpp" or project_name == "tesla-key-esp32":
+        if local_source.as_posix() not in APP_ONLY_SIZE_SOURCES or project_name == "tesla-key-esp32":
             expected = ["-Og", "-Os"]
     elif output in {ota_owner_prefix + Path(name).name + ".obj" for name in OTA_SIZE_SOURCES}:
         raise SemanticsError(f"OTA optimisation owner lacks its exact project source: {file_name}")
@@ -2452,6 +2460,8 @@ def self_test_build_graph_contract(repository_root: Path) -> None:
                 "if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)", "if(CONFIG_TESLA_CONFIG_REPAIR_USB)")),
             ("wrong MQTT size-profile unit", main_cmake_text.replace(
                 OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"mqtt_ha.cpp"', '"syslog.cpp"'))),
+            ("wrong HTTP config size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_config.cpp"', '"syslog.cpp"'))),
             ("extra OTA source", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',
                 '"vehicle_ctrl.cpp"\n    PROPERTIES COMPILE_OPTIONS "-Os"')),
             ("OTA override", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',
@@ -3251,7 +3261,7 @@ def self_test_optimization_contract() -> None:
                                 ["-Og", "-Os", "-Os"], ["-Og", "-Og", "-Os"],
                                 ["-Og", "-O3", "-Os"]):
                         check(target, [(ota_source, ota_output, bad+["-fstack-usage"])], error="effective optimisation")
-                    repair_flags = ["-Og"] if local_name == "main/mqtt_ha.cpp" else ["-Og", "-Os"]
+                    repair_flags = ["-Og"] if local_name in APP_ONLY_SIZE_SOURCES else ["-Og", "-Os"]
                     def check_repair(flags):
                         validate_effective_optimization(str(ota_source), ota_source, ota_output,
                             flags, target, {}, build, root, sdk, "tesla-key-config-repair")

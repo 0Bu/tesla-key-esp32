@@ -59,10 +59,15 @@ static int xTaskCreate(void (*task)(void*), const char*, int stack, void* arg, i
 }
 static void vTaskDelete(void*) {}
 static void vTaskDelay(TickType_t ticks) { now += ticks; }
+static size_t largest_free = 64 * 1024;
+static size_t pause_frees_to = 0;
+static int last_cfg_stack_size = -1;
+static int last_cfg_crt_bundle = 0;
 static int esp_mqtt_client_stop(int) {
     ++stops;
     // Pinned SDK stop sends DISCONNECT before closing the socket; no will is published.
     if (s_connected) assert(retained == "offline");
+    if (stop_ok && pause_frees_to > largest_free) largest_free = pause_frees_to;
     return stop_ok ? ESP_OK : -1;
 }
 static int esp_mqtt_client_start(int) { ++starts; return restart_ok ? ESP_OK : -1; }
@@ -78,9 +83,10 @@ static auto runtime_admission_state() { return admission; }
 
 constexpr char CONFIG_TESLA_MQTT_USERNAME[] = "", CONFIG_TESLA_MQTT_PASSWORD[] = "";
 constexpr int MALLOC_CAP_8BIT = 1, MALLOC_CAP_INTERNAL = 2;
-static size_t heap_caps_get_largest_free_block(int) { return 64 * 1024; }
+static size_t heap_caps_get_largest_free_block(int) { return largest_free; }
 enum esp_mqtt_event_id_t {MQTT_EVENT_ANY, MQTT_EVENT_CONNECTED, MQTT_EVENT_DISCONNECTED, MQTT_EVENT_ERROR};
 using esp_event_base_t = int;
+constexpr int MQTT_ERROR_TYPE_CONNECTION_REFUSED = 2;
 constexpr int MQTT_ERROR_TYPE_TCP_TRANSPORT = 7;
 struct Error { int error_type, esp_tls_stack_err; unsigned esp_tls_cert_verify_flags; };
 struct Event { Error* error_handle; };
@@ -90,6 +96,7 @@ struct esp_mqtt_client_config_t {
     struct { const char* username; struct {const char* password;} authentication; const char* client_id; } credentials;
     struct { int timeout_ms; bool disable_auto_reconnect; } network;
     struct { int keepalive; } session;
+    struct { int stack_size; } task;
 };
 constexpr int esp_crt_bundle_attach = 1;
 using Callback = void (*)(void*, esp_event_base_t, int32_t, void*);
@@ -98,6 +105,8 @@ using esp_mqtt_client_handle_t = ProbeClient*;
 static ProbeClient* esp_mqtt_client_init(esp_mqtt_client_config_t* cfg) {
     // The pinned SDK supplies the live MAC-based client ID when this pointer is null.
     assert(cfg->credentials.client_id == nullptr && cfg->network.timeout_ms > 0);
+    last_cfg_stack_size = cfg->task.stack_size;
+    last_cfg_crt_bundle = cfg->broker.verification.crt_bundle_attach;
     return new ProbeClient;
 }
 static int esp_mqtt_client_register_event(ProbeClient* client, esp_mqtt_event_id_t, Callback callback, void* ctx) {
@@ -129,12 +138,14 @@ static int esp_mqtt_client_stop(ProbeClient*) {
     if (slow_cleanup) now += kMqttProbeWindowMs + 1;
     return ESP_OK;
 }
+static bool tls_fail = false;
 static int esp_mqtt_client_start(ProbeClient* client) {
     assert(!s_configured || s_bridge_state.load() == BridgeState::Paused);
     ++probes;
-    Error denial{0, 0, 0};
+    Error denial{tls_fail ? MQTT_ERROR_TYPE_TCP_TRANSPORT : MQTT_ERROR_TYPE_CONNECTION_REFUSED,
+                 tls_fail ? -0x3000 : 0, tls_fail ? 8u : 0u};
     Event event{&denial};
-    if (!no_reply) client->callback(client->context, 0, refuse ? MQTT_EVENT_ERROR : MQTT_EVENT_CONNECTED, &event);
+    if (!no_reply) client->callback(client->context, 0, (refuse || tls_fail) ? MQTT_EVENT_ERROR : MQTT_EVENT_CONNECTED, &event);
     return ESP_OK;
 }
 
@@ -202,4 +213,34 @@ int main() {
     assert(semaphores == 0 && !s_mqtt_probe_busy);
     spawn_ok = true;
     assert(mqtt_probe_broker("mqtt://next:1883") == Result::Ok);
+    assert(last_cfg_stack_size == 0 && last_cfg_crt_bundle == 0);
+
+    // MQTTS probe uses the 8192 B TLS task stack, attaches the CA bundle, and pauses the live
+    // bridge BEFORE sampling INTERNAL heap so stopping a live TLS bridge frees its buffers first.
+    largest_free = 32 * 1024;
+    pause_frees_to = 64 * 1024;
+    s_bridge_state.store(BridgeState::Running);
+    s_configured = true;
+    s_connected = true;
+    retained = "online";
+    assert(mqtt_probe_broker("mqtts://candidate:8883") == Result::Ok);
+    assert(last_cfg_stack_size == 8192 && last_cfg_crt_bundle == esp_crt_bundle_attach);
+    assert(!mqtt_ha_ready_to_publish() && starts == 7);
+    assert(mqtt_ha_ready_to_publish());
+
+    // If INTERNAL heap remains below the TLS floor even after pausing, NoHeap resumes the bridge.
+    largest_free = 32 * 1024;
+    pause_frees_to = 0;
+    s_connected = true;
+    retained = "online";
+    assert(mqtt_probe_broker("mqtts://candidate:8883") == Result::NoHeap);
+    assert(s_bridge_state.load() == BridgeState::ResumeDue);
+    assert(!mqtt_ha_ready_to_publish() && starts == 8);
+    assert(mqtt_ha_ready_to_publish());
+
+    // TLS handshake / cert verification error surfaces as TlsFailed.
+    largest_free = 64 * 1024;
+    tls_fail = true;
+    assert(mqtt_probe_broker("mqtts://candidate:8883") == Result::TlsFailed);
+    tls_fail = false;
 }

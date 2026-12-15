@@ -62,7 +62,8 @@ def service_target(value, *, mqtt):
     if b' ' in raw:
         raise ValueError('invalid service address')
     authority = raw
-    if b'://' in raw:
+    has_scheme = b'://' in raw
+    if has_scheme:
         scheme, authority = raw.split(b'://', 1)
         if not mqtt or scheme.lower() not in (b'mqtt', b'mqtts'):
             raise ValueError('invalid service scheme')
@@ -72,23 +73,46 @@ def service_target(value, *, mqtt):
         userinfo, _, authority = authority.rpartition(b'@')
         if re.search(rb"[^a-zA-Z0-9._!~*'();:&=+$,%\-]|%(?:00|(?![0-9a-fA-F]{2}))", userinfo):
             raise ValueError('invalid MQTT credentials')
-    host, separator, port = authority.rpartition(b':')
-    if not separator and not mqtt:
-        host = authority
-    elif not (host and 1 <= len(port) <= 5 and port.isdigit() and 1 <= int(port) <= 65535):
-        raise ValueError('invalid service host or port')
-    if mqtt:
-        bracketed = host.startswith(b'[') and host.endswith(b']')
-        if bracketed:
+        if not authority:
+            raise ValueError('invalid service host or port')
+        if authority.startswith(b'['):
+            close = authority.find(b']')
+            if close <= 1:
+                raise ValueError('invalid MQTT host')
+            host = authority[:close + 1]
+            rest = authority[close + 1:]
+            if not rest:
+                if not has_scheme:
+                    raise ValueError('invalid service host or port')
+            else:
+                if not rest.startswith(b':'):
+                    raise ValueError('invalid MQTT host')
+                port = rest[1:]
+                if not (1 <= len(port) <= 5 and port.isdigit() and 1 <= int(port) <= 65535):
+                    raise ValueError('invalid service host or port')
             address, scoped, zone = host[1:-1].partition(b'%')
             if scoped and not re.fullmatch(rb'[A-Za-z0-9._~%\-]+', zone):
                 raise ValueError('invalid MQTT IPv6 zone')
             ipaddress.IPv6Address(address.decode('ascii'))
-        elif not re.fullmatch(rb'[A-Za-z0-9.-]+', host):
+            return raw
+        host, separator, port = authority.rpartition(b':')
+        if not separator:
+            if not has_scheme:
+                raise ValueError('invalid service host or port')
+            host = authority
+        elif not (host and 1 <= len(port) <= 5 and port.isdigit() and 1 <= int(port) <= 65535):
+            raise ValueError('invalid service host or port')
+        if not re.fullmatch(rb'[A-Za-z0-9.-]+', host):
             raise ValueError('invalid MQTT host')
+        return raw
+    host, separator, port = authority.rpartition(b':')
+    if not separator:
+        host = authority
+    elif not (host and 1 <= len(port) <= 5 and port.isdigit() and 1 <= int(port) <= 65535):
+        raise ValueError('invalid service host or port')
     # Match the dashboard's ECMAScript whitespace, including BOM and Unicode space separators.
-    if not mqtt and (b'/' in host or b':' in host or re.search(
-            r'[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', value)):
+    if b'/' in host or b':' in host or re.search(
+            r'[\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]', value):
         raise ValueError('invalid syslog host')
     return raw
 

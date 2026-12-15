@@ -6967,14 +6967,25 @@ static void test_mqtt_uri() {
     CHECK(tk::mqtt_broker_is_plausible("MQTT://broker.example:1883"));
     CHECK(tk::mqtt_broker_is_plausible("mqtts://broker.example:8883"));
     CHECK(tk::mqtt_broker_is_plausible("MQTTS://broker.example:8883"));
+    CHECK(tk::mqtt_broker_is_plausible("mqtts://broker.example"));
+    CHECK(tk::mqtt_broker_is_plausible("MQTTS://User:Pass@Broker.Example"));
+    CHECK(tk::mqtt_broker_is_plausible("mqtt://broker.example"));
+    CHECK(tk::mqtt_broker_is_plausible("mqtts://[2001:db8::1]"));
+    CHECK(tk::mqtt_broker_is_plausible("mqtt://[2001:db8::1]"));
+    CHECK(tk::mqtt_broker_is_plausible("broker.example:8883"));
+    CHECK(tk::mqtt_broker_is_plausible("[2001:db8::1]:8883"));
     CHECK(tk::mqtt_broker_is_plausible("user:pw@broker.example:1883"));
     for (const char* value : {"mqtts://user:p%40ss@[2001:db8::1]:8883", "xn--bcher-kva.example:1883",
                               "u%3aser:p%2F%25@host:65535", "[::ffff:192.0.2.1]:1883",
                               "[fe80::1%25eth0]:1883", "[1:2:3:4:5:6:7:8]:1", "[::]:1"}) {
         CHECK(tk::mqtt_broker_is_plausible(value));
     }
-    for (const char* value : {"mqtt://broker/path:2883", "broker?port:2883",
+    for (const char* value : {"mqtt://broker/path:2883", "mqtt://broker/path", "mqtts://broker?q",
+                              "mqtts://broker#f", "broker?port:2883",
                               "broker#port:2883", "user:pw@:1883", "user@@host:1883",
+                              "mqtts://", "mqtts://user:pw@", "mqtts://broker.example:",
+                              "mqtts://[2001:db8::1]:", "mqtts://[2001:db8::1]x",
+                              "[2001:db8::1]", "mqtts://2001:db8::1",
                               "2001:db8::1:1883", "[]:1883", "[::1:1883", "mqtts://[broker.local]:8883",
                               "[dead]:1883", "[a::b::c]:1", "[1:2:3:4:5:6:7:8::]:1", "[12345::1]:1",
                               "[::ffff:192.0.2.256]:1", "[::ffff:192.00.2.1]:1", "[fe80::1%]:1",
@@ -6995,30 +7006,45 @@ static void test_mqtt_uri() {
     CHECK(!tk::mqtt_broker_is_plausible("broker.example:18a3"));
     CHECK(!tk::mqtt_broker_is_plausible("broker example:1883"));          // whitespace
 
-    // THE RULE WORTH SHARING: credentials (username or password) imply TLS. A plain-mqtt
-    // CONNECT carries credentials in the clear, and a credentialed broker is the one that tends to
-    // live off the trusted LAN.
+    // THE RULE WORTH SHARING: credentials (username or password) or standard MQTTS port 8883 imply
+    // TLS. A plain-mqtt CONNECT carries credentials in the clear, and port 8883 is MQTTS.
     CHECK(tk::mqtt_effective_uri("host:1883", false) == "mqtt://host:1883");
     CHECK(tk::mqtt_effective_uri("host:1883", true)  == "mqtts://host:1883"); // includes password-only
+    CHECK(tk::mqtt_effective_uri("broker.example:8883", false) == "mqtts://broker.example:8883");
+    CHECK(tk::mqtt_effective_uri("[2001:db8::1]:8883", false) == "mqtts://[2001:db8::1]:8883");
+    CHECK(tk::mqtt_effective_uri("broker.example:08883", false) == "mqtts://broker.example:08883");
     CHECK(tk::mqtt_effective_uri("u:p@host:1883", false) == "mqtts://u:p@host:1883");
     // Explicit scheme is lowercased without altering authority/userinfo case, and honoured in both directions.
     CHECK(tk::mqtt_effective_uri("mqtt://host:1883", true) == "mqtt://host:1883");
+    CHECK(tk::mqtt_effective_uri("mqtt://broker.example:8883", false) == "mqtt://broker.example:8883");
+    CHECK(tk::mqtt_effective_uri("mqtt://broker.example:8883", true) == "mqtt://broker.example:8883");
     CHECK(tk::mqtt_effective_uri("MQTT://User:Pass@Host.Example:1883", true) ==
           "mqtt://User:Pass@Host.Example:1883");
     CHECK(tk::mqtt_effective_uri("mqtts://host:8883", false) == "mqtts://host:8883");
+    CHECK(tk::mqtt_effective_uri("mqtts://broker.example:1883", false) == "mqtts://broker.example:1883");
     CHECK(tk::mqtt_effective_uri("MQTTS://Host.Example:8883", false) ==
           "mqtts://Host.Example:8883");
+    CHECK(tk::mqtt_effective_uri("mqtts://broker.example", false) == "mqtts://broker.example:8883");
+    CHECK(tk::mqtt_effective_uri("MQTTS://User:Pass@Broker.Example", false) ==
+          "mqtts://User:Pass@Broker.Example:8883");
+    CHECK(tk::mqtt_effective_uri("mqtts://[2001:db8::1]", false) == "mqtts://[2001:db8::1]:8883");
+    CHECK(tk::mqtt_effective_uri("mqtt://broker.example", true) == "mqtt://broker.example:1883");
     CHECK(tk::mqtt_effective_uri("   host:1883  ", false) == "mqtt://host:1883");
     CHECK(tk::mqtt_effective_uri("", true).empty());   // empty stays empty: it disables the bridge
 
     // Human-readable surfaces never receive embedded credentials. The client still dials the
     // original URI; this projection is only for /status, UI defaults and logs.
     CHECK(tk::mqtt_broker_display("mqtt://host:1883") == "host:1883");
+    CHECK(tk::mqtt_broker_display(tk::mqtt_effective_uri("mqtts://broker.example", false)) ==
+          "broker.example:8883");
     CHECK(tk::mqtt_broker_display("mqtts://user:secret@broker.example:8883") ==
           "broker.example:8883");
     CHECK(tk::mqtt_broker_display(" user@realm:pw@host:1883/path ") == "host:1883");
     CHECK(tk::mqtt_broker_display("mqtt://user:secret/path@host:1883") == "host:1883");
     CHECK(tk::mqtt_broker_display("").empty());
+
+    CHECK(tk::mqtt_client_task_stack_bytes(true) == 8192);
+    CHECK(tk::mqtt_client_task_stack_bytes(false) == 0);
 
     CHECK(tk::mqtt_uri_is_tls("mqtts://h:8883"));
     CHECK(tk::mqtt_uri_is_tls("MQTTS://h:8883"));

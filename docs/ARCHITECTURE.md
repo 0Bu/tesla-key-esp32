@@ -80,7 +80,7 @@ The firmware drives `TeslaBLE::Client` directly from `main/logic/` framing, UUID
 
 `mqtt_ha.cpp` runs in `mqtt_pub` reading caches only (no command subscriptions). Discovery rounds snapshot active IPv4 for configuration links (omitted if missing or changed); presence-aware templates emit `None` for unknown values; `boot_time` requires NTP authority; stack minima add no entities.
 
-Saving a changed broker reserves the configuration restart gate first. A transient worker pauses the bridge and tests the candidate with the same SDK client ID. Before a clean disconnect cancels its last will, the bridge publishes retained `offline` to its current broker. An in-flight publish, pending QoS 1 messages or a failed offline write defers the probe. HTTP waits up to `8 s`. Only HTTP can commit, so a late worker result cannot persist a timed-out submission. The worker keeps exclusive probe ownership through SDK shutdown and callback retirement. The publisher then restarts its original client, retrying SDK startup failures.
+Saving a changed broker reserves the configuration restart gate first. A transient worker pauses the bridge (freeing any active TLS session before checking INTERNAL contiguous heap) and tests the candidate with the same SDK client ID (`8192 B` task stack for `mqtts://`, `6144 B` SDK default for `mqtt://`). Before a clean disconnect cancels its last will, the bridge publishes retained `offline` to its current broker. An in-flight publish, pending QoS 1 messages or a failed offline write defers the probe. HTTP waits up to `8 s`. Only HTTP can commit, so a late worker result cannot persist a timed-out submission. The worker keeps exclusive probe ownership through SDK shutdown and callback retirement. The publisher then restarts its original client, retrying SDK startup failures.
 
 On reconnect, the publisher sends `discovery → online → state`. Invalid domains publish `{}` once per connection (rearmed on reconnect), sticky JSON ownership prevents partial retained objects, build/publish failures rearm, and the task feeds the `60 s` TWDT at loop boundaries and after each completed publish ([Topics](API.md#mqtt-topics), [Setup](USER_GUIDE.md#home-assistant-mqtt), [TLS](SECURITY.md#mqtt-transport)).
 
@@ -285,7 +285,7 @@ IDF/library tasks also run project code (configured/default sizes shared across 
 | setup HTTP server | `provisioning.cpp`: `hcfg.stack_size=6144` | setup form handlers, while the vehicle stack is down |
 | ESP timer task | `CONFIG_ESP_TIMER_TASK_STACK_SIZE=3584` | `ble_scan` timeout callback (not an ISR or the FreeRTOS timer service) |
 | default event loop | `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=2304` | WiFi/IP/Ethernet lifecycle callbacks |
-| ESP-MQTT client tasks | locked component `MQTT_TASK_STACK`, default 6144; project does not override | publisher events and the transient configuration broker-probe callback in `http_config.cpp` |
+| ESP-MQTT client tasks | locked component `MQTT_TASK_STACK`, default 6144 (`mqtts://` sets `cfg.task.stack_size=8192` via `logic/mqtt_uri.hpp`) | publisher events and the transient configuration broker-probe callback in `http_config.cpp` |
 | ping session task | project leaves `ESP_PING_DEFAULT_CONFIG()` task settings unchanged | network-watchdog and Syslog ping completion callbacks |
 | lwIP task | `CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=3072` | `sntp_sync_time` clock update, atomic checkpoint publication and sync/error status log (no checkpoint NVS or time formatting), plus `syslog_arp_lookup_cb` via `esp_netif_tcpip_exec` |
 

@@ -126,17 +126,17 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or `mqtt[s]://host[:port]`) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
-Use `mqtts://` for credentials and check `mqtt.tls` and `mqtt.error` in `/status`.
+Use `host:8883` or `mqtts://host[:port]` for TLS (verified against bundled CA roots with SNI and no plaintext fallback; use explicit `mqtt://host:8883` only if you intentionally run plaintext on port `8883`), and check `mqtt.tls` and `mqtt.error` in `/status`.
 [Transport selection and trust](SECURITY.md#mqtt-transport)
 
 Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key Configuration*.
 
 | Option | Default | Purpose |
 |--------|---------|---------|
-| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host:port`; empty = disabled). Overridden by the broker saved through the web UI. |
+| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host[:port]`, `mqtts://host[:port]`, or `host:port`; `:8883` and credentials default to `mqtts://`; empty = disabled). Overridden by the broker saved through the web UI. |
 | `CONFIG_TESLA_MQTT_USERNAME` / `_PASSWORD` | `""` | Broker auth (optional). |
 | `CONFIG_TESLA_MQTT_DISCOVERY_PREFIX` | `homeassistant` | HA discovery prefix. |
 | `CONFIG_TESLA_MQTT_BASE_TOPIC` | `tesla-key` | State-topic prefix. |

@@ -1126,17 +1126,24 @@ function editVin(){
 }
 function editMqtt(){
   if(isOtaBusy() || cfgGuardBusy()) return Promise.resolve();
-  var cur=(state&&state.mqtt&&state.mqtt.broker)?state.mqtt.broker:'';
+  var mq=state&&state.mqtt;
+  var cur=(mq&&mq.broker)?((mq.tls?'mqtts://':(/:8883$/.test(mq.broker)?'mqtt://':''))+mq.broker):'';
   return askText({
-    title:'MQTT broker', label:'Broker (IP:PORT or URI)', value:cur, placeholder:'192.0.2.20:1883', mono:true,
-    hint:function(){ return 'Empty disables MQTT'; },
+    title:'MQTT broker', label:'Broker (IP:PORT or URI)', value:cur, placeholder:'broker.example:8883', mono:true,
+    hint:function(x){
+      var v=trimServiceTarget(x);
+      if(!v) return 'Empty disables MQTT';
+      var s=v.indexOf('://'), tls=s>=0 ? v.slice(0,s).toLowerCase()==='mqtts'
+        : (v.indexOf('@')>=0 || /(?:^|\]|[^:]):0*8883$/.test(v.slice(v.lastIndexOf('@')+1)));
+      return tls ? 'TLS (mqtts://)' : 'Plaintext (mqtt://) · :8883 or mqtts:// for TLS';
+    },
     validate:function(x){
       var v=trimServiceTarget(x);
       if(!v) return null;
       if(/\s/.test(v)) return 'Invalid broker — spaces not allowed';
       if(utf8Len(v)>64) return 'Broker too long (max 64 bytes)';
-      var auth=v, scheme=auth.indexOf('://');
-      if(scheme>=0){
+      var auth=v, scheme=auth.indexOf('://'), hasScheme=scheme>=0;
+      if(hasScheme){
         var sch=auth.slice(0,scheme).toLowerCase();
         if(sch!=='mqtt'&&sch!=='mqtts') return 'Unsupported scheme — use mqtt:// or mqtts://';
         auth=auth.slice(scheme+3);
@@ -1145,17 +1152,21 @@ function editMqtt(){
       var at=auth.indexOf('@');
       if(at>=0 && /[^a-z0-9._!~*'();:&=+$,%\-]|%(?:00|(?![0-9a-f]{2}))/i.test(auth.slice(0,at))) return 'Invalid broker credentials';
       auth=auth.slice(at+1);
+      if(!auth) return 'Invalid broker — use host:port';
       var colon=auth.lastIndexOf(':');
-      if(colon<=0) return 'Invalid broker — use host:port';
-      var host=auth.slice(0,colon), port=auth.slice(colon+1);
+      if(auth[0]==='['){ var cl=auth.indexOf(']'); colon=(cl>=0&&colon===cl+1)?colon:-1; }
+      if(colon===0 || (colon<0 && !hasScheme)) return 'Invalid broker — use host:port';
+      var host=colon<0?auth:auth.slice(0,colon), port=colon<0?'':auth.slice(colon+1);
       if(host[0]==='['){
         var literal=/^\[([a-f0-9:.]+)(?:%[a-z0-9._~%\-]+)?\]$/i.exec(host);
         if(!literal) return 'Invalid broker host';
         try{ new URL('http://['+literal[1]+']/'); }catch(e){ return 'Invalid broker host'; }
       }else if(!/^[a-z0-9.-]+$/i.test(host)) return 'Invalid broker host';
-      if(!host||!port||!/^\d{1,5}$/.test(port)) return 'Invalid port (1–65535)';
-      var p=parseInt(port,10);
-      if(p<1||p>65535) return 'Port out of range (1–65535)';
+      if(colon>=0){
+        if(!port||!/^\d{1,5}$/.test(port)) return 'Invalid port (1–65535)';
+        var p=parseInt(port,10);
+        if(p<1||p>65535) return 'Port out of range (1–65535)';
+      }
       return null;
     },
     note:'For Home Assistant. Saved credentials stay hidden; leaving the shown host unchanged keeps them.',
