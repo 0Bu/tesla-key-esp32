@@ -29,7 +29,7 @@ Web Serial **Flash** checks the boot candidate's project and the name, type and 
 
 ## MQTT transport
 
-Broker URIs accept optional case-insensitive `mqtt://` or `mqtts://` schemes and reject all others. Schemeless entries pick TLS (`mqtts://`) when credentials/userinfo are present and plaintext (`mqtt://`) otherwise. Explicit schemes normalize to lowercase while preserving authority/userinfo case and honoring explicit direction (so `mqtt://` can send credentials in cleartext). TLS verifies bundled CA roots with no plaintext fallback. Status reports transport and connection error without credentials. See [User Guide](USER_GUIDE.md#home-assistant-mqtt) for setup and [Architecture](ARCHITECTURE.md#home-assistant-mqtt-bridge) for admission/retries.
+Broker URIs accept optional case-insensitive `mqtt://` or `mqtts://` schemes and reject all others. Schemeless entries pick TLS (`mqtts://`) when credentials/userinfo are present or port `8883` is specified, and plaintext (`mqtt://`) otherwise. Explicit schemes normalize to lowercase while preserving authority/userinfo case, default an omitted port to `8883` (`mqtts://`) or `1883` (`mqtt://`), and honor explicit direction (so `mqtt://` can send credentials or use port `8883` in cleartext). TLS verifies bundled CA roots with SNI and no plaintext fallback. Status reports transport and connection error without credentials. See [User Guide](USER_GUIDE.md#home-assistant-mqtt) for setup and [Architecture](ARCHITECTURE.md#home-assistant-mqtt-bridge) for admission/retries.
 
 ## HTTP API exposure
 
