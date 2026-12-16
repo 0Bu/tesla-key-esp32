@@ -1,1 +1,1 @@
-{"version":"1.6.17-dev.1","changelog":"v1.6.17-dev.1 — Support port-8883 MQTTS default, default ports, and 8 KiB TLS stack"}
+{"version":"1.6.17-dev.2","changelog":"v1.6.17-dev.1 — Support port-8883 MQTTS default, default ports, and 8 KiB TLS stack\nv1.6.17-dev.2 — Add TCP connect reachability fallback"}
