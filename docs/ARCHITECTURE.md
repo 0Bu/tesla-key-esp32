@@ -95,7 +95,7 @@ Boot metadata sits in immutable fixed arrays (no dynamic payload allocation). Li
 Mirrors console lines to the RAM ring and a fixed `24`-item queue (`SyslogMsg`: `256 B` payload + `2 B` length = `258 B`). `diag_vprintf_` formats directly into one stack `SyslogMsg`, checks `diag_capture_context_safe_()` (also used by stack HWM sampling) to skip ISR/critical/nonrunning-scheduler contexts under `dropped_lines`, and runs unconditional MQTT URI error replacement on Serial. RFC5424 facility `user` maps `E/W/I/D/V` → `3/4/6/7` (unrecognized → info; boot replay marks `BOOT` INFO, `CRASH` ERROR from live snapshot so dismissed crashes never replay; best-effort, [unredacted](SECURITY.md#syslog-and-diagnostic-export)).
 
 - **Ring lock & exports:** Ring lock covers bounded copies and sink snapshots only; sinks run after unlock. Chunked exports bind append count + clear epoch, drop wrapped first lines and redact overlong lines whole; recognized V1 library and identifier-bearing app records flatten embedded CR/LF in the ring copy, and the boot sink replaces known MQTT URI parse errors before all sinks even if ring lock fails ([API](API.md#diagnostic-export-and-heap-trend)).
-- **Resolution & reachability:** DNS resolves and reprobes every ~`10 s` (delivery requires resolution, not advisory ARP/ICMP/TCP). Local collectors probe ARP inside lwIP `tcpip_thread` via `esp_netif_tcpip_exec()`; if ARP and ICMP echo do not answer, reachability falls back to an `800 ms` non-blocking TCP connect probe on the configured port (clean close without `SO_LINGER`, held `60 s` on success to avoid `TIME_WAIT` churn), logging only transitions and rejecting `syslog:` lines to prevent loops.
+- **Resolution & reachability:** DNS resolves and reprobes every ~`10 s` (delivery requires resolution, not the advisory TCP probe). Reachability runs an `800 ms` non-blocking TCP connect probe on the configured port (clean close without `SO_LINGER`, held `60 s` on success to avoid `TIME_WAIT` churn; no ARP or ICMP ping), logging only transitions and rejecting `syslog:` lines to prevent loops.
 - **Startup gate:** `syslog_start_gate.hpp` publishes the process-lifetime queue only after task creation succeeds.
 
 ## Heap-exhaustion watchdog (last-resort escalation)
@@ -160,9 +160,9 @@ Samples feed the `.noinit` retained trend after critical evaluation under a zero
 
 ### Live stack-headroom evidence
 
-`stack_watch.cpp` records current-task high-water minima across `25` context lanes packed into a `24 B` atomic bank via strong CAS (`C3` uses SDK interrupt-masked 32-bit atomics; other targets require lock-free 32-bit atomics; stack scans precede CAS with zero allocation, logging or mutex waits).
+`stack_watch.cpp` records current-task high-water minima across `24` context lanes packed into a `24 B` atomic bank via strong CAS (`C3` uses SDK interrupt-masked 32-bit atomics; other targets require lock-free 32-bit atomics; stack scans precede CAS with zero allocation, logging or mutex waits).
 - Values are conservative `256 B` lower bounds (`0` = `0–255 B`, `null` = unsampled, `>=15872` saturates); consumers emit `stack_min_free_quantum_bytes:256` and never use the bank for health, restart or command admission (the supervisor keeps its separate exact own-stack sample).
-- `test/stack_context_hook_owners.json` (`test/test_stack_context_hooks.py`) pins entry-to-lane mappings including fixed `PingNet`/`PingSyslog` callbacks. Task entries, loop scopes and pre-delete/restart hooks complement callback exit scopes; logger exit refuses ISR/critical/nonrunning-scheduler/no-task contexts and aggregates caller tasks (`OtaParser` likewise aggregates coordinator-caller parser callbacks, separate from `ota_net`).
+- `test/stack_context_hook_owners.json` (`test/test_stack_context_hooks.py`) pins entry-to-lane mappings including the fixed `PingNet` callback. Task entries, loop scopes and pre-delete/restart hooks complement callback exit scopes; logger exit refuses ISR/critical/nonrunning-scheduler/no-task contexts and aggregates caller tasks (`OtaParser` likewise aggregates coordinator-caller parser callbacks, separate from `ota_net`).
 
 ### Clock authority and session establishment
 
@@ -239,7 +239,7 @@ Separate subsystem owners (no single global nesting order); keep diagnostic/cach
 | `BleClient::client_mutex_` | peer-address metadata; zero-wait callback publication and bounded task snapshots |
 | diagnostic `s_mtx` | ring bytes, append/clear generation and sink snapshots; capture uses zero wait and counts dropped lines, sinks run after unlock |
 | Syslog `s_status_mtx` | resolved/reachable/error snapshot; error strings may allocate, so RAII releases on failure |
-| Syslog queue and `s_ping` | the boot-published fixed queue lives until reboot; persistent generation-owned ping completion is not deleted/reused until its exact end acknowledgement |
+| Syslog queue | the boot-published fixed queue lives until reboot |
 | OTA `s_lock` | bounded POD status/offer/notes copy/update; hashing and SDK/network/storage work run after unlock |
 | OTA shared operation gate | mutually exclusive Ota, IdentityMutation, FaultRestart, HealthCommit or ConfigRestart owner; refusals do not acquire another owner's operation |
 | heap-trend `mutex()` | retained ring adoption, carry, seal and bounded snapshots; adoption logging runs after unlock, with no NVS or network operation under this lock |
@@ -286,8 +286,8 @@ IDF/library tasks also run project code (configured/default sizes shared across 
 | ESP timer task | `CONFIG_ESP_TIMER_TASK_STACK_SIZE=3584` | `ble_scan` timeout callback (not an ISR or the FreeRTOS timer service) |
 | default event loop | `CONFIG_ESP_SYSTEM_EVENT_TASK_STACK_SIZE=2304` | WiFi/IP/Ethernet lifecycle callbacks |
 | ESP-MQTT client tasks | locked component `MQTT_TASK_STACK`, default 6144 (`mqtts://` sets `cfg.task.stack_size=8192` via `logic/mqtt_uri.hpp`) | publisher events and the transient configuration broker-probe callback in `http_config.cpp` |
-| ping session task | project leaves `ESP_PING_DEFAULT_CONFIG()` task settings unchanged | network-watchdog and Syslog ping completion callbacks |
-| lwIP task | `CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=3072` | `sntp_sync_time` clock update, atomic checkpoint publication and sync/error status log (no checkpoint NVS or time formatting), plus `syslog_arp_lookup_cb` via `esp_netif_tcpip_exec` |
+| ping session task | project leaves `ESP_PING_DEFAULT_CONFIG()` task settings unchanged | network-watchdog ping completion callback |
+| lwIP task | `CONFIG_LWIP_TCPIP_TASK_STACK_SIZE=3072` | `sntp_sync_time` clock update, atomic checkpoint publication and sync/error status log (no checkpoint NVS or time formatting) |
 
 SDK also owns FreeRTOS `timer_svc` (`CONFIG_FREERTOS_TIMER_TASK_STACK_DEPTH=2048`) and driver tasks.
 

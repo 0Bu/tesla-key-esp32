@@ -724,12 +724,12 @@ function render(s){
   else setRow('mqtt','warn',esc(mq.broker||''),'Disconnected'+(mq.error?' · '+esc(mq.error):''));
 
   // Syslog — UDP diag-log forwarder. Delivery is gated on DNS only (resolved); reachability is an
-  // advisory ping hint, so a resolved-but-not-answering host still shows the destination, flagged.
+  // advisory TCP-port connect hint, so a resolved-but-unreachable host still shows the destination, flagged.
   var sy=s.syslog||{};
   if(sy.error){ setRow('syslog','warn',esc(sy.host?(sy.host+':'+(sy.port||514)):''),'Error · '+esc(sy.error)); }
   else if(!sy.configured) setRow('syslog','','','Not configured');
   else if(sy.resolved){
-    setRow('syslog',sy.reachable?'':'warn',esc(sy.host+':'+(sy.port||514)),sy.reachable?'Sending · UDP':'Not answering ping');
+    setRow('syslog',sy.reachable?'':'warn',esc(sy.host+':'+(sy.port||514)),sy.reachable?'Sending · UDP':'Unreachable · UDP');
   }
   else setRow('syslog','',esc(sy.host?(sy.host+':'+(sy.port||514)):''),'Resolving…');
 

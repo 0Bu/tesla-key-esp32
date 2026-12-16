@@ -287,7 +287,6 @@ EXPECTED_CALLBACKS = {
     "mqtt_event_handler",
     "on_mqtt_probe",
     "ping_net_on_end",
-    "ping_syslog_on_end",
     "sntp_sync_time",
     "handle_all",
     "diag_vprintf_",
@@ -360,7 +359,6 @@ REVIEWED_NON_THROWING = {
     "nimble_host_task": "NimBLE run/deinit trampoline only",
     "on_mqtt_probe": "plain-data probe verdict plus semaphore give only",
     "ping_net_on_end": "mapped noexcept own-task sample plus exact persistent ping completion delegate",
-    "ping_syslog_on_end": "mapped noexcept own-task sample plus exact persistent ping completion delegate",
     "diag_vprintf_": "fixed-buffer/C/queue-only",
     "ble_link_event_cb_": "POD cast plus fixed queue delegate only",
     "ble_rx_event_cb_": "POD cast plus fixed queue delegate only",
@@ -383,7 +381,6 @@ REVIEWED_ALLOWED_CALLS = {
     "nimble_host_task": {"nimble_port_run", "nimble_port_freertos_deinit"},
     "on_mqtt_probe": {"xSemaphoreGive", "mqtt_tls_error_present"},
     "ping_net_on_end": {"ping_probe_on_end"},
-    "ping_syslog_on_end": {"ping_probe_on_end"},
     "diag_vprintf_": {
         "va_copy", "vsnprintf", "va_end", "diag_append_", "syslog_send_msg", "vprintf",
         "diag_mqtt_uri_error_", "diag_capture_context_safe_", "diag_forward_fixed_",
@@ -395,11 +392,6 @@ REVIEWED_ALLOWED_CALLS = {
 
 REVIEWED_DELEGATED_HELPERS = {
     "ping_net_on_end": {
-        "ping_probe_on_end": {
-            "esp_ping_get_profile", "ping_probe_measurement_valid", "complete", "xSemaphoreGive",
-        },
-    },
-    "ping_syslog_on_end": {
         "ping_probe_on_end": {
             "esp_ping_get_profile", "ping_probe_measurement_valid", "complete", "xSemaphoreGive",
         },
@@ -798,7 +790,7 @@ F135_CALLBACK_CONTEXTS = {
     "wifi_event_handler": "WifiEvent", "eth_event_handler": "EthEvent",
     "mqtt_event_handler": "MqttEvent", "on_mqtt_probe": "MqttProbeEvent",
     "sntp_sync_time": "SntpSync", "handle_all": "Httpd", "app_main": "Main",
-    "ping_net_on_end": "PingNet", "ping_syslog_on_end": "PingSyslog",
+    "ping_net_on_end": "PingNet",
     "parser_begin": "OtaParser",
     "parser_field": "OtaParser",
     "parser_value": "OtaParser",
@@ -866,7 +858,7 @@ def f135_reviewed_body(name: str, body: str) -> str:
 
 
 def f135_fixed_ping_targets(text: str) -> set[str]:
-    """Resolve only the reviewed typed parameter, its two actual fixed consumers and wrappers."""
+    """Resolve only the reviewed typed parameter, its single actual fixed consumer and wrapper."""
     code = scrub_cpp_preserving_layout(text)
     declaration = ("void (*on_end)(esp_ping_handle_t, void*) = ping_probe_on_end")
     if len(re.findall(f135_statement_pattern(declaration), code)) != 1:
@@ -889,11 +881,10 @@ def f135_fixed_ping_targets(text: str) -> set[str]:
     calls = call_arguments(scrub_cpp(text), "ping_probe_run")
     declarations = [a for a in calls if a and a[0].strip() == "PingProbeControl& control"]
     effects = [a for a in calls if a not in declarations]
-    if len(declarations) != 1 or len(effects) != 2:
-        raise AssertionError("F135 ping: exactly two actual fixed consumers required")
+    if len(declarations) != 1 or len(effects) != 1:
+        raise AssertionError("F135 ping: exactly one actual fixed consumer required")
     found = set()
-    for owner, role, control in (("gateway_reachable", "ping_net_on_end", "s_wd"),
-                                 ("syslog_ping_host", "ping_syslog_on_end", "s_ping")):
+    for owner, role, control in (("gateway_reachable", "ping_net_on_end", "s_wd"),):
         body = function_body_in(text, owner)
         actual = call_arguments(scrub_cpp(body), "ping_probe_run")
         if len(actual) != 1 or len(actual[0]) != 5 or actual[0][0].strip() != control or actual[0][-1].strip() != role:
@@ -1024,7 +1015,7 @@ def self_test_f135_ping_targets(header: str, net: str, syslog: str) -> None:
         ("typed-end-binding-disabled", header.replace("callbacks.on_ping_end = on_end;", "if (false) { callbacks.on_ping_end = on_end; }", 1), net, syslog),
         ("typed-common-bypass", header.replace("callbacks.on_ping_end = on_end;", "callbacks.on_ping_end = ping_probe_on_end;", 1), net, syslog),
         ("typed-extra-binding", header.replace("callbacks.on_ping_end = on_end;", "callbacks.on_ping_end = on_end; callbacks.on_ping_success = on_end;", 1), net, syslog),
-        ("net-role-substitution", header, net.replace("pdMS_TO_TICKS(2000), ping_net_on_end", "pdMS_TO_TICKS(2000), ping_syslog_on_end", 1), syslog),
+        ("net-role-substitution", header, net.replace("pdMS_TO_TICKS(2000), ping_net_on_end", "pdMS_TO_TICKS(2000), ping_probe_on_end", 1), syslog),
         ("net-completion-omitted", header, net.replace("tk::ping_probe_on_end(handle, args);", "", 1), syslog),
         ("net-wrapper-can-throw", header, net.replace("ping_net_on_end(esp_ping_handle_t handle, void* args) noexcept", "ping_net_on_end(esp_ping_handle_t handle, void* args)", 1), syslog),
         ("extra-default-owner", header, net + "\nvoid f135_extra(PingProbeControl& c, const esp_ping_config_t& cfg) { ping_probe_run(c, cfg, 1, 1); }\n", syslog),
@@ -3180,12 +3171,14 @@ def require_ping_probe_contract(header: str, generation_header: str,
                                 net_source: str, syslog_source: str,
                                 runtime_tests: str) -> None:
     f135_fixed_ping_targets("\n".join((header, net_source, syslog_source)))
-    for label, source in (("network watchdog", net_source), ("syslog", syslog_source)):
-        if len(re.findall(r"\bping_probe_run\s*\(", scrub_cpp(source))) != 1:
-            raise AssertionError(f"{label} must delegate to ping_probe_run exactly once")
-        for token in ("PingProbeControl", "xSemaphoreCreateBinary()"):
-            if token not in source:
-                raise AssertionError(f"{label} does not own persistent ping state: {token!r}")
+    if len(re.findall(r"\bping_probe_run\s*\(", scrub_cpp(net_source))) != 1:
+        raise AssertionError("network watchdog must delegate to ping_probe_run exactly once")
+    for token in ("PingProbeControl", "xSemaphoreCreateBinary()"):
+        if token not in net_source:
+            raise AssertionError(f"network watchdog does not own persistent ping state: {token!r}")
+    for forbidden in ("ping_probe_run", "PingProbeControl", "esp_ping_"):
+        if forbidden in scrub_cpp(syslog_source):
+            raise AssertionError(f"syslog must not use ping probes ({forbidden!r})")
 
     control_start = header.find("struct PingProbeControl {")
     control_end = header.find("enum class PingProbeResult", control_start)
@@ -3640,7 +3633,7 @@ def require_syslog_start_lifetime_contract(syslog_source: str, gate_header: str,
         raise AssertionError("Syslog unpublished startup resource owner is missing")
     owner = syslog_source[owner_start:owner_end]
     for token in (
-        "QueueHandle_t queue{nullptr};", "SemaphoreHandle_t ping_done{nullptr};",
+        "QueueHandle_t queue{nullptr};",
         "SemaphoreHandle_t status_mtx{nullptr};", "if (queue) vQueueDelete(queue);",
         "void release() noexcept",
     ):
@@ -3699,20 +3692,25 @@ def require_syslog_start_lifetime_contract(syslog_source: str, gate_header: str,
     if "syslog_send_msg(m);" not in scrub_cpp(send):
         raise AssertionError("Syslog legacy adapter must delegate to syslog_send_msg")
 
-    ping_host = scrub_cpp(function_body_in(syslog_source, "syslog_ping_host"))
-    for forbidden in ("netif_default", "netif_ip4_netmask", "netif_ip4_addr", "etharp_find_addr"):
-        if forbidden in ping_host:
-            raise AssertionError(f"syslog_ping_host must marshal lwIP state via tcpip_thread, not {forbidden!r}")
-    for required in ("tk::net_active_netif()", "esp_netif_get_ip_info(",
-                     "esp_netif_tcpip_exec(syslog_arp_lookup_cb,"):
-        if required not in ping_host:
-            raise AssertionError(f"syslog_ping_host missing lwIP marshalled ARP check {required!r}")
-    if not re.search(r"esp_err_t\s+syslog_arp_lookup_cb\s*\(\s*void\s*\*\s*\w*\s*\)\s*noexcept",
-                     syslog_source):
-        raise AssertionError("syslog_arp_lookup_cb must be noexcept")
-    require_reviewed_nonthrowing("syslog_arp_lookup_cb",
-                                 function_body_in(syslog_source, "syslog_arp_lookup_cb"),
-                                 {"etharp_find_addr"}, delegated=True)
+    scrubbed_syslog = scrub_cpp(syslog_source)
+    for forbidden in (
+        "syslog_ping_host", "syslog_arp_lookup_cb", "ping_syslog_on_end",
+        "ping_probe_run", "esp_ping_", "etharp_find_addr", "netif_default",
+        "esp_netif_tcpip_exec",
+    ):
+        if forbidden in scrubbed_syslog:
+            raise AssertionError(f"syslog must use TCP-connect reachability only, not {forbidden!r}")
+    probe_reachable = scrub_cpp(function_body_in(syslog_source, "syslog_probe_reachable"))
+    for required in ("tk::syslog_tcp_probe_hold_active(", "syslog_tcp_probe_host("):
+        if required not in probe_reachable:
+            raise AssertionError(f"syslog_probe_reachable missing {required!r}")
+    tcp_probe = scrub_cpp(function_body_in(syslog_source, "syslog_tcp_probe_host"))
+    for required in (
+        "SOCK_STREAM", "O_NONBLOCK", "connect(", "select(", "SO_ERROR",
+        "close(sock)", "tk::syslog_tcp_probe_connected(",
+    ):
+        if required not in tcp_probe:
+            raise AssertionError(f"syslog_tcp_probe_host missing {required!r}")
 
     status_fn = scrub_cpp(function_body_in(syslog_source, "syslog_status"))
     for token in (
@@ -7487,9 +7485,9 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
             syslog_source,
         ),
         (
-            "syslog production ping delegation",
+            "syslog reintroduces ping probe",
             ping_header, ping_generation, net_source,
-            syslog_source.replace("tk::ping_probe_run(", "fixture_ping_probe_run(", 1),
+            syslog_source + "\nstatic void fixture_reintroduce_ping(tk::PingProbeControl& c, const esp_ping_config_t& cfg) { (void)tk::ping_probe_run(c, cfg, 1, 1); }\n",
         ),
     ):
         require_mutation_rejected(
@@ -7537,10 +7535,19 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
             logic_tests, runtime_tests,
         ),
         (
-            "Syslog direct lwIP ARP bypass",
+            "Syslog reintroduces ARP/ICMP probe",
             syslog_source.replace(
-                "esp_netif_tcpip_exec(syslog_arp_lookup_cb, &ctx)",
-                "etharp_find_addr(nullptr, nullptr, nullptr, nullptr)",
+                "if (syslog_tcp_probe_host(ip, port))",
+                "if (etharp_find_addr(nullptr, nullptr, nullptr, nullptr) >= 0 || syslog_tcp_probe_host(ip, port))",
+                1,
+            ),
+            syslog_gate, logic_tests, runtime_tests,
+        ),
+        (
+            "Syslog TCP probe hold bypass",
+            syslog_source.replace(
+                "tk::syslog_tcp_probe_hold_active(",
+                "fixture_tcp_probe_hold_active(",
                 1,
             ),
             syslog_gate, logic_tests, runtime_tests,

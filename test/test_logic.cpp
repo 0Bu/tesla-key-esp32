@@ -806,7 +806,7 @@ static void test_syslog_policy() {
     CHECK(tk::syslog_pri_for_record(tk::SyslogRecord::Ordinary, "W (1) warning", 13) == 12);
     CHECK(tk::syslog_pri_for_record(tk::SyslogRecord::Crash, nullptr, 0) == 11);
 
-    // TCP-connect reachability fallback policy (non-blocking port probe + 60 s hold).
+    // TCP-connect reachability policy (non-blocking port probe + 60 s hold).
     CHECK(!tk::syslog_tcp_probe_port_valid(0));
     CHECK(!tk::syslog_tcp_probe_port_valid(-1));
     CHECK(tk::syslog_tcp_probe_port_valid(1));
@@ -2745,7 +2745,6 @@ static void test_status_model() {
         "sys.stack_min_free_bytes.diag_log_callback=null\n"
         "sys.stack_min_free_bytes.sntp_sync=null\n"
         "sys.stack_min_free_bytes.ping_net=null\n"
-        "sys.stack_min_free_bytes.ping_syslog=null\n"
         "sys.stack_min_free_bytes.ota_network=null\n"
         "sys.stack_min_free_bytes.ota_parser=null\n"));
 
@@ -2871,7 +2870,6 @@ static void test_status_model() {
         "sys.stack_min_free_bytes.diag_log_callback=null\n"
         "sys.stack_min_free_bytes.sntp_sync=null\n"
         "sys.stack_min_free_bytes.ping_net=null\n"
-        "sys.stack_min_free_bytes.ping_syslog=null\n"
         "sys.stack_min_free_bytes.ota_network=null\n"
         "sys.stack_min_free_bytes.ota_parser=null\n"));
 
@@ -2986,7 +2984,6 @@ static void test_status_model() {
         "sys.stack_min_free_bytes.diag_log_callback=null\n"
         "sys.stack_min_free_bytes.sntp_sync=null\n"
         "sys.stack_min_free_bytes.ping_net=null\n"
-        "sys.stack_min_free_bytes.ping_syslog=null\n"
         "sys.stack_min_free_bytes.ota_network=null\n"
         "sys.stack_min_free_bytes.ota_parser=null\n"));
 
@@ -3064,7 +3061,6 @@ static void test_status_model() {
         "sys.stack_min_free_bytes.diag_log_callback=null\n"
         "sys.stack_min_free_bytes.sntp_sync=null\n"
         "sys.stack_min_free_bytes.ping_net=null\n"
-        "sys.stack_min_free_bytes.ping_syslog=null\n"
         "sys.stack_min_free_bytes.ota_network=null\n"
         "sys.stack_min_free_bytes.ota_parser=null\n"));
 
@@ -3166,7 +3162,6 @@ static void test_status_model() {
         "sys.stack_min_free_bytes.diag_log_callback=null\n"
         "sys.stack_min_free_bytes.sntp_sync=null\n"
         "sys.stack_min_free_bytes.ping_net=null\n"
-        "sys.stack_min_free_bytes.ping_syslog=null\n"
         "sys.stack_min_free_bytes.ota_network=null\n"
         "sys.stack_min_free_bytes.ota_parser=null\n"));
 
@@ -12573,10 +12568,10 @@ static void test_stack_context_logic() {
         "httpd", "vehicle", "auto_pair", "mqtt", "main", "heap_supervisor",
         "ota_check", "ota_writer", "ota_gate", "net_watchdog", "syslog", "captive_dns", "captive_http",
         "wifi_event", "eth_event", "mqtt_event", "mqtt_probe_event", "nimble_host", "ble_scan_timer",
-        "diag_log_callback", "sntp_sync", "ping_net", "ping_syslog", "ota_network", "ota_parser",
+        "diag_log_callback", "sntp_sync", "ping_net", "ota_network", "ota_parser",
     };
-    static_assert(sizeof(expected_names) / sizeof(expected_names[0]) == 25);
-    CHECK(tk::kStackContextCount == 25 && sizeof(sc::Snapshot) == 24);
+    static_assert(sizeof(expected_names) / sizeof(expected_names[0]) == 24);
+    CHECK(tk::kStackContextCount == 24 && sizeof(sc::Snapshot) == 24);
     CHECK(sc::kQuantumBytes == 256 && sc::kSaturationBytes == 15872);
     CHECK(!sc::decode(0).sampled && !sc::decode(64).sampled);
     CHECK(sc::encode(0) == 1 && sc::encode(255) == 1 && sc::encode(256) == 2);

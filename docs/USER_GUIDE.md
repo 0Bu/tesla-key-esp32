@@ -148,7 +148,7 @@ The device forwards console logs over UDP (RFC 5424) in **cleartext and unredact
 in the **Syslog** row (default port 514; blank disables). It saves the value in persistent configuration storage,
 overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
 
-`syslog.reachable` in `/status` is an advisory ARP/ICMP or TCP port connect hint (`60 s` cooldown); verify delivery on the collector.
+`syslog.reachable` in `/status` is an advisory TCP port connect hint (`800 ms` timeout, `60 s` cooldown); verify delivery on the collector.
 [Diagnostic export](SECURITY.md#syslog-and-diagnostic-export)
 
 ## Troubleshooting
@@ -171,7 +171,7 @@ change state; distinguish them from reading an existing log or cached status.
 | evcc has no SOC/current | `port: 80`, VIN, cache freshness | Inspect `.response.response.charge_state` from `vehicle_data`; active stale telemetry returns `503`. |
 | Key needs attention | `/status.reauth`, stored session and BLE availability | Reconnection and same-key pairing run automatically. Place the NFC card on the reader and confirm a pairing prompt on the touchscreen. No firmware erase is required. |
 | MQTT save fails | HTTP status and reason returned by `/set_mqtt` | For `400`, check the broker URI and credentials. For `502`, check connectivity and TLS. For `503`, retry if the reason reports a busy MQTT connection or insufficient contiguous memory. A failed probe leaves the saved broker unchanged. |
-| Syslog says unreachable | Collector DNS and UDP delivery | ARP/ICMP and TCP port fallback are only advisory; a UDP-only collector still receives logs. |
+| Syslog says unreachable | Collector DNS and UDP delivery | The TCP port connect check is only advisory; a UDP-only collector still receives logs. |
 | Restart or crash | `sys.reset_reason`, `last_crash`, `last_reboot`, heap trend | Retain evidence and match a dump to the same build's ELF before clearing it. |
 
 ### Web status and pairing recovery

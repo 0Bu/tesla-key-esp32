@@ -284,14 +284,6 @@
     },
     {
       "kind": "callback",
-      "path": "main/syslog.cpp",
-      "entry": "ping_syslog_on_end",
-      "context": "PingSyslog",
-      "placement": "fixed-role wrapper around unchanged common completion body",
-      "boundaryScope": true
-    },
-    {
-      "kind": "callback",
       "path": "main/diag_log.cpp",
       "entry": "diag_vprintf_",
       "context": "DiagLogCallback",
@@ -404,11 +396,11 @@
       "qualification": "Actual coordinator-caller aggregate, not the network task or a dedicated SDK task."
     }
   ],
-  "laneCount": 25,
+  "laneCount": 24,
   "ownerRows": 44,
   "baselineTaskEntries": 14,
   "baselineCallbackEntries": 21,
   "distinctPingRegistrationsReplaceOneSharedEntry": true,
-  "callbackEntriesAfterSplit": 30,
+  "callbackEntriesAfterSplit": 29,
   "nestedEnqueueCallbacksHaveNoSampler": true
 }

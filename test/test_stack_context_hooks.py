@@ -47,7 +47,6 @@ CALLBACKS = {
     'handle_all': ('main/http_server.cpp', 'Httpd'),
     'app_main': ('main/main.cpp', 'Main'),
     'ping_net_on_end': ('main/net.cpp', 'PingNet'),
-    'ping_syslog_on_end': ('main/syslog.cpp', 'PingSyslog'),
     'parser_begin': ('main/ota_http.cpp', 'OtaParser'),
     'parser_field': ('main/ota_http.cpp', 'OtaParser'),
     'parser_value': ('main/ota_http.cpp', 'OtaParser'),
@@ -74,7 +73,7 @@ CONTEXTS = ['Httpd', 'Vehicle', 'AutoPair', 'Mqtt', 'Main', 'HeapSupervisor',
             'OtaCheck', 'OtaWriter', 'OtaGate', 'NetWatchdog', 'Syslog',
             'CaptiveDns', 'CaptiveHttp', 'WifiEvent', 'EthEvent', 'MqttEvent',
             'MqttProbeEvent', 'NimbleHost', 'BleScanTimer', 'DiagLogCallback',
-            'SntpSync', 'PingNet', 'PingSyslog', 'OtaNetwork', 'OtaParser']
+            'SntpSync', 'PingNet', 'OtaNetwork', 'OtaParser']
 
 
 def require(ok, label):
@@ -94,7 +93,7 @@ def contract(parts, owners, helpers):
             callback_names.update(helpers['callback_inventory'](text))
     require(task_names == set(TASKS), 'exact project task inventory/mapping')
     ping = parts['main/ping_probe.hpp']
-    # Resolve only this reviewed typed common completion delegation, with two fixed consumers.
+    # Resolve only this reviewed typed common completion delegation, with one fixed consumer.
     require('void (*on_end)(esp_ping_handle_t, void*) = ping_probe_on_end' in ping,
             'typed ping callback compatibility/default')
     require(ping.count('callbacks.on_ping_end = on_end;') == 1, 'single shared ping delegation')
@@ -108,10 +107,9 @@ def contract(parts, owners, helpers):
     all_ping_calls = {path: helpers['call_arguments'](scrub(text), 'ping_probe_run')
                       for path, text in parts.items() if path.endswith('.cpp')}
     require({path: len(calls) for path, calls in all_ping_calls.items() if calls} ==
-            {'main/net.cpp': 1, 'main/syslog.cpp': 1},
-            'exact two fixed project ping consumers; no unassigned default caller')
-    for path, wrapper in [('main/net.cpp', 'ping_net_on_end'),
-                          ('main/syslog.cpp', 'ping_syslog_on_end')]:
+            {'main/net.cpp': 1},
+            'exact one fixed project ping consumer; no unassigned default caller')
+    for path, wrapper in [('main/net.cpp', 'ping_net_on_end')]:
         calls = helpers['call_arguments'](scrub(parts[path]), 'ping_probe_run')
         require(len(calls) == 1 and len(calls[0]) == 5 and calls[0][-1].strip() == wrapper,
                 'fixed ping role registration: ' + path)
@@ -124,9 +122,9 @@ def contract(parts, owners, helpers):
         ('ble_link_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost'),
         ('ble_rx_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost')}
     actual = {(r['entry'], r['path'], r['context']) for r in owners['rows']}
-    require(actual == expected and len(owners['rows']) == len(expected) == 45,
-            'exact 45 owner rows, no duplicate/missing route')
-    require({r['context'] for r in owners['rows']} == set(CONTEXTS), 'all 25 lanes mapped')
+    require(actual == expected and len(owners['rows']) == len(expected) == 44,
+            'exact 44 owner rows, no duplicate/missing route')
+    require({r['context'] for r in owners['rows']} == set(CONTEXTS), 'all 24 lanes mapped')
     enum = re.search(r'enum class StackContext[^\{]*\{(.*?)\};',
                      parts['main/logic/stack_context.hpp'], re.S)
     require(enum is not None, 'actual core enum')
@@ -299,7 +297,7 @@ def main(root, self_test):
             except AssertionError:
                 continue
             raise AssertionError('valid source omission passed: ' + label)
-    print('stack context source contract: exact 25 lanes/45 owner rows; source-only PASS')
+    print('stack context source contract: exact 24 lanes/44 owner rows; source-only PASS')
 
 
 if __name__ == '__main__':
