@@ -126,7 +126,7 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or `mqtt[s]://host[:port]`) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or `mqtt[s]://host[:port]`) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. Active `mqtts://` bridges also publish `offline` and pause briefly during OTA checks and updates so TLS memory stays available, then reconnect automatically if the device does not reboot. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
 Use `host:8883` or `mqtts://host[:port]` for TLS (verified against bundled CA roots with SNI and no plaintext fallback; use explicit `mqtt://host:8883` only if you intentionally run plaintext on port `8883`), and check `mqtt.tls` and `mqtt.error` in `/status`.

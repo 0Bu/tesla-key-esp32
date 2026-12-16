@@ -1114,7 +1114,8 @@ extern "C" void app_main() {
         // Started AFTER all permanent essential task stacks (net_wd, ota_gate, vehicle_loop,
         // auto_pair) are allocated so the initial MQTTS TLS handshake scratch cannot pin a hole
         // below those permanent stacks and fragment the contiguous INTERNAL free block until
-        // reboot, while still publishing s_configured before Ready opens HTTP mutations.
+        // reboot, while still publishing s_configured before Ready opens vehicle runtime and
+        // settles Booting checks.
         if (!mqtt_ha_start(vehicle, config_store))
             ESP_LOGW(TAG, "MQTT bridge is degraded/disabled (see the error above)");
         log_heap("mqtt");

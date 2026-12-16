@@ -80,7 +80,7 @@ move the feature into the used table and add real source evidence.
 
 ## ULP and LP-core assessment
 
-BLE and MQTT continue on the main CPUs during download. The restart interrupts both.
+BLE and plaintext `mqtt://` (or an unpaused `Busy` fallback) continue on the main CPUs during download and are interrupted by restart; an active `mqtts://` bridge pauses cleanly before download and stays paused across the committed reboot.
 A validated retention snapshot could reduce the gap without a coprocessor.
 
 ### Coprocessor per target
@@ -111,8 +111,7 @@ documentation sources at ESP-IDF tag `v6.1.1`.
 
 ### OTA and restart behavior
 
-After commit, the coordinator waits 1.2 s and restarts without a clean MQTT disconnect; broker
-LWT timing and physical wake effects are unmeasured. Any warm-restart snapshot replaces empty
+After commit, the coordinator waits 1.2 s and restarts. Plaintext `mqtt://` (or an unpaused `Busy` fallback) restarts without a clean MQTT disconnect (broker LWT timing and physical wake effects are unmeasured); an active `mqtts://` bridge already published retained `"offline"` and closed cleanly before OTA download started and stays paused across the reboot. Any warm-restart snapshot replaces empty
 initial states rather than relying on coprocessors: telemetry polling schedules and MQTT clearing
 rules are owned by
 [Telemetry scheduling](ARCHITECTURE.md#read-only-telemetry-and-command-correctness) and
