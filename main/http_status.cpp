@@ -133,7 +133,7 @@ static cJSON* build_status_object(bool redact) {
     in.mqtt_broker     = mqtt_ha_broker();
     in.mqtt_error      = mqtt_ha_last_error();
 
-    // Syslog: configured / DNS-resolved (the delivery gate) / advisory ARP-ICMP
+    // Syslog: configured / DNS-resolved (the delivery gate) / advisory TCP-port
     // reachability hint. Gathered into the model like every other field.
     {
         SyslogStatus sy = syslog_status();

@@ -743,7 +743,7 @@ static void test_syslog_policy() {
     // Send-failure actions: the once-per-outage re-probe (the probe-storm fix). The FIRST hard
     // failure (not yet failing) pauses forwarding AND triggers one immediate re-resolve+re-probe;
     // a LATER hard failure in the same outage (already failing) still pauses forwarding but must
-    // NOT re-probe — else getaddrinfo()+ping fires per queued line.
+    // NOT re-probe — else getaddrinfo()+TCP probe fires per queued line.
     CHECK(tk::syslog_send_failure_actions(/*hard*/true,  /*already_failing*/false).stop_forwarding);
     CHECK(tk::syslog_send_failure_actions(true,  false).reprobe_once);
     CHECK(tk::syslog_send_failure_actions(true,  true).stop_forwarding);

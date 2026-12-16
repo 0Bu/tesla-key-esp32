@@ -148,7 +148,7 @@ The device forwards console logs over UDP (RFC 5424) in **cleartext and unredact
 in the **Syslog** row (default port 514; blank disables). It saves the value in persistent configuration storage,
 overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
 
-`syslog.reachable` in `/status` is an advisory TCP port connect hint (`800 ms` timeout, `60 s` cooldown); verify delivery on the collector.
+`syslog.reachable` in `/status` is an advisory TCP port connect hint (`800 ms` timeout, held `60 s` on success); verify delivery on the collector.
 [Diagnostic export](SECURITY.md#syslog-and-diagnostic-export)
 
 ## Troubleshooting

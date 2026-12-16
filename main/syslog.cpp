@@ -427,8 +427,7 @@ static void syslog_task(void* raw_start) {
                     logged_state = true;
                     logged_reachable = reachable;
                 } else if (reachable != logged_reachable) {
-                    ESP_LOGI(TAG, "target %s:%d reachable=%s",
-                             s_cfg_host.c_str(), s_cfg_port, reachable ? "yes" : "unreachable");
+                    ESP_LOGI(TAG, "target reachable=%s", reachable ? "yes" : "unreachable");
                     logged_reachable = reachable;
                 }
             } else {
