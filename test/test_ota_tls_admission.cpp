@@ -1,6 +1,7 @@
 // Complete shipped OTA status/start/check/install family plus real parser/coordinator/worker/raw
 // adapter. Only SDK/RTOS/clock/TLS/flash effects are passive doubles. No target ABI/TLS/crypto proof.
 #include "ota_update.hpp"
+#include "mqtt_ha.hpp"
 #include "ota_recovery_memory.hpp"
 #include "ota_writer.hpp"
 #include "ota_bootloader_references.hpp"
@@ -146,7 +147,12 @@ std::mutex heap_mutex;
 // Independent diagnostic samples must not consume or replace the policy sample sequence.
 constexpr size_t diagnostic_free=1000000,diagnostic_largest=22222;
 std::atomic<unsigned> info_calls{0};
+std::atomic<unsigned> warn_calls{0};
 std::atomic<bool> throw_memory_log{false},throw_memory_sample{false};
+tk::MqttOtaPauseResult mqtt_ota_pause_mode=tk::MqttOtaPauseResult::NotNeeded;
+size_t mqtt_ota_pause_frees_to=0;
+std::atomic<unsigned> mqtt_ota_pause_calls{0},mqtt_ota_resume_calls{0};
+std::atomic<bool> mqtt_ota_paused{false};
 std::atomic<size_t> delivered_bytes{0},header_end_bytes{0};
 size_t read_limit=71;
 struct MemoryRecord {
@@ -400,8 +406,12 @@ static void fixture_log(const char* tag,const char* format,...){
  fixture::memory_records.push_back({generation,origin,phase,free,largest,
    fixture::delivered_bytes.load(),fixture::header_end_bytes.load()});
 }
+static void fixture_log_warn(const char* tag,const char* format,...){
+ ++fixture::warn_calls;
+ (void)tag;(void)format;
+}
 #define ESP_LOGI(...) fixture_log(__VA_ARGS__)
-#define ESP_LOGW(...) fixture_log(__VA_ARGS__)
+#define ESP_LOGW(...) fixture_log_warn(__VA_ARGS__)
 #define ESP_LOGE(...) fixture_log(__VA_ARGS__)
 #define CONFIG_TESLA_OTA_MANIFEST_URL "https://update.example/manifest.json"
 #define CONFIG_TESLA_OTA_FIRMWARE_BASE_URL "https://update.example/"
@@ -447,6 +457,19 @@ std::size_t ota_recovery_required_bytes(OtaRecoveryUse use) noexcept {
  return ota_recovery_required_bytes_for(use,{fixture::entry_required,fixture::recovery_required});
 }
 }
+tk::MqttOtaPauseResult mqtt_ha_pause_for_ota() noexcept {
+ ++fixture::mqtt_ota_pause_calls;
+ if(fixture::mqtt_ota_pause_mode==tk::MqttOtaPauseResult::Paused){
+  fixture::mqtt_ota_paused.store(true,std::memory_order_release);
+  if(fixture::mqtt_ota_pause_frees_to>fixture::entry_largest)
+   fixture::entry_largest=fixture::mqtt_ota_pause_frees_to;
+ }
+ return fixture::mqtt_ota_pause_mode;
+}
+void mqtt_ha_resume_after_ota() noexcept {
+ CHECK(fixture::mqtt_ota_paused.exchange(false,std::memory_order_acq_rel));
+ ++fixture::mqtt_ota_resume_calls;
+}
 #include "ota_tls_adapter.generated.hpp"
 
 void esp_restart(){
@@ -461,6 +484,9 @@ void esp_restart(){
  }
  CHECK(ota_is_busy()&&s_operation_gate.state()==tk::OtaIdentityGateState::Ota);
  CHECK(ota_get_status().state==OtaState::Done);
+ if(fixture::mqtt_ota_pause_mode==tk::MqttOtaPauseResult::Paused){
+  CHECK(fixture::mqtt_ota_paused.load()&&fixture::mqtt_ota_resume_calls==0);
+ }
  // Exits only the disposable terminal-effect fixture; this is not a task-lifetime/LSan claim.
  std::cout<<"OTA terminal committed owner retained; checks "<<fixture::checks<<'\n'<<std::flush;
  std::_Exit(0);
@@ -529,7 +555,9 @@ void reset(std::initializer_list<size_t> samples={65536}){
  clean_previous();now=0;largest_samples=samples;largest_cursor=0;recovery_required=tk::kOtaTlsRecordCapacityB;
  entry_required=tk::kOtaRecoveryEntryRequiredB;entry_largest=65536;entry_heap_reads=0;
  {std::lock_guard<std::mutex> lock(memory_records_mutex);memory_records.clear();}
- info_calls=0;throw_memory_log=throw_memory_sample=false;
+ info_calls=0;warn_calls=0;throw_memory_log=throw_memory_sample=false;
+ mqtt_ota_pause_mode=tk::MqttOtaPauseResult::NotNeeded;mqtt_ota_pause_frees_to=0;
+ mqtt_ota_pause_calls=0;mqtt_ota_resume_calls=0;mqtt_ota_paused=false;
  delivered_bytes=header_end_bytes=0;read_limit=71;
  init_calls=connects=destroys=reads=deletes=0;begins=writes=ends=selectors=aborts=restart_calls=0;
  init_null=false;connect_ok=create_ok=lock_ok=true;throw_create=false;fail_body_reserve=false;fail_nothrow_alloc=false;fail_body_alloc_countdown=0;
@@ -1348,6 +1376,59 @@ void prompt_reclaim_and_growth_checks(){
   CHECK(ok_r.ok&&ok_r.update_available&&!s_operation.load());
  }
 
+ // MQTTS TLS pause/resume around OTA admission, refusal, busy fallback, and completion.
+ // Pausing an active MQTTS TLS bridge BEFORE entry sampling frees contiguous INTERNAL heap
+ // (48128 B -> 106496 B) so both /ota/check and immediate /ota/update admit cleanly and
+ // resume MQTTS on non-reboot exit.
+ reset();
+ entry_largest=48128;
+ mqtt_ota_pause_mode=tk::MqttOtaPauseResult::Paused;
+ mqtt_ota_pause_frees_to=106496;
+ {
+  const auto ok_r=ota_check(0);join_worker();
+  CHECK(ok_r.ok&&ok_r.update_available&&!ota_is_busy());
+  CHECK(mqtt_ota_pause_calls==1&&mqtt_ota_resume_calls==1&&!mqtt_ota_paused.load());
+  CHECK(warn_calls==0);
+ }
+ // Immediate POST /ota/update with fragmented 48128 B pre-pause heap also pauses before
+ // admission, passes OperationEntry, and resumes MQTTS on non-reboot failure.
+ {
+  const auto status=ota_get_status();CHECK(status.offer_id[0]);confirmed_offer=status.offer_id.data();
+  entry_largest=48128;mqtt_ota_pause_frees_to=106496;raw_end_error=ESP_ERR_OTA_VALIDATE_FAILED;
+  CHECK(start_confirmed()==tk::OtaStartResult::Started);
+  CHECK(mqtt_ota_pause_calls==2&&mqtt_ota_paused.load());
+  run_selected();join_worker();
+  CHECK(!ota_is_busy()&&mqtt_ota_resume_calls==2&&!mqtt_ota_paused.load());
+ }
+ // Entry NoMemory refusal logs a warning AND resumes MQTTS before returning Idle.
+ reset();
+ entry_largest=48128;
+ mqtt_ota_pause_mode=tk::MqttOtaPauseResult::Paused;
+ mqtt_ota_pause_frees_to=0;
+ CHECK(ota_check_start(0)==tk::OtaStartResult::NoMemory&&!ota_is_busy());
+ CHECK(mqtt_ota_pause_calls==1&&mqtt_ota_resume_calls==1&&!mqtt_ota_paused.load());
+ CHECK(warn_calls==1&&s_operation_gate.state()==tk::OtaIdentityGateState::Idle);
+ // Busy MQTTS pause warns, does not claim/resume another owner's pause, and falls through
+ // to the fail-closed OperationEntry heap check.
+ reset();
+ entry_largest=48128;
+ mqtt_ota_pause_mode=tk::MqttOtaPauseResult::Busy;
+ CHECK(ota_check_start(0)==tk::OtaStartResult::NoMemory&&!ota_is_busy());
+ CHECK(mqtt_ota_pause_calls==1&&mqtt_ota_resume_calls==0&&warn_calls==2);
+ reset();
+ entry_largest=65536;
+ mqtt_ota_pause_mode=tk::MqttOtaPauseResult::Busy;
+ {
+  const auto ok_r=ota_check(0);join_worker();
+  CHECK(ok_r.ok&&ok_r.update_available&&mqtt_ota_pause_calls==1&&mqtt_ota_resume_calls==0&&warn_calls==1);
+ }
+ // OtaOperation allocation failure after MQTTS pause still resumes MQTTS cleanly.
+ reset();
+ mqtt_ota_pause_mode=tk::MqttOtaPauseResult::Paused;
+ fail_nothrow_alloc=true;
+ CHECK(ota_check_start(0)==tk::OtaStartResult::NoMemory&&!ota_is_busy());
+ CHECK(mqtt_ota_pause_calls==1&&mqtt_ota_resume_calls==1&&!mqtt_ota_paused.load());
+
  // In-place redirect resolution supports relative, scheme-relative, and absolute HTTPS targets.
  reset();
  redirect_locations={"/v2/../v2/sub/manifest.json","//cdn.example/ota/m.json?v=1"};
@@ -1424,7 +1505,8 @@ int main(int argc,char** argv){
                !std::is_move_constructible_v<tk::ota::RawWriter>);
  terminal_case=argc==2?argv[1]:"normal";
  if(terminal_case=="commit"){
-  reset_for_image();CHECK(start_confirmed()==tk::OtaStartResult::Started);run_selected();CHECK(false);
+  reset_for_image();mqtt_ota_pause_mode=tk::MqttOtaPauseResult::Paused;
+  CHECK(start_confirmed()==tk::OtaStartResult::Started);run_selected();CHECK(false);
  }
  if(terminal_case=="upload-commit"||terminal_case=="upload-uncertain"){
   reset();ota_set_channel(tk::OtaChannel::Dev);upload_body=image_body();

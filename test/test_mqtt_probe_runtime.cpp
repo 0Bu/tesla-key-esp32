@@ -22,12 +22,16 @@ static TickType_t now;
 static int semaphores, starts, stops, probes;
 static bool late, refuse, no_reply, slow_cleanup, restart_ok = true, stop_ok = true, spawn_ok = true;
 static int s_client = 1;
-static std::atomic<bool> s_configured{false}, s_connected{false}, s_need_discovery{false};
+static std::atomic<bool> s_configured{false}, s_tls{false}, s_connected{false}, s_need_discovery{false};
 static const std::string s_avail = "test/availability";
 static std::string retained;
 static bool publish_ok = true;
 static int outbox_bytes;
-static int esp_mqtt_client_get_outbox_size(int) { return outbox_bytes; }
+static int outbox_drain_after_polls = 0;
+static int esp_mqtt_client_get_outbox_size(int) {
+    if (outbox_drain_after_polls > 0 && --outbox_drain_after_polls == 0) outbox_bytes = 0;
+    return outbox_bytes;
+}
 struct PublisherWatchdog { void feed() {} };
 static PublisherWatchdog* s_pub_watchdog = nullptr;
 static int esp_mqtt_client_publish(int, const char*, const char*, int, int, int);
@@ -243,4 +247,75 @@ int main() {
     tls_fail = true;
     assert(mqtt_probe_broker("mqtts://candidate:8883") == Result::TlsFailed);
     tls_fail = false;
+
+    // OTA pause/resume lifecycle: only an active MQTTS TLS bridge is paused, reclaiming buffers
+    // and task stack before OTA admission while allowing zero-churn ResumeDue -> Paused handoff.
+    using OtaPause = tk::MqttOtaPauseResult;
+    s_bridge_state.store(BridgeState::Running);
+    tk::admission = tk::RuntimeAdmissionState::Booting;
+    s_configured = true; s_tls = true; s_connected = true;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::Busy);
+
+    tk::admission = tk::RuntimeAdmissionState::Ready;
+    s_configured = false; s_tls = true;
+    const int stops_before_ota = stops;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::NotNeeded && stops == stops_before_ota);
+
+    s_configured = true; s_tls = false;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::NotNeeded && stops == stops_before_ota);
+
+    // Active MQTTS bridge stops cleanly, clears retained availability, and yields 20 ms for
+    // FreeRTOS idle stack reclamation.
+    s_tls = true; s_connected = true; retained = "online";
+    largest_free = 48128; pause_frees_to = 106496;
+    const TickType_t t_before_ota_pause = now;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::Paused);
+    assert(stops == stops_before_ota + 1 && !s_connected && retained == "offline");
+    assert(largest_free == 106496 && now - t_before_ota_pause == tk::kMqttOtaPauseReclaimMs);
+    assert(s_bridge_state.load() == BridgeState::Paused);
+    // Already-Paused fails immediately without spinning the bounded wait.
+    const TickType_t t_already_paused = now;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::Busy && now == t_already_paused);
+
+    // Back-to-back POST /ota/check -> POST /ota/update reclaims ResumeDue -> Paused with zero
+    // extra stop/start before publisher_task restarts the TLS client, while still yielding 20 ms
+    // so idle can reclaim any just-deleted task stack from a prior probe or OTA worker.
+    mqtt_ha_resume_after_ota();
+    assert(s_bridge_state.load() == BridgeState::ResumeDue);
+    const int starts_before_reclaim = starts;
+    const TickType_t t_before_reclaim = now;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::Paused);
+    assert(stops == stops_before_ota + 1 && starts == starts_before_reclaim);
+    assert(now - t_before_reclaim == tk::kMqttOtaPauseReclaimMs);
+    assert(!mqtt_ha_ready_to_publish() && starts == starts_before_reclaim);
+
+    // Resuming after OTA hands back to publisher_task; retry on start failure preserves ResumeDue.
+    mqtt_ha_resume_after_ota();
+    restart_ok = false;
+    assert(!mqtt_ha_ready_to_publish() && starts == starts_before_reclaim + 1);
+    assert(s_bridge_state.load() == BridgeState::ResumeDue);
+    restart_ok = true;
+    assert(!mqtt_ha_ready_to_publish() && starts == starts_before_reclaim + 2);
+    assert(mqtt_ha_ready_to_publish() && s_bridge_state.load() == BridgeState::Running);
+
+    // Transient outbox drain within the bounded wait still pauses cleanly.
+    s_connected = true; retained = "online"; outbox_bytes = 16; outbox_drain_after_polls = 3;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::Paused && outbox_bytes == 0);
+    mqtt_ha_resume_after_ota();
+    assert(!mqtt_ha_ready_to_publish() && mqtt_ha_ready_to_publish());
+
+    // Persistent outbox past the bounded wait returns Busy and leaves the bridge Running.
+    s_connected = true; retained = "online"; outbox_bytes = 32; outbox_drain_after_polls = 0;
+    const TickType_t t_outbox_busy = now;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::Busy);
+    assert(now - t_outbox_busy == (tk::kMqttOtaPauseMaxAttempts - 1) * tk::kMqttOtaPauseStepMs);
+    assert(s_bridge_state.load() == BridgeState::Running);
+    outbox_bytes = 0;
+
+    // Stop failure aborts immediately without retrying and leaves discovery rearmed.
+    stop_ok = false; s_need_discovery = false; s_connected = true; retained = "online";
+    const TickType_t t_stop_fail = now;
+    assert(mqtt_ha_pause_for_ota() == OtaPause::Busy);
+    assert(now == t_stop_fail && s_need_discovery && s_bridge_state.load() == BridgeState::Running);
+    stop_ok = true;
 }

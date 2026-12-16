@@ -1,5 +1,6 @@
 #pragma once
 
+#include "logic/mqtt_uri.hpp"
 #include <string>
 
 class VehicleController;
@@ -29,6 +30,12 @@ bool mqtt_ha_start(VehicleController& vehicle, NvsStorageAdapter& config_store);
 // existing client after the probe has retired, including failed and timed-out probes.
 bool mqtt_ha_pause_for_probe() noexcept;
 void mqtt_ha_resume_after_probe() noexcept;
+
+// Pause an active MQTTS TLS bridge before OTA heap admission and across OTA transfers so
+// its mbedTLS record buffers and 8 KiB task stack do not run concurrently with OTA TLS.
+// Call mqtt_ha_resume_after_ota() on every non-reboot exit when Paused is returned.
+tk::MqttOtaPauseResult mqtt_ha_pause_for_ota() noexcept;
+void mqtt_ha_resume_after_ota() noexcept;
 
 // Status accessors for GET /status (the web-UI "Connection" block).
 bool        mqtt_ha_configured();  // a broker URI is set (bridge enabled)

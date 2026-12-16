@@ -2490,7 +2490,8 @@ def require_recovery_reference_contract(ota_source: str) -> None:
     require_before("immediate entry reserves before allocation", wrapper,
                    "reserve_operation(pr, image)", "prepare_owned_operation(origin, pr, captured, false, operation, generation)")
     entry = function_body_in(ota_source, "prepare_owned_operation")
-    ordered = ("const auto entry_largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);",
+    ordered = ("const auto mqtt_pause = mqtt_ha_pause_for_ota();",
+               "const auto entry_largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);",
                "tk::ota_recovery_required_bytes(tk::OtaRecoveryUse::OperationEntry)",
                "publish_operation_start(image, channel_state, generation, expected)",
                "operation = new (std::nothrow) OtaOperation")
@@ -2498,6 +2499,10 @@ def require_recovery_reference_contract(ota_source: str) -> None:
         if token not in entry: raise AssertionError("ordinary-entry recovery missing " + token)
     for first, second in zip(ordered, ordered[1:]):
         require_before("ordinary-entry owner/reference/allocation order", entry, first, second)
+    release = function_body_in(ota_source, "release_owned")
+    require_before("OTA lease release resumes MQTTS before unlocking gate", release,
+                   "mqtt_ha_resume_after_ota();",
+                   "return s_operation_gate.finish(tk::OtaIdentityGateState::Ota);")
     start = entry.index("if (!tk::ota_recovery_memory_affordable(entry_largest,")
     stop = entry.index("publish_operation_start(image, channel_state, generation, expected)")
     refused = entry[start:stop]
@@ -2892,6 +2897,10 @@ def require_runtime_admission_contract(logic_header: str, facade_header: str,
                    "OtaFaultRestartGuard owner;", "esp_ota_get_running_partition()")
     require_before("vehicle tasks allocated before Ready", main_source,
                    "vehicle.start_tasks()", "tk::runtime_admission_mark_ready()")
+    require_before("vehicle tasks allocated before MQTT startup", main_source,
+                   "vehicle.start_tasks()", "mqtt_ha_start(")
+    require_before("MQTT startup before Ready publication", main_source,
+                   "mqtt_ha_start(", "tk::runtime_admission_mark_ready()")
     require_before("safe-mode latch before Ready branch", main_source,
                    "tk::runtime_admission_mark_safe_mode()",
                    "tk::runtime_admission_mark_ready()")
@@ -7344,6 +7353,8 @@ def self_test_canaries(tasks: set[str], callbacks: set[str]) -> None:
         ("old->coordinator.can_reclaim() && s_network_slot.owns(old->job)", "true", "recovery reference real cleanup and slot"),
         ("return Result::NoMemory;", "return Result::InternalError;", "entry memory typed result"),
         ("tk::ota_recovery_required_bytes(tk::OtaRecoveryUse::OperationEntry)", "tk::kHeapCriticalBytes", "entry recovery role"),
+        ("const auto mqtt_pause = mqtt_ha_pause_for_ota();", "const auto mqtt_pause = tk::MqttOtaPauseResult::NotNeeded;", "OTA entry pauses MQTTS before heap sample"),
+        ("mqtt_ha_resume_after_ota();", "", "OTA release resumes MQTTS before unlocking gate"),
         ("return tk::ota_recovery_required_bytes_for(use);", "return tk::kHeapCriticalBytes;", "real pure recovery selector"),
     ):
         if old not in ota_source: raise AssertionError("missing recovery-reference canary: " + label)

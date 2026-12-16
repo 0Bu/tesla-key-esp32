@@ -301,4 +301,23 @@ inline const char* mqtt_probe_reason(MqttProbeResult r) {
     return "not saved";
 }
 
+enum class MqttOtaPauseResult : uint8_t {
+    NotNeeded,      // bridge is unconfigured or plaintext — no TLS buffers to release
+    Paused,         // active MQTTS TLS bridge was paused (or reclaimed) for this OTA operation
+    Busy,           // bridge could not be paused in time (booting, probe-paused, outbox/stop busy)
+};
+
+// Only an active MQTTS TLS bridge holds the fixed mbedTLS record buffers + 8 KiB task stack
+// that compete with OTA HTTPS TLS for contiguous INTERNAL heap.
+inline constexpr bool mqtt_ota_pause_needed(bool configured, bool tls) noexcept {
+    return configured && tls;
+}
+
+// Bounded pause wait/reclaim timings for OTA admission: wait up to 1000 ms for an in-flight
+// publish/outbox drain, and yield 20 ms after esp_mqtt_client_stop() so the FreeRTOS idle task
+// reclaims the deleted 8 KiB mqtt_task stack before sampling INTERNAL largest free block.
+inline constexpr unsigned kMqttOtaPauseMaxAttempts = 50;
+inline constexpr unsigned kMqttOtaPauseStepMs      = 20;
+inline constexpr unsigned kMqttOtaPauseReclaimMs   = 20;
+
 }  // namespace tk
