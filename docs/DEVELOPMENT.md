@@ -76,7 +76,7 @@ Start with focused [host/runtime/browser checks](../test/README.md#run-it). `--c
 
 ### ESP-IDF migration inputs
 
-An approved toolchain migration updates: `esp-idf-toolchain.txt` (tag + digest), dependency-verifier IDF/Mbed TLS pins, all 4 lockfiles, harness `MBEDTLS_REF`, `build.yml` `logic-harness` version assertion, both resource baselines' toolchain identities, SDK-default/build-semantic version literals, compiled X509 bundle hash, [ESP-IDF matrix](ESP_IDF_MATRIX.md) links/rows, and (once CI publishes the new toolchain's bootloaders) the multi-version [`scripts/bootloader-references.json`](../scripts/bootloader-references.json) entries. Re-review the PSA patch and canonical postimages, rerun protocol vectors and the full 4-target contract, and keep all four targets in both matrices. (Checklist only—no pin-change authority.)
+An approved toolchain migration updates: `esp-idf-toolchain.txt` (tag + digest, after mirroring to `ghcr.io/0bu/idf` via `.github/workflows/mirror-idf-image.yml`), dependency-verifier IDF/Mbed TLS pins, all 4 lockfiles, harness `MBEDTLS_REF`, `build.yml` `logic-harness` version assertion, both resource baselines' toolchain identities, SDK-default/build-semantic version literals, compiled X509 bundle hash, [ESP-IDF matrix](ESP_IDF_MATRIX.md) links/rows, and (once CI publishes the new toolchain's bootloaders) the multi-version [`scripts/bootloader-references.json`](../scripts/bootloader-references.json) entries. Re-review the PSA patch and canonical postimages, rerun protocol vectors and the full 4-target contract, and keep all four targets in both matrices. (Checklist only—no pin-change authority.)
 
 ## Configuration-only maintenance role
 

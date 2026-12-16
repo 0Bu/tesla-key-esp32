@@ -253,6 +253,7 @@ jobs:
         run: |
           echo "version=$(./scripts/idf-version.sh)" >> "$GITHUB_OUTPUT"
           echo "image-version=$(./scripts/idf-version.sh --image-version)" >> "$GITHUB_OUTPUT"
+          echo "image=$(./scripts/idf-version.sh --image)" >> "$GITHUB_OUTPUT"
           echo "ESP-IDF image: $(./scripts/idf-version.sh --image)"
       - name: Stamp firmware version
         if: steps.changes.outputs.firmware == 'yes'
@@ -274,29 +275,43 @@ jobs:
       # the script and the rebuild ran regardless (also on main).
       - name: Build target
         if: steps.changes.outputs.firmware == 'yes' && matrix.leg == 'primary'
-        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
-        with:
-          esp_idf_version: ${{ steps.toolchain.outputs.image-version }}
-          target: esp32
-          extra_docker_args: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '-e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY -e GITHUB_SHA' || '' }}
-          command: >-
-            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'python3 ./scripts/run-current-dev.py' || '' }}
-            ./scripts/ci-build-verify.sh
-            --target "${{ matrix.target }}"
-            --skip-repro
-            "${{ steps.stamp.outputs.disp }}"
+        env:
+          IDF_IMAGE: ${{ steps.toolchain.outputs.image }}
+          DEV_WATCH_ARGS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '-e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY -e GITHUB_SHA' || '' }}
+          DEV_WATCH_PREFIX: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'python3 ./scripts/run-current-dev.py' || '' }}
+        run: |
+          set -euo pipefail
+          watch_args=()
+          if [ -n "$DEV_WATCH_ARGS" ]; then read -r -a watch_args <<< "$DEV_WATCH_ARGS"; fi
+          watch_prefix=()
+          if [ -n "$DEV_WATCH_PREFIX" ]; then read -r -a watch_prefix <<< "$DEV_WATCH_PREFIX"; fi
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/project" -w /project \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            ${watch_args[@]+"${watch_args[@]}"} \
+            "$IDF_IMAGE" \
+            ${watch_prefix[@]+"${watch_prefix[@]}"} \
+            ./scripts/ci-build-verify.sh \
+            --target "${{ matrix.target }}" \
+            --skip-repro \
+            "${{ steps.stamp.outputs.disp }}" \
             "${{ github.event.pull_request.head.sha || github.sha }}"
 
       - name: Build an isolated copy for the reproducibility comparison
         if: steps.changes.outputs.firmware == 'yes' && matrix.leg == 'reproduction'
-        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
-        with:
-          esp_idf_version: ${{ steps.toolchain.outputs.image-version }}
-          target: esp32
-          command: >-
-            ./scripts/check-reproducible-build.sh
-            --emit _repro
-            "${{ matrix.target }}"
+        env:
+          IDF_IMAGE: ${{ steps.toolchain.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/project" -w /project \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            "$IDF_IMAGE" \
+            ./scripts/check-reproducible-build.sh \
+            --emit _repro \
+            "${{ matrix.target }}" \
             "${{ steps.stamp.outputs.disp }}"
 
       - name: Upload target build artifacts
@@ -363,6 +378,7 @@ jobs:
         run: |
           echo "version=$(./scripts/idf-version.sh)" >> "$GITHUB_OUTPUT"
           echo "image-version=$(./scripts/idf-version.sh --image-version)" >> "$GITHUB_OUTPUT"
+          echo "image=$(./scripts/idf-version.sh --image)" >> "$GITHUB_OUTPUT"
           echo "ESP-IDF image: $(./scripts/idf-version.sh --image)"
 
       - name: Use prepared firmware relevance
@@ -412,20 +428,30 @@ jobs:
         if: steps.changes.outputs.firmware == 'yes' && github.ref != 'refs/heads/main'
         run: python3 scripts/check-reproducible-artifacts.py --artifact-root . --repro-dir _repro
 
-      # Full SHA pins both the action implementation and the digest-pinned ESP-IDF image it starts.
+      # Full SHA pins the digest-pinned GHCR ESP-IDF image started directly via Docker.
       # This job has neither the OTA key nor a write-capable GITHUB_TOKEN.
       - name: Build all targets and exercise reproducibility plus disposable-key release contracts
         if: steps.changes.outputs.firmware == 'yes'
-        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
-        with:
-          esp_idf_version: ${{ steps.toolchain.outputs.image-version }}
-          target: esp32
-          extra_docker_args: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '-e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY -e GITHUB_SHA' || '' }}
-          command: >-
-            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'python3 ./scripts/run-current-dev.py' || '' }}
-            ./scripts/ci-build-verify.sh
-            --verify-only
-            "${{ steps.stamp.outputs.disp }}"
+        env:
+          IDF_IMAGE: ${{ steps.toolchain.outputs.image }}
+          DEV_WATCH_ARGS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '-e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY -e GITHUB_SHA' || '' }}
+          DEV_WATCH_PREFIX: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'python3 ./scripts/run-current-dev.py' || '' }}
+        run: |
+          set -euo pipefail
+          watch_args=()
+          if [ -n "$DEV_WATCH_ARGS" ]; then read -r -a watch_args <<< "$DEV_WATCH_ARGS"; fi
+          watch_prefix=()
+          if [ -n "$DEV_WATCH_PREFIX" ]; then read -r -a watch_prefix <<< "$DEV_WATCH_PREFIX"; fi
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/project" -w /project \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            ${watch_args[@]+"${watch_args[@]}"} \
+            "$IDF_IMAGE" \
+            ${watch_prefix[@]+"${watch_prefix[@]}"} \
+            ./scripts/ci-build-verify.sh \
+            --verify-only \
+            "${{ steps.stamp.outputs.disp }}" \
             "${{ github.event.pull_request.head.sha || github.sha }}"
 
       - name: Publish firmware size summary
@@ -485,6 +511,7 @@ jobs:
         id: toolchain
         run: |
           echo "image-version=$(./scripts/idf-version.sh --image-version)" >> "$GITHUB_OUTPUT"
+          echo "image=$(./scripts/idf-version.sh --image)" >> "$GITHUB_OUTPUT"
           echo "ESP-IDF image: $(./scripts/idf-version.sh --image)"
       - name: Apply the release display-version stamp
         if: steps.changes.outputs.firmware == 'yes'
@@ -493,16 +520,26 @@ jobs:
         run: printf '%s\n' "$DISPLAY_VERSION" > version.txt
       - name: Independently rebuild the target
         if: steps.changes.outputs.firmware == 'yes'
-        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5 # v1.2.0
-        with:
-          esp_idf_version: ${{ steps.toolchain.outputs.image-version }}
-          target: esp32
-          extra_docker_args: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '-e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY -e GITHUB_SHA' || '' }}
-          command: >-
-            ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'python3 ./scripts/run-current-dev.py' || '' }}
-            ./scripts/ci-build-all.sh
-            --target "${{ matrix.target }}"
-            "${{ needs.prepare.outputs.release-version }}"
+        env:
+          IDF_IMAGE: ${{ steps.toolchain.outputs.image }}
+          DEV_WATCH_ARGS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '-e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY -e GITHUB_SHA' || '' }}
+          DEV_WATCH_PREFIX: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'python3 ./scripts/run-current-dev.py' || '' }}
+        run: |
+          set -euo pipefail
+          watch_args=()
+          if [ -n "$DEV_WATCH_ARGS" ]; then read -r -a watch_args <<< "$DEV_WATCH_ARGS"; fi
+          watch_prefix=()
+          if [ -n "$DEV_WATCH_PREFIX" ]; then read -r -a watch_prefix <<< "$DEV_WATCH_PREFIX"; fi
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/project" -w /project \
+            -u "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*' \
+            ${watch_args[@]+"${watch_args[@]}"} \
+            "$IDF_IMAGE" \
+            ${watch_prefix[@]+"${watch_prefix[@]}"} \
+            ./scripts/ci-build-all.sh \
+            --target "${{ matrix.target }}" \
+            "${{ needs.prepare.outputs.release-version }}" \
             "${{ github.sha }}"
       - name: Upload independent target rebuild
         if: steps.changes.outputs.firmware == 'yes'
