@@ -49,7 +49,7 @@ Protect these exact contracts:
   for `TESLA_BUILD_ROLE=config-repair`. Configuration and actual `tesla-key-config-repair` project
   identity must agree; the default-off application graph stays unchanged. The exact source-property declarations in main/CMakeLists.txt may append
   -Os only to http_ota.cpp, ota_update.cpp, ota_transport.cpp, ota_http.cpp, ota_coordinator.cpp,
-  and ota_writer.cpp for both roles. Only the application may also append -Os to mqtt_ha.cpp and http_config.cpp. All other `target_sources`, include/subdirectory/property attachment and
+  and ota_writer.cpp for both roles. Only the application may also append -Os to mqtt_ha.cpp, http_config.cpp and http_status.cpp. All other `target_sources`, include/subdirectory/property attachment and
   paths escaping `main/` remain forbidden. Enabled maintenance uses its separate reviewed exact TU/frame inventory, unchanged
   stack threshold/absolute cap and ordinary size caps; its artifacts never enter ordinary OTA
   manifests. Effective-build semantics must select every C/C++ `__idf_main` compile output, reject
@@ -67,7 +67,7 @@ Protect these exact contracts:
   CONFIG_LIBC_OPTIMIZED_MISALIGNED_ACCESS is enabled. The exact generated project-anchor recipe
   has no optimization flag. Missing, duplicate, reordered or overriding tokens must fail; these
   SDK exceptions preserve existing SDK behavior. The explicit OTA profile changes only those
-  six maintenance or eight application units; unknown sources/owners, extra property blocks, missing/reordered/overriding
+  six maintenance or nine application units; unknown sources/owners, extra property blocks, missing/reordered/overriding
   flags and dependency changes remain forbidden.
 - Root and signed-preview Pages trees are compared locally across all 16 parts with the merged
   artifacts before any upload/branch mutation; Release/live Pages remain additional boundaries.
