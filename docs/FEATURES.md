@@ -111,7 +111,7 @@ Architecture: [WiFi and LAN connectivity](ARCHITECTURE.md#wifi--lan-connectivity
 | One image, multiple boards | `main/board.{cpp,hpp}`, `logic/eth_board.hpp` | W5500 probes driving the T-Dongle display pin |
 | Transport seam | `main/net.hpp`, `main/net.cpp`, `logic/net_link.hpp` | Runtime paths assuming every lease is WiFi |
 | Gateway ICMP watchdog | `main/net.cpp` `net_watchdog_task`, `logic/net_link.hpp` `watch_step()` | A broken LAN link with no disconnect event |
-| Generation-owned ICMP probe | `logic/ping_probe.hpp`, `main/ping_probe.hpp`, `main/net.cpp`, `main/syslog.cpp` | Late callbacks using retired state and incomplete probes triggering recovery |
+| Generation-owned ICMP probe | `logic/ping_probe.hpp`, `main/ping_probe.hpp`, `main/net.cpp` | Late callbacks using retired state and incomplete probes triggering recovery |
 | Endless runtime reconnect | `main/net.cpp` `wifi_event_handler` | Temporary outages forcing setup unnecessarily |
 | mDNS + DHCP hostname, privacy-bounded TXT | `main/main.cpp` | Manual discovery or broadcasting the VIN |
 | Firmware-started ATT MTU exchange, bounded writes | `logic/ble_chunk.hpp`, `main/ble_client.{cpp,hpp}`, `sdkconfig.defaults` (`BT_NIMBLE_ATT_PREFERRED_MTU`); [ADR-0005 §2](adr/0005-tesla-ble-seam.md#2-platform-forced-departures-and-reference-deviations) | Oversize ATT writes and truncated response fragments |

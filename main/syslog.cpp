@@ -10,16 +10,11 @@
 #include "logic/syslog_policy.hpp"
 #include "logic/syslog_start_gate.hpp"
 #include "logic/bootlog.hpp"
-#include "ping_probe.hpp"
 #include <esp_app_desc.h>
 #include <string>
 #include <vector>
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
-#include "ping/ping_sock.h"
-#include "lwip/ip_addr.h"
-#include "lwip/etharp.h"
-#include "lwip/netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -58,10 +53,6 @@ static std::atomic<bool> s_config_invalid{false};
 static std::string       s_cfg_host;
 static int               s_cfg_port   = 514;
 
-// Persistent generation owner: a timeout stops the ping, but neither deletes nor reuses its
-// callback state until the exact on_ping_end acknowledgement has arrived.
-static tk::PingProbeControl s_ping{};
-
 // Static because the task may begin running before xTaskCreate() returns. The task observes Run
 // only after all boot-lifetime globals have been published; Cancel is a fail-closed escape for a
 // future post-create startup failure. The current success tail contains only noexcept stores.
@@ -76,18 +67,15 @@ static SyslogTaskStart s_task_start{};
 // Its destructor covers exceptions during configuration/startup without touching a live queue.
 struct SyslogStartResources {
     QueueHandle_t queue{nullptr};
-    SemaphoreHandle_t ping_done{nullptr};
     SemaphoreHandle_t status_mtx{nullptr};
 
     ~SyslogStartResources() noexcept {
         if (queue) vQueueDelete(queue);
-        if (ping_done) vSemaphoreDelete(ping_done);
         if (status_mtx) vSemaphoreDelete(status_mtx);
     }
 
     void release() noexcept {
         queue = nullptr;
-        ping_done = nullptr;
         status_mtx = nullptr;
     }
 };
@@ -133,73 +121,9 @@ SyslogStatus syslog_status() {
 }
 
 // ADVISORY reachability probe — never a delivery gate (syslog is best-effort UDP, and
-// a healthy collector routinely firewalls ICMP). ARP for a local-subnet host (L2, so
-// it works even when the host drops ICMP), else an ICMP echo. Returns "could we
-// confirm the host answers?" for the /status hint only; when it can't measure it
-// returns false ("unverified"), and forwarding proceeds anyway.
-static void ping_syslog_on_end(esp_ping_handle_t handle, void* args) noexcept {
-    tk::StackWatchScope f135_callback_exit(tk::StackWatch::PingSyslog);
-    tk::ping_probe_on_end(handle, args);
-}
-
-struct SyslogArpLookupCtx {
-    uint32_t ipv4_addr;
-    bool found;
-};
-
-static esp_err_t syslog_arp_lookup_cb(void* arg) noexcept {
-    auto* ctx = static_cast<SyslogArpLookupCtx*>(arg);
-    if (!ctx) return ESP_ERR_INVALID_ARG;
-    struct netif* net = netif_default;
-    ip4_addr_t ipaddr{};
-    ipaddr.addr = ctx->ipv4_addr;
-    struct eth_addr* eth_ret = nullptr;
-    const ip4_addr_t* ip_ret = nullptr;
-    ctx->found = (net && etharp_find_addr(net, &ipaddr, &eth_ret, &ip_ret) >= 0);
-    return ESP_OK;
-}
-
-static bool syslog_ping_host(const struct in_addr& ip) {
-    esp_netif_t* active = tk::net_active_netif();
-    esp_netif_ip_info_t info{};
-    const bool is_local = active && esp_netif_get_ip_info(active, &info) == ESP_OK &&
-                          info.netmask.addr != 0 &&
-                          ((ip.s_addr & info.netmask.addr) == (info.ip.addr & info.netmask.addr));
-    if (is_local) {
-        // Provoke an ARP request with a 0-length datagram, then read the ARP cache back
-        // inside tcpip_thread where netif_default and the etharp table are owned.
-        int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
-        if (sock >= 0) {
-            struct sockaddr_in addr{};
-            addr.sin_family = AF_INET;
-            addr.sin_port   = htons(514);
-            addr.sin_addr   = ip;
-            char buf = 0;
-            sendto(sock, &buf, 0, 0, (struct sockaddr*)&addr, sizeof(addr));
-            close(sock);
-        }
-        vTaskDelay(pdMS_TO_TICKS(150)); // let the ARP reply land
-        SyslogArpLookupCtx ctx{ip.s_addr, false};
-        if (esp_netif_tcpip_exec(syslog_arp_lookup_cb, &ctx) == ESP_OK && ctx.found) return true;
-    }
-
-    // ICMP echo (remote host, or a local host not yet in the ARP cache).
-    if (!s_ping.done) return false;   // probe not initialised -> can't measure -> advisory "unverified"
-    ip_addr_t target{};
-    ip_addr_set_ip4_u32(&target, ip.s_addr);
-
-    esp_ping_config_t cfg = ESP_PING_DEFAULT_CONFIG();
-    cfg.target_addr = target;
-    cfg.count       = 2;
-    cfg.timeout_ms  = 800;
-    cfg.interval_ms = 200;
-
-    return tk::ping_probe_run(s_ping, cfg, pdMS_TO_TICKS(2200), pdMS_TO_TICKS(1600), ping_syslog_on_end) ==
-           tk::PingProbeResult::Reply;
-}
-
-// Non-blocking TCP connect fallback on the configured syslog port when ARP + ICMP do not answer.
-// Closed cleanly without SO_LINGER; callers hold a positive result for kSyslogTcpProbeHoldMs.
+// a UDP-only collector may not accept TCP connections). Performs a short non-blocking TCP
+// connect on the configured host:port, closed cleanly without SO_LINGER; callers hold a
+// positive result for kSyslogTcpProbeHoldMs.
 [[gnu::noinline]] static bool syslog_tcp_probe_host(const struct in_addr& ip, int port) {
     if (!tk::syslog_tcp_probe_port_valid(port) || !tk::net_is_up()) return false;
 
@@ -262,10 +186,6 @@ struct SyslogTcpHoldState {
         (elapsed_ticks > (UINT32_MAX / ms_per_tick)) ? UINT32_MAX : (elapsed_ticks * ms_per_tick);
     if (tk::syslog_tcp_probe_hold_active(hold.active, hold.ip, hold.port, ip.s_addr, port,
                                          elapsed_ms)) {
-        return true;
-    }
-    if (syslog_ping_host(ip)) {
-        hold.active = false;
         return true;
     }
     if (syslog_tcp_probe_host(ip, port)) {
@@ -341,7 +261,7 @@ static SendResult syslog_sendto(const struct sockaddr_in& dest, const char* text
 // drift apart. Two things this must NOT do, both learned the hard way on a sibling
 // project's board that wedged itself (docs/ARCHITECTURE.md references the incident):
 //   * Clear the resolve throttle on a TRANSIENT error (logic/syslog_policy.hpp). Only
-//     a hard routing error justifies an immediate getaddrinfo() + ping probe; doing
+//     a hard routing error justifies an immediate getaddrinfo() + TCP probe; doing
 //     that per failed line turns a chatty diag stream into a probe storm that runs
 //     hardest exactly when the link is worst. Holding the throttle costs nothing —
 //     the ordinary cadence still re-checks.
@@ -354,7 +274,7 @@ static void handle_send_failure(int err, const char* what, bool& resolved, bool&
     set_status(false, false, hard ? "Send failed" : "Send failed (transient)");
     // Decide from (hard, already-failing) — the once-per-outage re-probe is host-tested in
     // logic/syslog_policy.hpp. Clearing have_checked on EVERY hard failure (the old code) forced
-    // getaddrinfo()+ping to re-run per queued line — a probe storm during an outage. Now the
+    // getaddrinfo()+TCP probe to re-run per queued line — a probe storm during an outage. Now the
     // immediate re-probe fires only on the FIRST hard failure; later ones just pause forwarding and
     // let check_interval govern re-checks.
     const tk::SendFailureActions act = tk::syslog_send_failure_actions(hard, send_failing);
@@ -445,12 +365,13 @@ static void syslog_task(void* raw_start) {
     }
 
     struct sockaddr_in dest_addr{};
-    bool resolved     = false;   // DNS resolved -> dest_addr valid -> forwarding lines
-    bool reachable    = false;   // advisory probe result (see syslog_ping_host)
-    bool logged_state = false;   // one-shot log of the current resolve outcome
-    bool have_checked = false;   // false -> re-resolve immediately (boot / HARD send error)
-    bool replayed     = false;   // the once-per-boot record replay (see syslog_replay_boot)
-    bool send_failing = false;   // latch: forwarding is broken -> log the transition, not every line
+    bool resolved         = false;   // DNS resolved -> dest_addr valid -> forwarding lines
+    bool reachable        = false;   // advisory TCP-port probe result (see syslog_probe_reachable)
+    bool logged_state     = false;   // one-shot log of the current resolve outcome
+    bool logged_reachable = false;   // last logged reachability while resolved
+    bool have_checked     = false;   // false -> re-resolve immediately (boot / HARD send error)
+    bool replayed         = false;   // the once-per-boot record replay (see syslog_replay_boot)
+    bool send_failing     = false;   // latch: forwarding is broken -> log the transition, not every line
     TickType_t last_check = 0;
     const TickType_t check_interval = pdMS_TO_TICKS(10000); // re-resolve + re-probe cadence
     SyslogTcpHoldState tcp_hold{};
@@ -479,8 +400,7 @@ static void syslog_task(void* raw_start) {
 
         // Throttle the resolve+probe to check_interval. NOTE: gate on have_checked, NOT
         // on !resolved — a persistently failing DNS/host must not re-run
-        // getaddrinfo()+ping every loop (that churns ping-session heap, a
-        // fragmentation risk on this device's tight contiguous-block budget).
+        // getaddrinfo()+TCP probe every loop (that churns sockets during outages).
         TickType_t now = xTaskGetTickCount();
         if (!have_checked || (now - last_check >= check_interval)) {
             last_check = now;
@@ -503,8 +423,12 @@ static void syslog_task(void* raw_start) {
                     char ip_str[32];
                     inet_ntop(AF_INET, &dest_addr.sin_addr, ip_str, sizeof(ip_str));
                     ESP_LOGI(TAG, "forwarding to %s (%s), reachable=%s",
-                             s_cfg_host.c_str(), ip_str, reachable ? "yes" : "no-ping-reply");
+                             s_cfg_host.c_str(), ip_str, reachable ? "yes" : "unreachable");
                     logged_state = true;
+                    logged_reachable = reachable;
+                } else if (reachable != logged_reachable) {
+                    ESP_LOGI(TAG, "target reachable=%s", reachable ? "yes" : "unreachable");
+                    logged_reachable = reachable;
                 }
             } else {
                 resolved = false; reachable = false; tcp_hold.active = false;
@@ -608,9 +532,8 @@ static bool syslog_start_impl(NvsStorageAdapter& config_store) {
     // not-forwarding (an OPTIONAL subsystem must degrade visibly, never half-run).
     SyslogStartResources resources;
     resources.status_mtx = xSemaphoreCreateMutex();
-    resources.ping_done  = xSemaphoreCreateBinary();
     resources.queue      = xQueueCreate(kQueueDepth, sizeof(SyslogMsg));
-    if (!resources.status_mtx || !resources.ping_done || !resources.queue) {
+    if (!resources.status_mtx || !resources.queue) {
         ESP_LOGE(TAG, "resource allocation failed — Syslog forwarding disabled (degraded)");
         s_configured.store(false, std::memory_order_release);
         return false;
@@ -643,7 +566,6 @@ static bool syslog_start_impl(NvsStorageAdapter& config_store) {
     // before opening the task gate. A sender that observes the queue is guaranteed that it will
     // not be deleted for this boot, even on the defensive commit-failure path below.
     s_status_mtx = resources.status_mtx;
-    s_ping.done = resources.ping_done;
     s_configured.store(true, std::memory_order_release);
     QueueHandle_t const queue = resources.queue;
     resources.release();

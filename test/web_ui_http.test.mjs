@@ -4100,6 +4100,21 @@ test("render handles omitted eth.full_duplex, resolving syslog host:port, and in
   assert.equal(element("syslogSt").innerHTML, "Resolving…");
 
   context.render({
+    syslog: { configured: true, resolved: true, reachable: true, host: "syslog.example", port: 514 }
+  });
+  assert.equal(element("syslogVal").innerHTML, "syslog.example:514");
+  assert.equal(element("syslogSt").innerHTML, "Sending · UDP");
+  assert.equal(element("syslogSt").className, "rs");
+
+  context.render({
+    syslog: { configured: true, resolved: true, reachable: false, host: "syslog.example", port: 514 }
+  });
+  assert.equal(element("syslogVal").innerHTML, "syslog.example:514");
+  assert.equal(element("syslogSt").innerHTML, "Unreachable · UDP");
+  assert.equal(element("syslogSt").className, "rs warn");
+  assert.doesNotMatch(element("syslogSt").innerHTML, /ping/i);
+
+  context.render({
     syslog: { configured: false, error: "invalid server configuration" }
   });
   assert.equal(element("syslogSt").innerHTML, "Error · invalid server configuration");

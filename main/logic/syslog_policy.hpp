@@ -102,7 +102,7 @@ inline bool syslog_tcp_probe_hold_active(bool last_tcp_reachable, uint32_t last_
 // Defaulting the unknown case to TRANSIENT is deliberate and cheap: clearing the
 // throttle only *accelerates* the next resolve (the ordinary cadence still runs
 // regardless), so mis-classifying a hard error costs at most one cadence of delay,
-// while mis-classifying a transient one as hard would re-run getaddrinfo()+ping on
+// while mis-classifying a transient one as hard would re-run getaddrinfo()+TCP probe on
 // every failing send — a storm that runs hardest exactly when the link is worst
 // (e.g. a chatty failure mode logging several lines a second). The asymmetry is the
 // whole point.
@@ -124,8 +124,8 @@ inline bool syslog_error_is_hard(int err) {
 
 // What a send failure should do to the forwarding state machine (syslog.cpp handle_send_failure).
 // The subtlety this pins down: on a hard error the immediate re-resolve+re-probe (clearing the
-// throttle so getaddrinfo()+ping run NOW) must happen at most ONCE per outage — only on the first
-// failure, before `send_failing` latches. Firing it on every hard failure re-runs getaddrinfo()+ping
+// throttle so getaddrinfo()+TCP probe run NOW) must happen at most ONCE per outage — only on the first
+// failure, before `send_failing` latches. Firing it on every hard failure re-runs getaddrinfo()+TCP probe
 // per queued line — the very probe storm syslog_error_is_hard's asymmetry exists to prevent, run
 // hardest exactly when the link is worst. Subsequent hard failures still pause forwarding, but let
 // the ordinary resolve cadence (check_interval) govern re-checks.

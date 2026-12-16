@@ -85,7 +85,7 @@ static void actual_shell_and_threads() {
         "httpd", "vehicle", "auto_pair", "mqtt", "main", "heap_supervisor",
         "ota_check", "ota_writer", "ota_gate", "net_watchdog", "syslog", "captive_dns",
         "captive_http", "wifi_event", "eth_event", "mqtt_event", "mqtt_probe_event",
-        "nimble_host", "ble_scan_timer", "diag_log_callback", "sntp_sync", "ping_net", "ping_syslog", "ota_network", "ota_parser"};
+        "nimble_host", "ble_scan_timer", "diag_log_callback", "sntp_sync", "ping_net", "ota_network", "ota_parser"};
     for (unsigned slot = 0; slot != tk::kStackContextCount; ++slot) {
         const auto context = static_cast<tk::StackWatch>(slot);
         CHECK(!tk::stack_watch_min_free_bytes(context).has_value());
