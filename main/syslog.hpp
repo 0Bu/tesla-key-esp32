@@ -14,7 +14,7 @@ class NvsStorageAdapter;
 struct SyslogStatus {
     bool        configured;  // "syslog_uri" (NVS/Kconfig) is set
     bool        resolved;    // DNS resolved -> a destination is known, lines are being forwarded
-    bool        reachable;   // ADVISORY: last ARP/ICMP probe answered. Never gates delivery —
+    bool        reachable;   // ADVISORY: last ARP/ICMP/TCP-port probe answered. Never gates delivery —
                               // syslog is best-effort UDP, and a healthy collector routinely
                               // firewalls ICMP — this is a /status hint only.
     std::string host;

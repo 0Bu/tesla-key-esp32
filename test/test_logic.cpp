@@ -805,6 +805,30 @@ static void test_syslog_policy() {
     CHECK(pri("CRASH task=worker") == 14);
     CHECK(tk::syslog_pri_for_record(tk::SyslogRecord::Ordinary, "W (1) warning", 13) == 12);
     CHECK(tk::syslog_pri_for_record(tk::SyslogRecord::Crash, nullptr, 0) == 11);
+
+    // TCP-connect reachability fallback policy (non-blocking port probe + 60 s hold).
+    CHECK(!tk::syslog_tcp_probe_port_valid(0));
+    CHECK(!tk::syslog_tcp_probe_port_valid(-1));
+    CHECK(tk::syslog_tcp_probe_port_valid(1));
+    CHECK(tk::syslog_tcp_probe_port_valid(514));
+    CHECK(tk::syslog_tcp_probe_port_valid(65535));
+    CHECK(!tk::syslog_tcp_probe_port_valid(65536));
+
+    CHECK(tk::syslog_tcp_probe_connected(0, 0, 0, 0));
+    CHECK(!tk::syslog_tcp_probe_connected(-1, ECONNREFUSED, 1, 0));
+    CHECK(!tk::syslog_tcp_probe_connected(-1, EINPROGRESS, 0, 0));
+    CHECK(!tk::syslog_tcp_probe_connected(-1, EINPROGRESS, -1, 0));
+    CHECK(!tk::syslog_tcp_probe_connected(-1, EINPROGRESS, 1, ECONNREFUSED));
+    CHECK(tk::syslog_tcp_probe_connected(-1, EINPROGRESS, 1, 0));
+
+    CHECK(tk::syslog_tcp_probe_hold_active(true, 0xC0000201u, 514, 0xC0000201u, 514, 0));
+    CHECK(tk::syslog_tcp_probe_hold_active(true, 0xC0000201u, 514, 0xC0000201u, 514,
+                                           tk::kSyslogTcpProbeHoldMs - 1));
+    CHECK(!tk::syslog_tcp_probe_hold_active(false, 0xC0000201u, 514, 0xC0000201u, 514, 0));
+    CHECK(!tk::syslog_tcp_probe_hold_active(true, 0xC0000201u, 514, 0xC0000202u, 514, 0));
+    CHECK(!tk::syslog_tcp_probe_hold_active(true, 0xC0000201u, 514, 0xC0000201u, 1514, 0));
+    CHECK(!tk::syslog_tcp_probe_hold_active(true, 0xC0000201u, 514, 0xC0000201u, 514,
+                                            tk::kSyslogTcpProbeHoldMs));
 }
 
 // ─── BLE connect-failure classification + rate limit ─────────────────────────────

@@ -231,7 +231,7 @@ VIN/MQTT/Syslog/WiFi/channel mutations return `503` if existing config cannot be
 | `vehicle` | `{soc, usable_soc, status, charge_limit, power, amps, actual_amps, volts, phases}` — present only when `link=="awake"` and the charge-state sample is ≤`30 s` old. Invalid SoC percentages, charge limits and negative `amps` readings are omitted ([Web UI](ARCHITECTURE.md#web-ui)). |
 | `last`, `last_seen_s`, `charge_age_s`, `charge_seq` | Last `{soc, usable_soc, status}`, seconds since Infotainment contact, seconds since the last charge-state sample, and its sample sequence, which resets on reboot or pairing reset (`charge_age_s`/`charge_seq` omitted if none; [Web UI](ARCHITECTURE.md#web-ui)). |
 | `mqtt` | `{configured, connected, tls, broker?, error?}` (`broker` is credential-free `host:port`, omitted when unconfigured). |
-| `syslog` | `{configured, resolved, reachable, host?, port?, error?, dropped_lines?}` (`reachable` is advisory ping hint, not delivery gate). |
+| `syslog` | `{configured, resolved, reachable, host?, port?, error?, dropped_lines?}` (`reachable` is advisory ARP/ICMP or TCP port hint held `60 s`, not delivery gate). |
 | `ota` | `{channel, verification, busy?}` — configured channel (`release`\|`dev`), cached verification state (`stable`\|`pending_verify`\|`unknown`), and `busy: true` only while an OTA operation owns the gate ([Web UI](ARCHITECTURE.md#web-ui)). |
 | `tele` | Optional `{climate, drive, tires, closures}` cached domains while BLE connected ([status emitter schema](../main/logic/status_model.hpp)). |
 | `last_reboot` | `"heap:<n>"` consumed heap-restart breadcrumb, or `heap:nvs-read-error` / `heap:nvs-clear-error` / `heap:nvs-invalid` (ambiguity, not proof of cause); omitted when absent. |

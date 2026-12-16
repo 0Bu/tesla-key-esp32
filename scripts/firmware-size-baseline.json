@@ -22,8 +22,8 @@
       "iramCapacity": 16384,
       "maxIramUsed": 16384,
       "maxUnsignedApp": 1703936,
-      "maxElfTotal": 1660421,
-      "maxFlashCodeAndRodata": 1552098
+      "maxElfTotal": 1660501,
+      "maxFlashCodeAndRodata": 1552178
     },
     "esp32c3": {
       "memoryModel": "unified",
