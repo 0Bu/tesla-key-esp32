@@ -26,9 +26,12 @@
 #include "freertos/semphr.h"
 #include <esp_log.h>
 #include <atomic>
+#include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <cstdio>
 #include <exception>
+#include <fcntl.h>
 #include "net.hpp"
 #include <string_view>
 
@@ -195,6 +198,87 @@ static bool syslog_ping_host(const struct in_addr& ip) {
            tk::PingProbeResult::Reply;
 }
 
+// Non-blocking TCP connect fallback on the configured syslog port when ARP + ICMP do not answer.
+// Closed cleanly without SO_LINGER; callers hold a positive result for kSyslogTcpProbeHoldMs.
+[[gnu::noinline]] static bool syslog_tcp_probe_host(const struct in_addr& ip, int port) {
+    if (!tk::syslog_tcp_probe_port_valid(port) || !tk::net_is_up()) return false;
+
+    const int sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock < 0) return false;
+
+    const int flags = fcntl(sock, F_GETFL, 0);
+    if (flags < 0 || fcntl(sock, F_SETFL, flags | O_NONBLOCK) < 0) {
+        close(sock);
+        return false;
+    }
+
+    struct sockaddr_in addr {};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr = ip;
+
+    const int rc = connect(sock, reinterpret_cast<const struct sockaddr*>(&addr), sizeof(addr));
+    const int connect_err = (rc < 0) ? errno : 0;
+    int sel = 0;
+    int so_err = 0;
+    if (rc < 0 && connect_err == EINPROGRESS) {
+        for (int waited_ms = 0; waited_ms < tk::kSyslogTcpProbeTimeoutMs && tk::net_is_up();
+             waited_ms += 200) {
+            fd_set fdsw;
+            FD_ZERO(&fdsw);
+            FD_SET(sock, &fdsw);
+            const int rem_ms = tk::kSyslogTcpProbeTimeoutMs - waited_ms;
+            struct timeval tv {};
+            tv.tv_usec = (rem_ms < 200 ? rem_ms : 200) * 1000;
+            sel = select(sock + 1, nullptr, &fdsw, nullptr, &tv);
+            if (sel != 0) break;
+        }
+        if (sel > 0) {
+            socklen_t len = sizeof(so_err);
+            if (getsockopt(sock, SOL_SOCKET, SO_ERROR, &so_err, &len) != 0) {
+                so_err = errno ? errno : EIO;
+            }
+        }
+    }
+
+    close(sock);
+    return tk::syslog_tcp_probe_connected(rc, connect_err, sel, so_err);
+}
+
+struct SyslogTcpHoldState {
+    uint32_t   ip         = 0;
+    TickType_t checked_at = 0;
+    uint16_t   port       = 0;
+    bool       active     = false;
+};
+
+[[gnu::noinline]] static bool syslog_probe_reachable(const struct in_addr& ip, int port,
+                                                     TickType_t now, SyslogTcpHoldState& hold) {
+    const uint32_t ticks_per_sec =
+        pdMS_TO_TICKS(1000) > 0 ? static_cast<uint32_t>(pdMS_TO_TICKS(1000)) : 1U;
+    const uint32_t ms_per_tick   = ticks_per_sec <= 1000U ? (1000U / ticks_per_sec) : 1U;
+    const uint32_t elapsed_ticks = static_cast<uint32_t>(now - hold.checked_at);
+    const uint32_t elapsed_ms =
+        (elapsed_ticks > (UINT32_MAX / ms_per_tick)) ? UINT32_MAX : (elapsed_ticks * ms_per_tick);
+    if (tk::syslog_tcp_probe_hold_active(hold.active, hold.ip, hold.port, ip.s_addr, port,
+                                         elapsed_ms)) {
+        return true;
+    }
+    if (syslog_ping_host(ip)) {
+        hold.active = false;
+        return true;
+    }
+    if (syslog_tcp_probe_host(ip, port)) {
+        hold.active = true;
+        hold.ip = ip.s_addr;
+        hold.port = static_cast<uint16_t>(port);
+        hold.checked_at = xTaskGetTickCount();
+        return true;
+    }
+    hold.active = false;
+    return false;
+}
+
 // Frame one line as RFC 5424 and push it as a single UDP datagram.
 enum class SendResult { Ok, Empty, EncodeFailed, SocketFailed, SendFailed };
 
@@ -265,7 +349,7 @@ static SendResult syslog_sendto(const struct sockaddr_in& dest, const char* text
 //     syslog failure would itself flood /diag with syslog-failure spam. Log the
 //     transition instead — one line when forwarding breaks, one when it recovers.
 static void handle_send_failure(int err, const char* what, bool& resolved, bool& logged_state,
-                                 bool& have_checked, bool& send_failing) {
+                                 bool& have_checked, bool& send_failing, bool& tcp_reachable_hold) {
     const bool hard = tk::syslog_error_is_hard(err);
     set_status(false, false, hard ? "Send failed" : "Send failed (transient)");
     // Decide from (hard, already-failing) — the once-per-outage re-probe is host-tested in
@@ -274,7 +358,7 @@ static void handle_send_failure(int err, const char* what, bool& resolved, bool&
     // immediate re-probe fires only on the FIRST hard failure; later ones just pause forwarding and
     // let check_interval govern re-checks.
     const tk::SendFailureActions act = tk::syslog_send_failure_actions(hard, send_failing);
-    if (act.stop_forwarding) resolved = false;
+    if (act.stop_forwarding) { resolved = false; tcp_reachable_hold = false; }
     if (act.reprobe_once)  { have_checked = false; logged_state = false; }
     if (!send_failing) {
         send_failing = true;
@@ -369,6 +453,7 @@ static void syslog_task(void* raw_start) {
     bool send_failing = false;   // latch: forwarding is broken -> log the transition, not every line
     TickType_t last_check = 0;
     const TickType_t check_interval = pdMS_TO_TICKS(10000); // re-resolve + re-probe cadence
+    SyslogTcpHoldState tcp_hold{};
 
     while (true) {
         tk::StackWatchScope f135_iteration_exit(tk::StackWatch::Syslog);
@@ -386,6 +471,7 @@ static void syslog_task(void* raw_start) {
         }
 
         if (!tk::net_is_up()) {
+            tcp_hold.active = false;
             if (resolved) { resolved = false; reachable = false; set_status(false, false, "network down"); }
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
@@ -410,7 +496,7 @@ static void syslog_task(void* raw_start) {
                 std::memcpy(&dest_addr, res->ai_addr, sizeof(struct sockaddr_in));
                 freeaddrinfo(res);
                 resolved  = true;                                  // DNS ok -> forward regardless
-                reachable = syslog_ping_host(dest_addr.sin_addr);  // advisory only
+                reachable = syslog_probe_reachable(dest_addr.sin_addr, s_cfg_port, now, tcp_hold); // advisory only
                 set_status(true, reachable, "");
                 syslog_replay_boot(dest_addr, replayed);
                 if (!logged_state) {
@@ -421,7 +507,7 @@ static void syslog_task(void* raw_start) {
                     logged_state = true;
                 }
             } else {
-                resolved = false; reachable = false;
+                resolved = false; reachable = false; tcp_hold.active = false;
                 set_status(false, false, "DNS lookup failed");
                 if (!logged_state) {
                     ESP_LOGW(TAG, "DNS lookup failed for %s (error %d)", s_cfg_host.c_str(), err);
@@ -456,11 +542,11 @@ static void syslog_task(void* raw_start) {
                     // error it was (logic/syslog_policy.hpp), not merely that one occurred.
                     case SendResult::SendFailed:
                         handle_send_failure(err, "sendto", resolved, logged_state,
-                                             have_checked, send_failing);
+                                             have_checked, send_failing, tcp_hold.active);
                         break;
                     case SendResult::SocketFailed:
                         handle_send_failure(err, "socket creation", resolved, logged_state,
-                                             have_checked, send_failing);
+                                             have_checked, send_failing, tcp_hold.active);
                         break;
                 }
             } else if (msg.len != 0) {
