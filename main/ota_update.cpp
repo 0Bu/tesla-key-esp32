@@ -25,6 +25,7 @@
 #include "logic/ota_contract.hpp"
 #include "logic/ota_changelog_range.hpp"
 #include "ble_client.hpp"
+#include "mqtt_ha.hpp"
 #include "ota_manifest.hpp"
 #include "platform.hpp"
 #include "runtime_admission.hpp"
@@ -504,6 +505,7 @@ static constexpr uint32_t kOtaTaskStackBytes = 8192; // Existing per-role limit;
 static constexpr uint64_t kMaximumImageBytes = 0x1f0000;
 static tk::ota::Slot s_network_slot;
 static std::atomic<bool> s_heap_abort_requested{false};
+static std::atomic<bool> s_mqtt_paused_by_ota{false};
 
 static uint64_t operation_now(void*) noexcept {
     return static_cast<uint64_t>(esp_timer_get_time()) / 1000;
@@ -525,6 +527,9 @@ public:
         if (s_operation_gate.state() != tk::OtaIdentityGateState::Ota) return false;
         s_updating.store(false, std::memory_order_release);
         s_running.store(false, std::memory_order_release);
+        if (s_mqtt_paused_by_ota.exchange(false, std::memory_order_acq_rel)) {
+            mqtt_ha_resume_after_ota();
+        }
         return s_operation_gate.finish(tk::OtaIdentityGateState::Ota);
     }
     bool release() noexcept {
@@ -1288,12 +1293,24 @@ static tk::OtaStartResult prepare_owned_operation(uint64_t origin, unsigned pr,
     using Result = tk::OtaStartResult;
     const bool upload = image && !expected;
     try {
+    // Pause an active MQTTS TLS bridge BEFORE sampling INTERNAL contiguous heap so its
+    // mbedTLS record buffers and 8 KiB task stack are reclaimed before admission and cannot
+    // compete with OTA HTTPS TLS. OtaLease::release_owned() resumes it on non-reboot exits.
+    const auto mqtt_pause = mqtt_ha_pause_for_ota();
+    if (mqtt_pause == tk::MqttOtaPauseResult::Paused) {
+        s_mqtt_paused_by_ota.store(true, std::memory_order_release);
+    } else if (mqtt_pause == tk::MqttOtaPauseResult::Busy) {
+        ESP_LOGW(TAG, "could not pause MQTTS bridge before OTA %s; continuing with live heap",
+                 image ? "update" : "check");
+    }
     // No new Operation/task/body/TLS exists at this ordinary reference. The actual Ota owner
     // binds the requested target and fixed refusal publication against a successor.
     const auto entry_largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
+    const auto entry_required = tk::ota_recovery_required_bytes(tk::OtaRecoveryUse::OperationEntry);
     tk::ota::memory_checkpoint("before_operation", generation, origin, entry_largest);
-    if (!tk::ota_recovery_memory_affordable(entry_largest,
-            tk::ota_recovery_required_bytes(tk::OtaRecoveryUse::OperationEntry))) {
+    if (!tk::ota_recovery_memory_affordable(entry_largest, entry_required)) {
+        ESP_LOGW(TAG, "OTA %s refused: internal largest block %zu < %zu required",
+                 image ? "update" : "check", entry_largest, entry_required);
         set_check_error(kOtaNoMemory, channel_state, upload); // Withdraw any older offer under this owner.
         release_unstarted_operation();
         return Result::NoMemory;

@@ -1064,21 +1064,6 @@ extern "C" void app_main() {
         boot_fatal("HTTP server");
     log_heap("http");
 
-    // Home Assistant MQTT bridge: publishes all telemetry + device status (read-only)
-    // if a broker is configured (NVS "mqtt_uri" / CONFIG_TESLA_MQTT_BROKER_URI); a
-    // no-op otherwise. Runs in its own task, independent of evcc/BLE/pairing. OPTIONAL:
-    // a failed start degrades to disabled (logged) without stopping boot.
-    // Not in safe mode: with the vehicle loop down there is nothing fresh to publish, and the
-    // bridge's TLS path is a second large allocator competing with the OTA that is the whole point
-    // of staying reachable. HA sees the LWT go offline, which is the honest signal.
-    if (!safe_mode) {
-        if (!mqtt_ha_start(vehicle, config_store))
-            ESP_LOGW(TAG, "MQTT bridge is degraded/disabled (see the error above)");
-        log_heap("mqtt");
-    } else {
-        ESP_LOGW(TAG, "SAFE MODE — MQTT bridge not started");
-    }
-
     // LAN connectivity watchdog: forces the active transport to re-establish if the link
     // silently dies, including the "ghost association" case that fires no disconnect event
     // (net.cpp; the decision logic is logic/net_link.hpp). Without it the device can sit
@@ -1123,11 +1108,24 @@ extern "C" void app_main() {
         if (!ble_host_synced() || ble_host_reset_count() != 0) {
             boot_fatal("NimBLE host stability");
         }
+        // Home Assistant MQTT bridge: publishes all telemetry + device status (read-only)
+        // if a broker is configured (NVS "mqtt_uri" / CONFIG_TESLA_MQTT_BROKER_URI); a
+        // no-op otherwise. OPTIONAL: a failed start degrades to disabled without stopping boot.
+        // Started AFTER all permanent essential task stacks (net_wd, ota_gate, vehicle_loop,
+        // auto_pair) are allocated so the initial MQTTS TLS handshake scratch cannot pin a hole
+        // below those permanent stacks and fragment the contiguous INTERNAL free block until
+        // reboot, while still publishing s_configured before Ready opens vehicle runtime and
+        // settles Booting checks.
+        if (!mqtt_ha_start(vehicle, config_store))
+            ESP_LOGW(TAG, "MQTT bridge is degraded/disabled (see the error above)");
+        log_heap("mqtt");
         // Last essential transition.  Both task entries continue waiting until this succeeds, so
         // there is no scheduling window in which a merely allocated task can contact the car.
         if (!tk::runtime_admission_mark_ready()) {
             boot_fatal("vehicle runtime admission");
         }
+    } else {
+        ESP_LOGW(TAG, "SAFE MODE — MQTT bridge not started");
     }
 
     // The early heap supervisor qualifies crash-counter maintenance from a continuous healthy

@@ -7064,6 +7064,12 @@ static void test_mqtt_uri() {
 
     CHECK(tk::mqtt_client_task_stack_bytes(true) == 8192);
     CHECK(tk::mqtt_client_task_stack_bytes(false) == 0);
+    CHECK(tk::mqtt_ota_pause_needed(true, true));
+    CHECK(!tk::mqtt_ota_pause_needed(true, false));
+    CHECK(!tk::mqtt_ota_pause_needed(false, true));
+    CHECK(!tk::mqtt_ota_pause_needed(false, false));
+    CHECK(tk::kMqttOtaPauseMaxAttempts * tk::kMqttOtaPauseStepMs == 1000);
+    CHECK(tk::kMqttOtaPauseReclaimMs >= 10);
 
     CHECK(tk::mqtt_uri_is_tls("mqtts://h:8883"));
     CHECK(tk::mqtt_uri_is_tls("MQTTS://h:8883"));

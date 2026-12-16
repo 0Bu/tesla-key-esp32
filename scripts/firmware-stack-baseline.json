@@ -51,8 +51,7 @@
           "/COMPONENT_MAIN_DIR/http_status.cpp :: cJSON* build_status_object(bool)": 1600,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_coredump(GuardedReq)": 1104,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_diag(GuardedReq)": 880,
-          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1232,
-          "/COMPONENT_MAIN_DIR/logic/heap_json_stream.hpp :: bool tk::stream_heap_json(const HeapJsonStreamView&, Send) [with Send = handle_heap(GuardedReq)::<lambda(const char*, size_t)>]": 336
+          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1456
         },
         "CMakeFiles/__idf_main.dir/main.cpp.su": {
           "/COMPONENT_MAIN_DIR/main.cpp :: void app_main()": 656
@@ -165,8 +164,7 @@
           "/COMPONENT_MAIN_DIR/http_status.cpp :: cJSON* build_status_object(bool)": 1600,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_coredump(GuardedReq)": 1104,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_diag(GuardedReq)": 880,
-          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1232,
-          "/COMPONENT_MAIN_DIR/logic/heap_json_stream.hpp :: bool tk::stream_heap_json(const HeapJsonStreamView&, Send) [with Send = handle_heap(GuardedReq)::<lambda(const char*, size_t)>]": 336
+          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1456
         },
         "CMakeFiles/__idf_main.dir/main.cpp.su": {
           "/COMPONENT_MAIN_DIR/main.cpp :: void app_main()": 656
@@ -279,7 +277,7 @@
           "/COMPONENT_MAIN_DIR/http_status.cpp :: cJSON* build_status_object(bool)": 1584,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_coredump(GuardedReq)": 1088,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_diag(GuardedReq)": 864,
-          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1232
+          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1408
         },
         "CMakeFiles/__idf_main.dir/main.cpp.su": {
           "/COMPONENT_MAIN_DIR/main.cpp :: void app_main()": 512
@@ -390,8 +388,7 @@
           "/COMPONENT_MAIN_DIR/http_status.cpp :: cJSON* build_status_object(bool)": 1584,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_coredump(GuardedReq)": 1088,
           "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_diag(GuardedReq)": 864,
-          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1232,
-          "/COMPONENT_MAIN_DIR/logic/heap_json_stream.hpp :: bool tk::stream_heap_json(const HeapJsonStreamView&, Send) [with Send = handle_heap(GuardedReq)::<lambda(const char*, size_t)>]": 320
+          "/COMPONENT_MAIN_DIR/http_status.cpp :: esp_err_t handle_heap(GuardedReq)": 1456
         },
         "CMakeFiles/__idf_main.dir/main.cpp.su": {
           "/COMPONENT_MAIN_DIR/main.cpp :: void app_main()": 656

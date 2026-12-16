@@ -78,9 +78,31 @@ static std::string s_broker_disp;              // "host:port" for the web UI
 static int         s_interval_s = 15;
 static bool        s_client_started = false;
 
-// The configuration worker leases the client ID; the publisher owns all resume retries.
-enum class BridgeState { Running, Publishing, Paused, ResumeDue };
+// The configuration worker or OTA leases the stopped client; the publisher owns all resume retries.
+enum class BridgeState { Running, Publishing, Paused, ResumeDue, Resuming };
 static std::atomic<BridgeState> s_bridge_state{BridgeState::Running};
+
+enum class MqttStopPausedResult { Stopped, OutboxBusy, Failed };
+static MqttStopPausedResult mqtt_ha_stop_paused_client() noexcept {
+    // The SDK can retransmit an unacknowledged retained "online" independently of
+    // the publisher. No new QoS 1 writes enter the outbox while the bridge is paused.
+    if (esp_mqtt_client_get_outbox_size(s_client) != 0) {
+        s_bridge_state.store(BridgeState::Running);
+        return MqttStopPausedResult::OutboxBusy;
+    }
+    // SDK stop sends a clean DISCONNECT, cancelling the broker's last will. Clear
+    // the old retained availability first, even when the candidate is another broker.
+    // QoS 0 writes to the current connection and cannot replay a stale offline after resume.
+    if ((s_connected.load() &&
+         esp_mqtt_client_publish(s_client, s_avail.c_str(), "offline", 0, 0, 1) < 0) ||
+        esp_mqtt_client_stop(s_client) != ESP_OK) {
+        s_need_discovery.store(true);
+        s_bridge_state.store(BridgeState::Running);
+        return MqttStopPausedResult::Failed;
+    }
+    s_connected.store(false);
+    return MqttStopPausedResult::Stopped;
+}
 
 // State topics are indexed by the hardware-free production registry's domain enum.
 static std::array<std::string, tk::mqtt::kStateDomainCount> s_topic;
@@ -533,12 +555,14 @@ static void mqtt_event_handler(void*, esp_event_base_t, int32_t event_id, void* 
 // discovery configs, the "online" availability, then an immediate state snapshot;
 // thereafter it republishes state every s_interval_s.
 static bool mqtt_ha_ready_to_publish() noexcept {
-    const auto state = s_bridge_state.load();
+    auto state = s_bridge_state.load();
     if (state != BridgeState::ResumeDue) return state == BridgeState::Running;
+    if (!s_bridge_state.compare_exchange_strong(state, BridgeState::Resuming)) return false;
     if (esp_mqtt_client_start(s_client) == ESP_OK) {
         s_bridge_state.store(BridgeState::Running);
     } else {
-        ESP_LOGW(TAG, "could not resume MQTT client after probe; retrying");
+        s_bridge_state.store(BridgeState::ResumeDue);
+        ESP_LOGW(TAG, "could not resume MQTT client after pause; retrying");
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
     return false;
@@ -808,29 +832,58 @@ bool mqtt_ha_pause_for_probe() noexcept {
     if (!s_configured.load()) return true;
     auto running = BridgeState::Running;
     if (!s_bridge_state.compare_exchange_strong(running, BridgeState::Paused)) return false;
-    // The SDK can retransmit an unacknowledged retained "online" independently of
-    // the publisher. No new QoS 1 writes enter the outbox while the bridge is paused.
-    if (esp_mqtt_client_get_outbox_size(s_client) != 0) {
-        s_bridge_state.store(BridgeState::Running);
-        return false;
-    }
-    // SDK stop sends a clean DISCONNECT, cancelling the broker's last will. Clear
-    // the old retained availability first, even when the candidate is another broker.
-    // QoS 0 writes to the current connection and cannot replay a stale offline after resume.
-    if ((s_connected.load() &&
-         esp_mqtt_client_publish(s_client, s_avail.c_str(), "offline", 0, 0, 1) < 0) ||
-        esp_mqtt_client_stop(s_client) != ESP_OK) {
-        s_need_discovery.store(true);
-        s_bridge_state.store(BridgeState::Running);
-        return false;
-    }
-    s_connected.store(false);
-    return true;
+    return mqtt_ha_stop_paused_client() == MqttStopPausedResult::Stopped;
 }
 
 void mqtt_ha_resume_after_probe() noexcept {
     auto paused = BridgeState::Paused;
     s_bridge_state.compare_exchange_strong(paused, BridgeState::ResumeDue);
+}
+
+tk::MqttOtaPauseResult mqtt_ha_pause_for_ota() noexcept {
+    if (tk::runtime_admission_state() == tk::RuntimeAdmissionState::Booting) {
+        return tk::MqttOtaPauseResult::Busy;
+    }
+    if (!tk::mqtt_ota_pause_needed(s_configured.load(), s_tls.load()) || !s_client) {
+        return tk::MqttOtaPauseResult::NotNeeded;
+    }
+    // Wait briefly for an in-flight publish, QoS 1 outbox drain, or in-progress resume so
+    // routine telemetry does not race OTA admission. Never wait on an already-Paused bridge.
+    for (unsigned attempt = 0; attempt < tk::kMqttOtaPauseMaxAttempts; ++attempt) {
+        auto state = s_bridge_state.load();
+        if (state == BridgeState::ResumeDue) {
+            // Reclaim an already-stopped client (e.g. POST /ota/update immediately after
+            // POST /ota/check or a broker probe) before publisher_task restarts it — zero TLS
+            // churn, still yielding briefly so idle can reclaim any just-deleted task stack.
+            if (s_bridge_state.compare_exchange_strong(state, BridgeState::Paused)) {
+                vTaskDelay(pdMS_TO_TICKS(tk::kMqttOtaPauseReclaimMs));
+                return tk::MqttOtaPauseResult::Paused;
+            }
+            continue;
+        }
+        if (state == BridgeState::Running) {
+            if (s_bridge_state.compare_exchange_strong(state, BridgeState::Paused)) {
+                const auto stopped = mqtt_ha_stop_paused_client();
+                if (stopped == MqttStopPausedResult::Stopped) {
+                    vTaskDelay(pdMS_TO_TICKS(tk::kMqttOtaPauseReclaimMs));
+                    return tk::MqttOtaPauseResult::Paused;
+                }
+                if (stopped == MqttStopPausedResult::Failed) {
+                    return tk::MqttOtaPauseResult::Busy;
+                }
+            }
+        } else if (state == BridgeState::Paused) {
+            return tk::MqttOtaPauseResult::Busy;
+        }
+        if (attempt + 1 < tk::kMqttOtaPauseMaxAttempts) {
+            vTaskDelay(pdMS_TO_TICKS(tk::kMqttOtaPauseStepMs));
+        }
+    }
+    return tk::MqttOtaPauseResult::Busy;
+}
+
+void mqtt_ha_resume_after_ota() noexcept {
+    mqtt_ha_resume_after_probe();
 }
 
 bool mqtt_ha_configured() { return s_configured.load(); }
