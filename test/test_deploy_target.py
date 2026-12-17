@@ -71,17 +71,23 @@ def check(health: str, e2e: str, snapshot: str) -> None:
         "diagnostic transport failure must not be accepted as a healthy bench", status, calls)
 
 
-def check_recovery_scope(scrub: str, recipes: list[str]) -> None:
+def check_recovery_scope(scrub: str) -> None:
+    recovery_script = shlex.quote(str(ROOT / "scripts/usb-recovery.sh"))
     prefix = """
 export BOOTLOADER=boot.bin PARTITION_TABLE=table.bin BOOT_OFFSET=0x0
 TARGET=esp32s3 PORT=/dev/cu.EXPLICIT_TEST APP=app.bin
 esptool() { printf '%s\\n' "$*"; }
 """
     manual = "--before no-reset --after no-reset"
-    modes = [("--after no-reset", "--before no-reset --after hard-reset"), (manual, manual)]
-    for recipe_block, (write, activate) in zip(recipes, modes, strict=True):
-        result = subprocess.run(["bash", "-c", prefix + scrub + recipe_block],
-                                capture_output=True, text=True, timeout=10)
+    modes = [(0, "--after no-reset", "--before no-reset --after hard-reset"), (1, manual, manual)]
+    for no_auto_reset, write, activate in modes:
+        body = (
+            prefix
+            + scrub
+            + f"\nUSB_RECOVERY_SOURCE_ONLY=1 . {recovery_script}\n"
+            + f"NO_AUTO_RESET={no_auto_reset} flash_recovery\n"
+        )
+        result = subprocess.run(["bash", "-c", body], capture_output=True, text=True, timeout=10)
         port_args = "--chip esp32s3 -p /dev/cu.EXPLICIT_TEST"
         expected = [f"{port_args} {write} write_flash 0x20000 app.bin",
                     f"{port_args} {activate} erase_region 0xf000 0x2000"]
@@ -89,8 +95,7 @@ esptool() { printf '%s\\n' "$*"; }
 
 
 def check_ship_reset() -> None:
-    source = (ROOT / ".agents/skills/ship/SKILL.md").read_text()
-    [block] = [b for b in re.findall(r"```bash\n(.*?)```", source, re.S) if "DELIVERY=usb" in b]
+    ship_script = shlex.quote(str(ROOT / "scripts/ship-deliver.sh"))
     prefix = r"""
 PORT=/dev/null TARGET=esp32s3 FAMILY=ESP32-S3 VERSION=1.2.3 APP=app.bin BOOT_IMAGE=boot.bin
 python3() { return 0; }
@@ -106,7 +111,12 @@ esptool() {
 """
     for manual in (0, 1):
         for fail in (0, 1):
-            script = f"NO_AUTO_RESET={manual} FAIL_WRITE={fail}\n" + prefix + block
+            script = (
+                f"NO_AUTO_RESET={manual} FAIL_WRITE={fail}\n"
+                + prefix
+                + f"SHIP_DELIVER_SOURCE_ONLY=1 . {ship_script}\n"
+                + "usb_flash\n"
+            )
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
             write = "--before no-reset --after no-reset" if manual else "--after no-reset"
             reset = "no-reset" if manual else "hard-reset"
@@ -236,24 +246,22 @@ def main() -> None:
 
     delegate_section = source.split("## 4. Execute the flash procedure", 1)[1].split("\n## 5.", 1)[0]
     [scrub] = re.findall(r"```bash\n(.*?)```", delegate_section, re.S)
-    recovery = (ROOT / ".agents/skills/usb-recovery/SKILL.md").read_text()
-    write_sections = recovery.split("**s3 / c3 / c6 / classic esp32**", 1)[1].split("\n## 4.", 1)[0]
-    recovery_writes = re.findall(r"```bash\n(.*?)```", write_sections, re.S)
-    check_recovery_scope(scrub, recovery_writes)
+    check_recovery_scope(scrub)
     check_ship_reset()
     try:
-        check_recovery_scope("", recovery_writes)
+        check_recovery_scope("")
     except AssertionError:
         pass
     else:
         raise AssertionError("delegated recovery accepted inherited support-image writes")
 
-    flash = (ROOT / ".agents/skills/flash-esp32/SKILL.md").read_text()
-    port_gate = flash.split("# Flash from the HOST", 1)[1].split("# Detect the chip", 1)[0]
-    port_gate = "# Flash from the HOST" + port_gate
+    flash_script = (ROOT / "scripts/flash-esp32.sh").read_text()
+    port_gate_match = re.search(r"require_explicit_port\(\) \{\n(.*?)\n\}", flash_script, re.S)
+    assert port_gate_match, "missing require_explicit_port in scripts/flash-esp32.sh"
+    port_gate = port_gate_match.group(1)
     check_local_port(port_gate)
     port_controls = (
-        re.sub(r'^: .*\n', '', port_gate, count=1, flags=re.M),
+        re.sub(r'^\s*: .*\n?', '', port_gate, count=1, flags=re.M),
         'if [ -z "${PORT:-}" ]; then PORT=/dev/cu.AUTO_SELECTED; fi\n' + port_gate,
     )
     for control in port_controls:

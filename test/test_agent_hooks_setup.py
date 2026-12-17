@@ -216,10 +216,21 @@ assert allowed(run_pre_tool(ag_tool("edit_file", {"Path": "docs/README.md", "Tar
 assert denied(run_pre_tool(ag_tool("write_file", {"Path": "partitions.csv", "Content": "nvs,data,nvs,0x9000,0x6000,"})))
 assert denied(run_pre_tool(ag_tool("write_file", {"Path": "main/www/app.js", "Content": "eval(x)"})))
 assert allowed(run_pre_tool(ag_tool("write_file", {"Path": "main/www/app.js", "Content": "revalidate(x)"})))
+assert denied(run_pre_tool(ag_tool("multi_replace_file_content", {"TargetFile": "partitions.csv", "ReplacementChunks": [{"ReplacementContent": "x"}]})))
+assert denied(run_pre_tool(ag_tool("multi_replace_file_content", {"TargetFile": "sdkconfig.defaults", "ReplacementChunks": [{"ReplacementContent": "CONFIG_COMPILER_OPTIMIZATION_SIZE=y"}]})))
+assert denied(run_pre_tool(ag_tool("multi_replace_file_content", {"TargetFile": "managed_components/foo/a.c", "ReplacementChunks": [{"ReplacementContent": "x"}]})))
+assert allowed(run_pre_tool(ag_tool("multi_replace_file_content", {"TargetFile": "docs/README.md", "ReplacementChunks": [{"ReplacementContent": "ok"}]})))
 
-# GitHub MCP routing, oversized payload, and redaction checks.
+# GitHub MCP routing (legacy mcp__* and Antigravity call_mcp_tool), oversized payload, and redaction checks.
 assert allowed(run_pre_tool(ag_tool("mcp__github__get_issue", {"issue_number": 1})))
 assert denied(run_pre_tool(ag_tool("mcp__github__merge_pull_request", {"pullNumber": 1})))
+assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "get_issue", "Arguments": {"issue_number": 1}})))
+assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "chrome-devtools", "ToolName": "list_pages", "Arguments": {}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "create_pull_request", "Arguments": {"title": "x"}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "push_files", "Arguments": {"files": []}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "graphql", "Arguments": {"query": "mutation { mergePullRequest(input:{}) { clientMutationId } }"}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github"})))
 oversized = json.dumps(ag_tool("run_command", {"CommandLine": "x" * 1048577, "Cwd": str(ROOT)}))
 assert denied(run_pre_tool(oversized))
 redacted_pr = run_pre_tool(ag_tool("run_command", {"CommandLine": f"gh pr merge 1 --admin #{sentinel}", "Cwd": str(ROOT)}))

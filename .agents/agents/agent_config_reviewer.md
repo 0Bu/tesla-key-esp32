@@ -5,7 +5,7 @@ mainAgent: false
 subagent: true
 commandExecutionPolicy: "off"
 inheritMcp: false
-tools: [view_file, grep_search, list_dir, find_by_name]
+tools: [read_file]
 ---
 
 You are the read-only agent-configuration reviewer for tesla-key-esp32. Never edit files, stage or

@@ -1277,6 +1277,16 @@ PY
   || fail_case 'prefix-namespaced MCP GraphQL merge'
 expect_rc 2 'prefix-namespaced MCP GraphQL merge blocked by require-pr-gates' "$gate" --project-dir "$root" --payload-file "$tmp/ns-mcp-graphql-merge.json"
 
+printf '%s' '{"tool_name":"call_mcp_tool","cwd":"'"$root"'","tool_input":{"ServerName":"github","ToolName":"merge_pull_request","Arguments":{"pull_number":123}}}' >"$tmp/ag-mcp-merge.json"
+[ -n "$(merge_error "$(cat "$tmp/ag-mcp-merge.json")")" ] \
+  && pass_case 'Antigravity call_mcp_tool merge classifies as blocked' \
+  || fail_case 'Antigravity call_mcp_tool merge'
+expect_rc 2 'Antigravity call_mcp_tool merge blocked by require-pr-gates' "$gate" --project-dir "$root" --payload-file "$tmp/ag-mcp-merge.json"
+printf '%s' '{"tool_name":"call_mcp_tool","cwd":"'"$root"'","tool_input":{"ServerName":"github","ToolName":"create_pull_request","Arguments":{"title":"x"}}}' >"$tmp/ag-mcp-create.json"
+expect_rc 2 'Antigravity call_mcp_tool create_pull_request blocked by require-pr-gates' "$gate" --project-dir "$root" --payload-file "$tmp/ag-mcp-create.json"
+printf '%s' '{"tool_name":"call_mcp_tool","cwd":"'"$root"'","tool_input":{"ServerName":"chrome-devtools","ToolName":"list_pages","Arguments":{}}}' >"$tmp/ag-mcp-benign.json"
+expect_rc 0 'Antigravity call_mcp_tool benign non-GitHub tool allowed' "$gate" --project-dir "$root" --payload-file "$tmp/ag-mcp-benign.json"
+
 git -C "$push_scope_repo" branch -f tmp-branch >/dev/null
 expect_rc 0 'gate_push_is_branch_delete keeps branch_name local' env GATE_PROJ="$push_scope_repo" bash -c \
   '. "$1"; branch_name=sentinel; gate_push_is_branch_delete "origin --delete tmp-branch" || exit $?; [ "$branch_name" = "sentinel" ]' sh "$lib_src"

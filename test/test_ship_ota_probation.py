@@ -8,7 +8,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / ".agents/skills/ship/SKILL.md"
+SCRIPT = ROOT / "scripts/ship-deliver.sh"
 FIXTURE = r"""
 scenario=$1
 reboot_marker=$2
@@ -87,15 +87,15 @@ curl() {
 
 
 class ShipOtaProbationTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        section = SKILL.read_text().split("\n## 5. Verify", 1)[1]
-        cls.verification = section.split("\n```bash\n", 1)[1].split("\n```", 1)[0]
-
     def run_scenario(self, scenario):
         with tempfile.TemporaryDirectory(prefix="ship-ota-probation-") as temp:
+            runner = (
+                FIXTURE
+                + f'\nSHIP_DELIVER_SOURCE_ONLY=1 . "{SCRIPT}"\n'
+                + "verify_delivery\n"
+            )
             return subprocess.run(
-                ["bash", "-c", FIXTURE + self.verification, "ship-fixture", scenario,
+                ["bash", "-c", runner, "ship-fixture", scenario,
                  str(Path(temp) / "rebooted")],
                 capture_output=True, text=True, timeout=10, check=False,
             )

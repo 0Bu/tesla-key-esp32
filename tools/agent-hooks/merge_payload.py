@@ -535,6 +535,13 @@ def main() -> int:
     parsed: dict[str, str] | None = None
     tool_lower = tool.strip().lower()
     tool_norm = tool_lower if tool_lower.startswith("mcp__") else normalized_tool(tool_lower)
+    if tool_norm == "call_mcp_tool":
+        mcp_server = tool_input.get("ServerName") or tool_input.get("server_name") or tool_input.get("server") or ""
+        mcp_tool = tool_input.get("ToolName") or tool_input.get("tool_name") or tool_input.get("tool") or ""
+        if not isinstance(mcp_server, str) or not isinstance(mcp_tool, str) or not mcp_tool.strip():
+            return 2
+        tool = f"mcp__{mcp_server.strip().lower()}__{mcp_tool.strip().lower()}"
+        tool_norm = tool
     serialized = json.dumps(data, sort_keys=True, separators=(",", ":"))
     mcp_mergeish = tool_norm.startswith("mcp__") and (
         any(marker in tool_norm for marker in ("merge", "enqueue", "queue"))
