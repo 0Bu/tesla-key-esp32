@@ -1,3 +1,9 @@
+---
+trigger: glob
+globs: "main/**, partitions.csv, sdkconfig.defaults*, CMakeLists.txt, scripts/*size*, scripts/*stack*, scripts/precheck-firmware.sh, scripts/check-local.sh"
+description: OTA slot 0x1f0000 size ceiling, firmware size/stack baseline ratchets, and four-target precheck gates.
+---
+
 # Firmware size and stack budgets
 
 Apply [AGENTS.md](../../AGENTS.md) and [build contracts](../../docs/DEVELOPMENT.md#build-and-evidence-contracts).

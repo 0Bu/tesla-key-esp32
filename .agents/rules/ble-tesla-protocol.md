@@ -1,3 +1,9 @@
+---
+trigger: glob
+globs: "main/ble_client.*, main/vehicle_*, main/command_exec.cpp, main/logic/*ble*, main/logic/*vcsec*, main/logic/*session*, main/logic/*link_state*, main/logic/*wake*, main/logic/*active_window*, main/logic/*enrollment*, main/logic/*command*, docs/ARCHITECTURE.md, docs/adr/0005-tesla-ble-seam.md"
+description: Tesla BLE sleep/link state, VCSEC/Infotainment auth, session counters, and key privacy invariants.
+---
+
 # BLE protocol and vehicle safety
 
 Apply [AGENTS.md](../../AGENTS.md), [runtime sleep/link policy](../../docs/ARCHITECTURE.md#sleep--link-state-the-single-source-of-truth)

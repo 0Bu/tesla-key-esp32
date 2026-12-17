@@ -29,6 +29,7 @@ FILE_MUTATING_TOOLS = {
     "multiedit",
     "write",
     "replace_file_content",
+    "multi_replace_file_content",
     "write_to_file",
     "edit_file",
     "write_file",
@@ -162,11 +163,12 @@ def path_targets(payload: dict[str, Any]) -> list[str]:
                 values.append(item)
             elif isinstance(item, dict):
                 _collect_str_keys(item, ("file_path", "path", "Path"), values)
-    edits = ti.get("edits")
-    if isinstance(edits, list):
-        for item in edits:
-            if isinstance(item, dict):
-                _collect_str_keys(item, ("file_path", "path", "Path"), values)
+    for list_key in ("edits", "Edits"):
+        edits = ti.get(list_key)
+        if isinstance(edits, list):
+            for item in edits:
+                if isinstance(item, dict):
+                    _collect_str_keys(item, ("file_path", "path", "Path"), values)
     return values
 
 
@@ -1082,20 +1084,21 @@ def invariant_violation(payload: dict[str, Any]) -> str | None:
             reason = _check_invariant_pair(targets, val)
             if reason:
                 return reason
-    edits = ti.get("edits")
-    if isinstance(edits, list):
-        for item in edits:
-            if not isinstance(item, dict):
-                continue
-            item_targets: list[str] = []
-            _collect_str_keys(item, ("file_path", "path", "Path"), item_targets)
-            effective_targets = item_targets or targets
-            for key in ("new_string", "Replacement", "ReplacementContent", "content", "Content"):
-                val = item.get(key)
-                if isinstance(val, str) and val:
-                    reason = _check_invariant_pair(effective_targets, val)
-                    if reason:
-                        return reason
+    for list_key in ("edits", "Edits", "ReplacementChunks"):
+        edits = ti.get(list_key)
+        if isinstance(edits, list):
+            for item in edits:
+                if not isinstance(item, dict):
+                    continue
+                item_targets: list[str] = []
+                _collect_str_keys(item, ("file_path", "path", "Path"), item_targets)
+                effective_targets = item_targets or targets
+                for key in ("new_string", "Replacement", "ReplacementContent", "content", "Content"):
+                    val = item.get(key)
+                    if isinstance(val, str) and val:
+                        reason = _check_invariant_pair(effective_targets, val)
+                        if reason:
+                            return reason
     if tool in SHELL_TOOLS:
         cmd = command_from(payload)
         if re.search(r"CONFIG_COMPILER_OPTIMIZATION_SIZE\s*=\s*y", cmd) and "sdkconfig" in cmd:
@@ -1199,10 +1202,11 @@ def run_pre_tool(_: argparse.Namespace) -> int:
         raw_tool = extract_raw_tool(payload)
         tool = normalized_tool(raw_tool)
         is_github_mcp = isinstance(raw_tool, str) and bool(GITHUB_MCP_RE.match(raw_tool.strip()))
-        if not is_github_mcp:
+        is_mcp_call = is_github_mcp or tool == "call_mcp_tool"
+        if not is_mcp_call:
             if guard_secrets(payload, None) or guard_partitions(payload, shell_only=False) or guard_invariants(payload):
                 return 0
-        if tool in SHELL_TOOLS or is_github_mcp:
+        if tool in SHELL_TOOLS or is_mcp_call:
             result = invoke_pr_gate(payload, timeout=180)
             if result.returncode:
                 emit_permission("deny", sanitize_pr_gate_reason(result.stderr), payload=payload)

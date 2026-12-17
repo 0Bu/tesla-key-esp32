@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Deterministic project-agent instruction and safety contract.
+// Deterministic project-agent instruction, skill, script, and reviewer contract.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -54,6 +54,17 @@ function restrictedFrontmatter(file, label) {
   return { text, values, body };
 }
 
+function unquoteYamlScalar(value, label) {
+  if (!value) return value;
+  if (value.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(value);
+      if (typeof parsed === "string") return parsed;
+    } catch { die(1, `${label} has invalid quoted frontmatter scalar`); }
+  }
+  return value;
+}
+
 const root = path.resolve(
   process.env.AGENT_CONFIG_ROOT || path.join(path.dirname(fileURLToPath(import.meta.url)), "../.."),
 );
@@ -67,18 +78,15 @@ function regularFile(relative, label) {
   if (!stat.isFile()) die(1, `${label} is not a regular file: ${relative}`);
 }
 
-if (fs.existsSync(repoPath(".claude"))) {
-  die(1, ".claude metadata must remain retired; use AGENTS.md, .agents and tools/agent-hooks");
+for (const [retired, msg] of [
+  [".claude", ".claude metadata must remain retired; use AGENTS.md, .agents and tools/agent-hooks"],
+  [".codex", ".codex metadata must remain retired; use AGENTS.md, .agents and tools/agent-hooks"],
+  [".agents/subagents.json", ".agents/subagents.json must remain retired; edit .agents/agents/*.md directly"],
+  [".mcp.json", ".mcp.json must remain retired; configure MCP servers in Antigravity user/plugin config"],
+]) {
+  if (fs.existsSync(repoPath(retired))) die(1, msg);
 }
-if (fs.existsSync(repoPath(".codex"))) {
-  die(1, ".codex metadata must remain retired; use AGENTS.md, .agents and tools/agent-hooks");
-}
-if (fs.existsSync(repoPath(".agents/subagents.json"))) {
-  die(1, ".agents/subagents.json must remain retired; edit .agents/agents/*.md directly");
-}
-if (fs.existsSync(repoPath(".mcp.json"))) {
-  die(1, ".mcp.json must remain retired; configure MCP servers in Antigravity user/plugin config");
-}
+
 regularFile("AGENTS.md", "canonical instructions");
 const agentsSize = fs.statSync(repoPath("AGENTS.md")).size;
 if (agentsSize > budget) die(1, `AGENTS.md is ${agentsSize} bytes, over the ${budget}-byte budget`);
@@ -91,7 +99,6 @@ function directoryNames(relative) {
 }
 
 const canonicalSkills = directoryNames(".agents/skills");
-
 const highRiskSkills = new Set(["deploy", "deploy-bench", "flash-esp32", "ship", "usb-recovery"]);
 const readOnlySkills = new Set([
   "device-diag", "mock-test", "ota-release-verify", "pr-hygiene", "project-review",
@@ -118,10 +125,12 @@ const ownerContracts = new Map([
   ]],
 ]);
 const deepOwnerTerms = /(?:HTTP|\bAPI\b|(?<![-/])\bcommands?\b|\bMCP\b|\bNVS\b|\bMQTT\b|link-state|pairing)/i;
-const usbPositiveAuthorization = /USB-write approval[^.!?]*(?:also\s+)?(?:authorizes|allows|permits|covers|includes|is sufficient for)[^.!?]*(?:live verification|HTTP|GET)/i;
-const usbNoApprovalNeeded = /(?:live verification|HTTP requests?|(?:GET|POST|HTTP) endpoints?)[^.!?]*(?:without (?:separate )?(?:approval|authorization)|(?:requires?|needs?) no (?:separate )?(?:approval|authorization)|need not (?:be )?(?:approved|authorized))/i;
-const usbOtaNotStateChanging = /(?:GET|POST) \/ota\/check[^.!?]*(?:is not|isn't|not) state-changing/i;
-const usbAbsentApprovalProceeds = /(?:(?:approval|authorization)[^.!?]*(?:absent|missing|not obtained)|without (?:separate )?(?:approval|authorization))[^.!?]*(?:continue|proceed|run|contact|send|request)/i;
+const usbContradictions = [
+  /USB-write approval[^.!?]*(?:also\s+)?(?:authorizes|allows|permits|covers|includes|is sufficient for)[^.!?]*(?:live verification|HTTP|GET)/i,
+  /(?:live verification|HTTP requests?|(?:GET|POST|HTTP) endpoints?)[^.!?]*(?:without (?:separate )?(?:approval|authorization)|(?:requires?|needs?) no (?:separate )?(?:approval|authorization)|need not (?:be )?(?:approved|authorized))/i,
+  /(?:GET|POST) \/ota\/check[^.!?]*(?:is not|isn't|not) state-changing/i,
+  /(?:(?:approval|authorization)[^.!?]*(?:absent|missing|not obtained)|without (?:separate )?(?:approval|authorization))[^.!?]*(?:continue|proceed|run|contact|send|request)/i,
+];
 const featureDocsScopeTokens = [
   "main/", "test/", "sdkconfig.defaults*", "partitions.csv", "AGENTS.md", ".agents/",
   ".github/PULL_REQUEST_TEMPLATE.md",
@@ -140,176 +149,85 @@ const shipMergeGateContracts = [
   "- [x] $feature-docs synced — merge gate @ <sha>",
   "- [x] $vehicle-command-audit clean — merge gate @ <sha>",
   "`$project-review` does not establish `$pr-hygiene` readiness",
+  "scripts/ship-deliver.sh",
 ];
-const productionFlashAuthorityCommand =
-  'python3 scripts/check-firmware-artifacts.py --app-only --target "$TARGET" --version "$VERSION" --app "$APP" --signed-app --expected-public-key-digest scripts/ota-signing-public-key.sha256';
-const productionFlashAuthorityCounts = new Map([
-  ["flash-esp32", 1],
-  ["ship", 1],
-  ["usb-recovery", 2],
+const skillScriptLinks = new Map([
+  ["ship", "scripts/ship-deliver.sh"],
+  ["usb-recovery", "scripts/usb-recovery.sh"],
+  ["ota-release-verify", "scripts/ota-release-verify.sh"],
+  ["flash-esp32", "scripts/flash-esp32.sh"],
 ]);
-const canonicalMainArtifactNameRegex =
-  'grep -E "^tesla-key-esp32-(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?-${RUN_SHA}$"';
-const canonicalMainVersionRegex =
-  '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]';
-const canonicalVersionLength = '&& (( ${#VERSION} <= 31 ))';
-const canonicalStableReleaseTagRegex =
-  '[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]]';
-const mainArtifactConsumerContracts = new Map([
-  ["ship", [
-    canonicalMainArtifactNameRegex,
-    "VERSION=$(sed -n 's/^display_version=//p' \"$META\")",
-    canonicalMainVersionRegex,
-    canonicalVersionLength,
-    '[ "$ART" = "tesla-key-esp32-$VERSION-$RUN_SHA" ]',
-  ]],
-  ["usb-recovery", [
-    'SIGNED_ART="tesla-key-esp32-$VERSION-$SOURCE_SHA"',
-    canonicalMainArtifactNameRegex,
-    "VERSION=$(sed -n 's/^display_version=//p' \"$META\")",
-    canonicalMainVersionRegex,
-    canonicalVersionLength,
-    '[ "$ART" = "tesla-key-esp32-$VERSION-$RUN_SHA" ]',
-  ]],
-]);
-let idfComponentYml;
-try { idfComponentYml = fs.readFileSync(repoPath("main/idf_component.yml"), "utf8"); }
-catch { idfComponentYml = null; }
-const teslaBlePinMatch = idfComponentYml ? idfComponentYml.match(/git:\s*"https:\/\/github\.com\/yoziru\/tesla-ble\.git"\s+version:\s*"([^"]+)"/) : null;
+
+let idfComponentYml = null;
+try { idfComponentYml = fs.readFileSync(repoPath("main/idf_component.yml"), "utf8"); } catch {}
+const teslaBlePinMatch = idfComponentYml
+  ? idfComponentYml.match(/git:\s*"https:\/\/github\.com\/yoziru\/tesla-ble\.git"\s+version:\s*"([^"]+)"/)
+  : null;
 
 for (const name of canonicalSkills) {
   const canonical = restrictedFrontmatter(
     repoPath(`.agents/skills/${name}/SKILL.md`), `canonical skill ${name}`,
   );
-  if (canonical.values.get("name") !== name) {
-    die(1, `skill ${name} frontmatter name mismatch`);
-  }
-  if (!canonical.values.get("description")) {
-    die(1, `skill ${name} needs a description`);
-  }
-  const canonicalKeys = [...canonical.values.keys()].sort();
-  if (canonicalKeys.join("\0") !== "description\0name") {
+  if (canonical.values.get("name") !== name) die(1, `skill ${name} frontmatter name mismatch`);
+  if (!canonical.values.get("description")) die(1, `skill ${name} needs a description`);
+  if ([...canonical.values.keys()].sort().join("\0") !== "description\0name") {
     die(1, `canonical skill ${name} frontmatter keys must be exactly name and description`);
   }
-  const invocation = new RegExp(`(^|[\\s\\x60(])/${name}(?=$|[\\s\\x60.,;)])`, "m");
-  if (invocation.test(canonical.text)) die(1, `canonical skill ${name} uses legacy /${name} invocation`);
+  if (new RegExp(`(^|[\\s\\x60(])/${name}(?=$|[\\s\\x60.,;)])`, "m").test(canonical.text)) {
+    die(1, `canonical skill ${name} uses legacy /${name} invocation`);
+  }
   if (!canonical.text.includes(`$${name}`)) die(1, `canonical skill ${name} must identify itself as $${name}`);
   if (highRiskSkills.has(name) && !/explicit user (?:authorization|approval)|user explicitly authoriz/is.test(canonical.text)) {
     die(1, `high-risk skill ${name} must require explicit user authorization`);
   }
+  if (readOnlySkills.has(name) && !/read-only|does not (?:edit|modify)|must not (?:edit|modify)/is.test(canonical.text)) {
+    die(1, `review/diagnostic skill ${name} must state its read-only boundary`);
+  }
+  const linkedScript = skillScriptLinks.get(name);
+  if (linkedScript && !canonical.text.includes(linkedScript)) {
+    die(1, `skill ${name} must reference its extracted script ${linkedScript}`);
+  }
   if (name === "usb-recovery") {
-    const liveContracts = [
+    const normalized = normalizeProse(canonical.text);
+    for (const required of [
       "The USB-write approval does not authorize live verification.",
       "Before any HTTP request, obtain separate explicit user approval for the exact recovered device/IP and the named HTTP methods and endpoints.",
       "`POST /ota/check` is state-changing and must be named explicitly in that live approval.",
-    ];
-    const normalized = normalizeProse(canonical.text);
-    if (liveContracts.some((required) => !normalized.includes(required))) {
-      die(1, "canonical usb-recovery skill is missing the exact live-verification contract");
-    }
-    const contradiction = proseSentences(canonical.text).some((sentence) =>
-      usbPositiveAuthorization.test(sentence) || usbNoApprovalNeeded.test(sentence) ||
-      usbOtaNotStateChanging.test(sentence) || usbAbsentApprovalProceeds.test(sentence)
-    );
-    if (contradiction) {
-      die(1, "canonical usb-recovery skill contradicts the live-verification contract");
-    }
-    const operationalContracts = [
       "Do not run this section merely because the USB recovery was approved.",
       "If that approval is absent, stop after the verified USB write and report that live recovery acceptance remains pending.",
-    ];
-    const normalizedCanonical = normalizeProse(canonical.text);
-    if (operationalContracts.some((required) => !normalizedCanonical.includes(required))) {
-      die(1, "canonical usb-recovery skill is missing the exact operational live-verification stop");
+    ]) {
+      if (!normalized.includes(required)) die(1, "canonical usb-recovery skill is missing the exact live-verification contract");
+    }
+    if (proseSentences(canonical.text).some((s) => usbContradictions.some((re) => re.test(s)))) {
+      die(1, "canonical usb-recovery skill contradicts the live-verification contract");
     }
   }
   if (name === "pr-hygiene") {
     const normalized = normalizeProse(canonical.text);
-    if (prHygieneContracts.some((required) => !normalized.includes(required))) {
+    if (prHygieneContracts.some((r) => !normalized.includes(r))) {
       die(1, "pr-hygiene is missing a privacy/language gate contract");
     }
   }
   if (name === "ship") {
     const normalized = normalizeProse(canonical.text);
-    if (shipMergeGateContracts.some((required) => !normalized.includes(required))) {
+    if (shipMergeGateContracts.some((r) => !normalized.includes(r))) {
       die(1, "ship is missing a merge-gate contract");
-    }
-  }
-  const expectedFlashAuthorityCount = productionFlashAuthorityCounts.get(name);
-  if (expectedFlashAuthorityCount !== undefined) {
-    const actualFlashAuthorityCount = canonical.text.split(productionFlashAuthorityCommand).length - 1;
-    if (actualFlashAuthorityCount !== expectedFlashAuthorityCount) {
-      die(1, `${name} is missing its production-authority verification contract before flash`);
-    }
-  }
-  if (name === "ship") {
-    const commonTargetBlock = canonical.text.match(
-      /## 4\. Select target, then USB-flash or OTA[\s\S]*?```bash\n([\s\S]*?)```\s*\n### Explicitly selected USB delivery/,
-    )?.[1] || "";
-    const commonVerification = [
-      'APP="$SHIP_DIR/tesla-key-esp32$SFX.bin"',
-      '[ -f "$APP" ] && [ ! -L "$APP" ]',
-      '[ "$(wc -c < "$APP" | tr -d \' \')" -le $((0x1e8000)) ]',
-      productionFlashAuthorityCommand,
-    ];
-    let previousIndex = commonTargetBlock.indexOf('unsupported target');
-    if (previousIndex < 0 || commonVerification.some((required) => {
-      const index = commonTargetBlock.indexOf(required);
-      const outOfOrder = index <= previousIndex;
-      previousIndex = index;
-      return outOfOrder;
-    })) {
-      die(1, "ship must verify the selected app in the common block before USB or OTA delivery");
-    }
-  }
-  const mainArtifactContracts = mainArtifactConsumerContracts.get(name);
-  if (mainArtifactContracts?.some((required) => !canonical.text.includes(required))) {
-    die(1, `${name} main artifact consumer must bind full run SHA and derive version from metadata`);
-  }
-  if (name === "flash-esp32") {
-    const previewConsumerContracts = [
-      'EXPECTED_ART="tesla-key-esp32-pr${PR}-${EXPECTED_SHA}"',
-      'VERSION=$(sed -n \'s/^display_version=//p\' "$META")',
-      '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-PR-([1-9][0-9]*)$ ]]',
-      canonicalVersionLength,
-      '[ "${BASH_REMATCH[4]}" = "$PR" ]',
-    ];
-    if (previewConsumerContracts.some((required) => !canonical.text.includes(required))) {
-      die(1, "flash-esp32 signed-preview consumer must bind artifact name to PR/full head SHA and version to metadata");
-    }
-  }
-  if (name === "ota-release-verify") {
-    const stableTagCount = canonical.text.split(canonicalStableReleaseTagRegex).length - 1;
-    const stableLengthCount = canonical.text.split('(( ${#REL} <= 31 ))').length - 1;
-    if (stableTagCount !== 2 || stableLengthCount !== 2) {
-      die(1, "ota-release-verify must select the canonical <=31-byte stable Release tag in both snapshots");
-    }
-  }
-  if (name === "usb-recovery") {
-    const releaseVersionContract =
-      'VERSION=${RELEASE_TAG#v}\n(( ${#VERSION} <= 31 )) || {';
-    if (!canonical.text.includes(canonicalStableReleaseTagRegex) ||
-        !canonical.text.includes(releaseVersionContract)) {
-      die(1, "usb-recovery Release selection must be canonical, stable and <=31 bytes");
     }
   }
   const requiredOwners = ownerContracts.get(name);
   if (requiredOwners) {
     const normalized = normalizeProse(canonical.text);
-    if (requiredOwners.some((required) => !normalized.includes(required))) {
+    if (requiredOwners.some((r) => !normalized.includes(r))) {
       die(1, `${name} is missing an exact documentation-owner contract`);
     }
-    const contradictoryOwner = proseSentences(canonical.text).some((sentence) =>
-      /AGENTS\.md/i.test(sentence) && deepOwnerTerms.test(sentence)
-    );
-    if (contradictoryOwner) {
+    if (proseSentences(canonical.text).some((s) => /AGENTS\.md/i.test(s) && deepOwnerTerms.test(s))) {
       die(1, `canonical ${name} assigns a deep technical catalog to compact AGENTS.md`);
     }
   }
   if (["feature-docs", "skill-audit"].includes(name)) {
     const scopeText = name === "feature-docs" ? canonical.text :
       canonical.text.match(/\*\*`\$feature-docs`\*\*[\s\S]*?(?=\n- \*\*`\$|\n### |\n## |$)/)?.[0] || "";
-    if (featureDocsScopeTokens.some((required) => !scopeText.includes(required))) {
+    if (featureDocsScopeTokens.some((r) => !scopeText.includes(r))) {
       die(1, `${name} feature-docs checklist omits a relevance-scope path`);
     }
   }
@@ -321,18 +239,49 @@ for (const name of canonicalSkills) {
   if (["project-review", "skill-audit"].includes(name)) {
     const textLower = canonical.text.toLowerCase();
     for (const token of [
-      "step 0 — pin the baseline",
-      "git fetch origin",
-      "fail-fast on divergence",
-      "state reviewed sha in report",
+      "step 0 — pin the baseline", "git fetch origin", "fail-fast on divergence", "state reviewed sha in report",
     ]) {
-      if (!textLower.includes(token)) {
-        die(1, `canonical ${name} is missing baseline pinning contract: ${token}`);
-      }
+      if (!textLower.includes(token)) die(1, `canonical ${name} is missing baseline pinning contract: ${token}`);
     }
   }
-  if (readOnlySkills.has(name) && !/read-only|does not (?:edit|modify)|must not (?:edit|modify)/is.test(canonical.text)) {
-    die(1, `review/diagnostic skill ${name} must state its read-only boundary`);
+}
+
+// Validate extracted executable delivery/recovery/flash scripts directly.
+const prodPinArg = "--expected-public-key-digest scripts/ota-signing-public-key.sha256";
+const scriptContracts = [
+  ["scripts/ship-deliver.sh", [
+    prodPinArg,
+    'grep -E "^tesla-key-esp32-(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?-${RUN_SHA}$"',
+    "VERSION=$(sed -n 's/^display_version=//p' \"$META\")",
+    "(( ${#VERSION} <= 31 ))",
+    '[ "$ART" = "tesla-key-esp32-$VERSION-$RUN_SHA" ]',
+  ]],
+  ["scripts/usb-recovery.sh", [
+    prodPinArg,
+    'SIGNED_ART="tesla-key-esp32-$VERSION-$SOURCE_SHA"',
+    '[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]]',
+    "(( ${#VERSION} <= 31 ))",
+    '[ "$ART" = "tesla-key-esp32-$VERSION-$RUN_SHA" ]',
+  ]],
+  ["scripts/flash-esp32.sh", [
+    prodPinArg,
+    'EXPECTED_ART="tesla-key-esp32-pr${PR}-${EXPECTED_SHA}"',
+    '[[ "$VERSION" =~ ^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-PR-([1-9][0-9]*)$ ]]',
+    "(( ${#VERSION} <= 31 ))",
+    '[ "${BASH_REMATCH[4]}" = "$PR" ]',
+  ]],
+  ["scripts/ota-release-verify.sh", [
+    prodPinArg,
+    '[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$ ]]',
+    "(( ${#REL} <= 31 ))",
+    "(( ${#LATEST_REL} <= 31 ))",
+  ]],
+];
+for (const [relative, requiredTokens] of scriptContracts) {
+  regularFile(relative, "extracted workflow script");
+  const text = fs.readFileSync(repoPath(relative), "utf8");
+  for (const token of requiredTokens) {
+    if (!text.includes(token)) die(1, `${relative} is missing workflow safety contract: ${token}`);
   }
 }
 
@@ -351,20 +300,7 @@ for (const [relative, contracts] of new Map([
   let text;
   try { text = normalizeProse(fs.readFileSync(repoPath(relative), "utf8")); }
   catch (error) { die(1, `${relative} is unreadable: ${error.message}`); }
-  if (contracts.some((required) => !text.includes(required))) {
-    die(1, `${relative} is missing a PR-policy contract`);
-  }
-}
-
-function unquoteYamlScalar(value, label) {
-  if (!value) return value;
-  if (value.startsWith('"')) {
-    try {
-      const parsed = JSON.parse(value);
-      if (typeof parsed === "string") return parsed;
-    } catch { die(1, `${label} has invalid quoted frontmatter scalar`); }
-  }
-  return value;
+  if (contracts.some((r) => !text.includes(r))) die(1, `${relative} is missing a PR-policy contract`);
 }
 
 const agentsDir = repoPath(".agents/agents");
@@ -392,37 +328,30 @@ const expectedReviewerKeys = [
 for (const typeName of canonicalReviewerTypes) {
   const relative = `.agents/agents/${typeName}.md`;
   const fullPath = repoPath(relative);
-  if (fs.lstatSync(fullPath).isSymbolicLink()) {
-    die(1, `unsafe reviewer registration path: ${relative}`);
-  }
+  if (fs.lstatSync(fullPath).isSymbolicLink()) die(1, `unsafe reviewer registration path: ${relative}`);
   const parsed = restrictedFrontmatter(fullPath, `reviewer ${typeName}`);
-  const actualKeys = [...parsed.values.keys()].sort().join("\0");
-  if (actualKeys !== expectedReviewerKeys) {
+  if ([...parsed.values.keys()].sort().join("\0") !== expectedReviewerKeys) {
     die(1, `reviewer ${typeName} frontmatter keys drifted`);
   }
   if (unquoteYamlScalar(parsed.values.get("name"), typeName) !== typeName) {
     die(1, `reviewer ${typeName} frontmatter name mismatch`);
   }
   const description = unquoteYamlScalar(parsed.values.get("description"), typeName);
-  if (!description || !description.trim()) {
-    die(1, `reviewer ${typeName} needs a description`);
-  }
+  if (!description || !description.trim()) die(1, `reviewer ${typeName} needs a description`);
   if (parsed.values.get("mainAgent") !== "false" || parsed.values.get("subagent") !== "true") {
     die(1, `reviewer ${typeName} must remain a subagent`);
   }
   if (unquoteYamlScalar(parsed.values.get("commandExecutionPolicy"), typeName) !== "off") {
     die(1, `${typeName} commandExecutionPolicy must be off`);
   }
-  if (parsed.values.get("inheritMcp") !== "false") {
-    die(1, `${typeName} must disable MCP inheritance`);
-  }
-  if (parsed.values.get("tools") !== "[view_file, grep_search, list_dir, find_by_name]") {
+  if (parsed.values.get("inheritMcp") !== "false") die(1, `${typeName} must disable MCP inheritance`);
+  if (parsed.values.get("tools") !== "[read_file]") {
     die(1, `${typeName} tools must remain read-only`);
   }
   reviewerBodies.set(typeName, parsed.body);
 }
 const multiTargetReviewer = normalizeProse(reviewerBodies.get("multi_target_build_reviewer") || "");
-const multiTargetPublicationContracts = [
+for (const required of [
   "prepare classifies publication relevance",
   "build-target and independent-rebuild-target each need only prepare",
   "The key-free deploy job follows publish",
@@ -435,9 +364,10 @@ const multiTargetPublicationContracts = [
   "SHA/version-bound Actions artifact",
   "deploy consumes only that named artifact",
   "without a signing Environment, OTA key or OIDC",
-];
-if (multiTargetPublicationContracts.some((required) => !multiTargetReviewer.includes(required))) {
-  die(1, "multi-target reviewer is missing the independent-rebuild/publication DAG contract");
+]) {
+  if (!multiTargetReviewer.includes(required)) {
+    die(1, "multi-target reviewer is missing the independent-rebuild/publication DAG contract");
+  }
 }
 if (teslaBlePinMatch) {
   const currentPin = teslaBlePinMatch[1];
@@ -454,9 +384,7 @@ const safety = readJson(repoPath("tools/agent-config/safety-invariants.json"), "
 if (safety?.schema_version !== 1 || !Array.isArray(safety.invariants) || safety.invariants.length === 0) {
   die(2, "safety invariants need schema_version 1 and a non-empty invariants array");
 }
-const instructionTexts = new Map([
-  ["AGENTS.md", fs.readFileSync(repoPath("AGENTS.md"), "utf8")],
-]);
+const agentsText = fs.readFileSync(repoPath("AGENTS.md"), "utf8");
 const invariantIds = new Set();
 for (const invariant of safety.invariants) {
   if (!invariant || typeof invariant.id !== "string" || invariantIds.has(invariant.id)) {
@@ -466,10 +394,48 @@ for (const invariant of safety.invariants) {
   let pattern;
   try { pattern = new RegExp(invariant.pattern, "imu"); }
   catch (error) { die(2, `invalid safety invariant ${invariant.id}: ${error.message}`); }
-  for (const [file, text] of instructionTexts) {
-    if (!pattern.test(text)) die(1, `safety invariant ${invariant.id} is missing from ${file}`);
+  if (!pattern.test(agentsText)) die(1, `safety invariant ${invariant.id} is missing from AGENTS.md`);
+}
+
+const rulesDir = repoPath(".agents/rules");
+let rulesDirStat;
+try { rulesDirStat = fs.lstatSync(rulesDir); }
+catch { die(1, "canonical rules directory is missing: .agents/rules"); }
+if (rulesDirStat.isSymbolicLink() || !rulesDirStat.isDirectory()) {
+  die(1, "canonical rules directory must be a real directory: .agents/rules");
+}
+const expectedRuleFiles = ["ble-tesla-protocol.md", "firmware-size-budget.md"];
+const actualRuleFiles = fs.readdirSync(rulesDir).sort();
+if (expectedRuleFiles.join("\0") !== actualRuleFiles.join("\0")) {
+  die(1, "canonical rule inventory differs from .agents/rules");
+}
+const allowedRuleTriggers = new Set(["always_on", "model_decision", "glob", "manual"]);
+for (const fileName of expectedRuleFiles) {
+  const relative = `.agents/rules/${fileName}`;
+  const fullPath = repoPath(relative);
+  if (fs.lstatSync(fullPath).isSymbolicLink()) die(1, `unsafe rule path: ${relative}`);
+  const parsed = restrictedFrontmatter(fullPath, `rule ${fileName}`);
+  const trigger = unquoteYamlScalar(parsed.values.get("trigger"), fileName);
+  if (!allowedRuleTriggers.has(trigger)) die(1, `rule ${fileName} has invalid trigger`);
+  const keys = [...parsed.values.keys()].sort();
+  if (trigger === "glob") {
+    if (keys.join("\0") !== "description\0globs\0trigger") {
+      die(1, `glob rule ${fileName} frontmatter keys must be trigger, globs, and description`);
+    }
+    if (!unquoteYamlScalar(parsed.values.get("globs"), fileName)?.trim()) {
+      die(1, `glob rule ${fileName} needs non-empty globs`);
+    }
+    if (!unquoteYamlScalar(parsed.values.get("description"), fileName)?.trim()) {
+      die(1, `glob rule ${fileName} needs a description`);
+    }
+  } else if (trigger === "model_decision") {
+    if (keys.join("\0") !== "description\0trigger" || !unquoteYamlScalar(parsed.values.get("description"), fileName)?.trim()) {
+      die(1, `model_decision rule ${fileName} needs trigger and description`);
+    }
+  } else if (keys.join("\0") !== "trigger") {
+    die(1, `${trigger} rule ${fileName} frontmatter keys drifted`);
   }
 }
 
-console.log(`agent-config: ${canonicalSkills.length} canonical skills, ${canonicalReviewerTypes.length} reviewers and ${invariantIds.size} instruction invariants clean`);
+console.log(`agent-config: ${canonicalSkills.length} canonical skills, ${expectedRuleFiles.length} rules, ${scriptContracts.length} workflow scripts, ${canonicalReviewerTypes.length} reviewers and ${invariantIds.size} instruction invariants clean`);
 console.log(`agent-config: AGENTS.md budget ${agentsSize}/${budget} bytes`);

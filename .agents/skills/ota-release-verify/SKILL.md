@@ -1,314 +1,49 @@
 ---
 name: ota-release-verify
-description: "Read-only verification of the already-published OTA channel against the latest GitHub Release: bind manifest.sourceSha to the Release tag commit, hash-check all 16 manifest parts, and verify every app's embedded version and chip family without publishing, releasing, flashing, OTA, or local ref mutation. Optional live-board HTTP requests require separate explicit user approval, including the state-changing POST /ota/check."
+description: Read-only verification that the published tesla-key-esp32 GitHub Pages OTA channel matches the latest immutable GitHub Release across all four targets (manifest, all 16 part bytes, RSA-PSS production pin, and ESP descriptors), with an optional explicitly approved live-device check.
 ---
 
-Invoke `$ota-release-verify`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no
-additional authorization. Canonical skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$ota-release-verify`. Read [AGENTS.md](../../../AGENTS.md) first; this skill is strictly read-only and never edits files, publishes Pages, modifies Releases, flashes hardware, or triggers `POST /ota/update`. Canonical skills live under `.agents/skills/`.
 
 # ota-release-verify — is the published OTA channel actually flashable?
 
-Verify that the **whole published OTA chain** — the GitHub Pages `manifest.json`, the per-target
-images it points at, and the version stamped into them — is internally consistent, so a real
-device on the LAN can pull an update and boot it. This is a health check of the *release channel
-itself*, independent of any one board.
+Verifies that the latest immutable, non-draft, non-prerelease GitHub Release (`vX.Y.Z`, `<= 31` bytes) and the branch-backed `gh-pages:/` site match byte-for-byte across all 4 targets (`esp32`, `esp32s3`, `esp32c3`, `esp32c6`) and all 16 published parts.
 
-Check fixed filenames, full source SHA, all manifest parts, Release-byte identity and descriptors.
-Channel validity does not prove a particular device's installed signing authority or hardware state.
+## Scope boundary
 
-> **Read-only by default.** Steps 1–3 use `git`, `gh`, `curl`, Python and `esptool image-info`
-> against public Release/Pages bytes; they do not update Git refs, publish, sign, flash, start OTA,
-> or touch a device. Step 4 contains optional live-board GET reads and a state-changing
-> `POST /ota/check`; run them only after explicit approval for those methods and endpoints.
-> It never sends `POST /ota/update`.
+- **Read-only verification only.** For local builds use [`$flash-esp32`](../flash-esp32/SKILL.md); for PR merge/delivery use [`$ship`](../ship/SKILL.md); for emergency USB recovery use [`$usb-recovery`](../usb-recovery/SKILL.md).
+- For a damaged Pages site with a valid immutable Release, follow [published-site recovery](../../../docs/DEVELOPMENT.md#recover-a-published-stable-site) (`--publish` requires separate authorization).
 
-## Scope boundary — what this skill does NOT do
-
-| Skill | Job |
-|-------|-----|
-| [`$flash-esp32`](../flash-esp32/SKILL.md) | Build (Docker) + USB-flash the **local tree** to a board. |
-| [`$ship`](../ship/SKILL.md) | Take a **specific PR** to the board: squash-merge → watch post-merge CI → download the signed artifact → USB-flash or OTA → verify version. |
-| **this skill** | Verify the **already-published** release channel (Pages manifest + the per-target images it points at + version coherence) is internally consistent — no build, no flash, no single PR. |
-
-Do not duplicate their steps. A coherent manifest does not diagnose a device-specific update
-failure. Check candidate eligibility, transport, image validation and the installed signing
-authority before proposing recovery; see the interpretation table and
-[`docs/SECURITY.md`](../../../docs/SECURITY.md).
-
-## Ground truth
-
-Read [Security](../../../docs/SECURITY.md#release-pipeline-and-trust-boundaries),
-`main/Kconfig.projbuild`, `scripts/build-pages.sh`, `scripts/ci-sign-artifacts.sh`,
-`main/logic/target.hpp`, `main/ota_update.cpp`, and `scripts/check-release-pages-bytes.py`.
-Verify their current four-target suffix/offset map and the fixed publication URLs before continuing.
-Root Pages is stable Release; Dev and previews are separate. A test-mode dispatch does not publish.
-The full two-snapshot byte-verification procedure below is mandatory. Run steps 1 and 2 through a
-scratch script as [Development](../../../docs/DEVELOPMENT.md#running-workflow-shell-blocks) describes.
-
-## The check
-
-### 1. Select the exact published Release and its tag commit
+## 1. Run the two-snapshot channel & Release verification
 
 ```bash
-set -euo pipefail
-
-# Show recent publishing runs for context. Selection below comes from the published GitHub Release,
-# never from the first/last row of this display.
-gh run list --workflow build.yml --branch main --limit 5 \
-  --json databaseId,headSha,conclusion,displayTitle,createdAt \
-  --jq '.[] | "\(.createdAt)  \(.conclusion)  \(.displayTitle)  (run \(.databaseId))"'
-
-# The API's latest immutable, non-draft, non-prerelease Release is the authority. Missing or false
-# `immutable` fails closed. Its dereferenced tag commit is the source SHA the manifest must carry.
-RELEASE_JSON=$(gh api repos/:owner/:repo/releases/latest)
-RELEASE_TAG=$(printf '%s' "$RELEASE_JSON" | jq -er \
-  'select(.draft == false and .prerelease == false and .immutable == true) | .tag_name')
-[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
-  echo "REFUSING: latest Release tag is not canonical stable vX.Y.Z: $RELEASE_TAG" >&2; exit 1;
-}
-REL=${RELEASE_TAG#v}
-(( ${#REL} <= 31 )) || {
-  echo "REFUSING: Release version exceeds the 31-byte app descriptor" >&2; exit 1;
-}
-SOURCE_SHA=$(gh api "repos/:owner/:repo/commits/$RELEASE_TAG" --jq .sha)
-[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-  echo "REFUSING: Release tag did not resolve to a full commit SHA" >&2; exit 1;
-}
-printf 'Release %s -> %s\n' "$RELEASE_TAG" "$SOURCE_SHA"
+scripts/ota-release-verify.sh
 ```
 
-`REL` and `SOURCE_SHA` are the only valid manifest/app `version` and `sourceSha` (`version.txt`
-is only the floor; CI stamps the live version). Only `workflow_dispatch` with `release: true` on
-`main` publishes root Pages and an `immutable: true` Release (`dev` pushes publish `gh-pages:/dev/`;
-`test` dispatches never publish) — see
-[Security](../../../docs/SECURITY.md#release-pipeline-and-trust-boundaries). Any different root
-`sourceSha` is stale/unreconciled channel state and fails closed before OTA.
+This script atomically:
+1. Selects the latest immutable stable Release (`vX.Y.Z`, `<= 31` bytes) and resolves its 40-hex tag commit (`SOURCE_SHA`).
+2. Verifies the GitHub Pages API source (`scripts/check-pages-source.py`), downloads `manifest.json` and all 16 fixed part files plus the 4 digest-bound Release `*-merged.bin` assets.
+3. Runs `scripts/check-pages-manifest.py`, `scripts/check-release-pages-bytes.py`, `scripts/check-firmware-artifacts.py --expected-public-key-digest scripts/ota-signing-public-key.sha256`, and `esptool image-info` on all 4 apps.
+4. Re-queries the latest Release to reject mid-check race conditions or asset replacement.
 
-### 2. Download the complete published snapshot and bind all 16 parts to Release assets
+## 2. Optional live board confirmation (separate explicit approval required)
+
+Only with explicit user approval for the exact board `IP` and named endpoints (`POST /ota/check` mutates cached check state and never authorizes `POST /ota/update`):
 
 ```bash
-set -euo pipefail
-ROOT=$(git rev-parse --show-toplevel)
-cd "$ROOT"
-for tool in git gh curl jq python3 esptool; do
-  command -v "$tool" >/dev/null || { echo "REFUSING: missing required tool: $tool" >&2; exit 1; }
-done
-
-RELEASE_JSON=$(gh api repos/:owner/:repo/releases/latest)
-RELEASE_TAG=$(printf '%s' "$RELEASE_JSON" | jq -er \
-  'select(.draft == false and .prerelease == false and .immutable == true) | .tag_name')
-[[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
-  echo "REFUSING: latest Release tag is not canonical stable vX.Y.Z: $RELEASE_TAG" >&2; exit 1;
-}
-REL=${RELEASE_TAG#v}
-(( ${#REL} <= 31 )) || {
-  echo "REFUSING: Release version exceeds the 31-byte app descriptor" >&2; exit 1;
-}
-SOURCE_SHA=$(gh api "repos/:owner/:repo/commits/$RELEASE_TAG" --jq .sha)
-[[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-  echo "REFUSING: Release tag did not resolve to a full commit SHA" >&2; exit 1;
-}
-
-SNAPSHOT=$(mktemp -d "${TMPDIR:-/tmp}/tesla-ota-snapshot.XXXXXX")
-SITE="$SNAPSHOT/pages"
-RELEASE="$SNAPSHOT/release"
-mkdir -p "$SITE" "$RELEASE"
-trap 'rm -rf -- "$SNAPSHOT"' EXIT HUP INT TERM
-PAGES_JSON="$SNAPSHOT/pages-api.json"
-gh api repos/:owner/:repo/pages > "$PAGES_JSON"
-BASE=$(python3 scripts/check-pages-source.py "$PAGES_JSON" --print-url)
-BASE=${BASE%/}
-curl -fsSL --retry 2 --retry-all-errors "$BASE/manifest.json" -o "$SITE/manifest.json"
-
-# Exact layoutVersion-2 contract: four ordered builds x four ordered parts. Hard-coded safe
-# basenames prevent a remotely supplied manifest path from becoming a curl destination.
-FILES=(
-  bootloader-esp32.bin partition-table-esp32.bin tesla-key-esp32.bin ota_data_initial-esp32.bin
-  bootloader-esp32s3.bin partition-table-esp32s3.bin tesla-key-esp32-s3.bin ota_data_initial-esp32s3.bin
-  bootloader-esp32c3.bin partition-table-esp32c3.bin tesla-key-esp32-c3.bin ota_data_initial-esp32c3.bin
-  bootloader-esp32c6.bin partition-table-esp32c6.bin tesla-key-esp32-c6.bin ota_data_initial-esp32c6.bin
-)
-for file in "${FILES[@]}"; do
-  curl -fsSL --retry 2 --retry-all-errors "$BASE/$file" -o "$SITE/$file"
-done
-
-# Download the four exact versioned merged images by immutable asset ID from this Release object.
-# Each contains the four Pages parts at their flash offsets, giving all 16 files a byte-for-byte
-# Release counterpart without trusting a same-version manifest that an independent Pages writer
-# could have regenerated around different bytes.
-RELEASE_ID=$(printf '%s' "$RELEASE_JSON" | jq -er '.id | select(type == "number")')
-release_asset_set() {
-  jq -ecS --arg v "$REL" '
-    ["tesla-key-esp32-" + $v + "-merged.bin",
-     "tesla-key-esp32-s3-" + $v + "-merged.bin",
-     "tesla-key-esp32-c3-" + $v + "-merged.bin",
-     "tesla-key-esp32-c6-" + $v + "-merged.bin"] as $expected |
-    [.assets[] | select(.name as $name | $expected | index($name)) |
-      {id, name, size, digest}] | sort_by(.name) |
-    if length == 4 and ([.[].name] | unique | length) == 4 and all(.[];
-      (.id | type == "number") and (.size | type == "number" and . > 0) and
-      (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$")))
-    then . else error("incomplete/unsafe merged Release asset set") end
-  '
-}
-START_ASSET_SET=$(printf '%s' "$RELEASE_JSON" | release_asset_set) || {
-  echo "REFUSING: Release lacks four unique digest-bound merged assets" >&2; exit 1;
-}
-file_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
-  else shasum -a 256 "$1" | awk '{print $1}'; fi
-}
-download_release_asset() {
-  local name="$1" row endpoint digest actual
-  row=$(printf '%s' "$RELEASE_JSON" | jq -ec --arg name "$name" '
-    [.assets[] | select(.name == $name)] |
-    if length == 1 and .[0].size > 0 and
-       (.[] | .digest | type == "string" and test("^sha256:[0-9a-f]{64}$")) then .[0]
-    else error("missing, duplicate or empty Release asset: " + $name) end
-  ') || { echo "REFUSING: invalid Release asset set for $name" >&2; exit 1; }
-  endpoint=$(printf '%s' "$row" | jq -er \
-    '.url | sub("^https://api.github.com/"; "") | select(length > 0)')
-  digest=$(printf '%s' "$row" | jq -r '.digest // ""')
-  # gh >= 2.97 rejects output with escape bytes unless it recognizes binary content, and the
-  # esp32 image's leading 4 KiB of 0xFF padding is not recognized (older gh lacks the flag and
-  # fails closed). The digest check below still binds the bytes.
-  gh api --allow-escape-sequences -H 'Accept: application/octet-stream' "$endpoint" \
-    > "$RELEASE/$name"
-  [[ -f "$RELEASE/$name" && ! -L "$RELEASE/$name" ]] || {
-    echo "REFUSING: unsafe downloaded Release asset: $name" >&2; exit 1;
-  }
-  actual="sha256:$(file_sha256 "$RELEASE/$name")"
-  [[ "$actual" == "$digest" ]] || {
-    echo "REFUSING: GitHub asset digest mismatch for $name" >&2; exit 1;
-  }
-}
-for asset in \
-  "tesla-key-esp32-$REL-merged.bin" \
-  "tesla-key-esp32-s3-$REL-merged.bin" \
-  "tesla-key-esp32-c3-$REL-merged.bin" \
-  "tesla-key-esp32-c6-$REL-merged.bin"; do
-  download_release_asset "$asset"
-done
-
-# This is the same fail-closed validator used by build-pages.sh. It checks the exact schema/order,
-# offsets and bounds; binds sourceSha/version; verifies embedded app elf_sha256 whenever present
-# (with --allow-missing-elf-sha256 preserving verification of already-published historical
-# Releases); then compares the declared length and SHA-256 of all 16 regular, non-symlink files
-# and rejects missing or unreferenced .bin files.
-python3 scripts/check-pages-manifest.py "$SITE" \
-  --source-sha "$SOURCE_SHA" --version "$REL" --allow-missing-elf-sha256
-python3 scripts/check-release-pages-bytes.py "$SITE" "$RELEASE" --version "$REL"
-jq -r '.builds[] | .chipFamily + ": " +
-  ([.parts[] | "\(.path)@\(.offset) \(.size)B \(.sha256)"] | join("  "))' \
-  "$SITE/manifest.json"
-
-# Validate each downloaded app cryptographically against the reviewed production authority, then
-# independently bind its ESP descriptor to the exact Release version and manifest chip family.
-while IFS=: read -r target family boot app; do
-  python3 scripts/check-firmware-artifacts.py \
-    --target "$target" --version "$REL" --signed-app \
-    --bootloader "$SITE/$boot" --app "$SITE/$app" \
-    --expected-public-key-digest scripts/ota-signing-public-key.sha256
-  INFO=$(esptool image-info "$SITE/$app") || {
-    echo "REFUSING: $app is not a valid ESP image" >&2; exit 1;
-  }
-  printf '%s\n' "$INFO" | grep -Fqx "Detected image type: $family" \
-    && printf '%s\n' "$INFO" | grep -Fqx "App version: $REL" || {
-      echo "REFUSING: $app target/version does not match $family/$REL" >&2; exit 1;
-    }
-  printf '%s -> %s / %s\n' "$app" "$family" "$REL"
-done <<'APP_IMAGES'
-esp32:ESP32:bootloader-esp32.bin:tesla-key-esp32.bin
-esp32s3:ESP32-S3:bootloader-esp32s3.bin:tesla-key-esp32-s3.bin
-esp32c3:ESP32-C3:bootloader-esp32c3.bin:tesla-key-esp32-c3.bin
-esp32c6:ESP32-C6:bootloader-esp32c6.bin:tesla-key-esp32-c6.bin
-APP_IMAGES
-
-# Refuse a race in which a newer Release became authoritative or any selected asset was replaced
-# inside the same Release while this snapshot was downloaded/checked.
-LATEST_RELEASE_JSON=$(gh api repos/:owner/:repo/releases/latest)
-LATEST_RELEASE_ID=$(printf '%s' "$LATEST_RELEASE_JSON" | jq -er \
-  'select(.draft == false and .prerelease == false and .immutable == true) | .id')
-END_ASSET_SET=$(printf '%s' "$LATEST_RELEASE_JSON" | release_asset_set) || {
-  echo "REFUSING: latest Release asset set became incomplete" >&2; exit 1;
-}
-[[ "$LATEST_RELEASE_ID" == "$RELEASE_ID" ]] || {
-  echo "REFUSING: latest GitHub Release changed during verification" >&2; exit 1;
-}
-[[ "$END_ASSET_SET" == "$START_ASSET_SET" ]] || {
-  echo "REFUSING: GitHub Release assets changed during verification" >&2; exit 1;
-}
+curl -fsS "http://$IP/api/proxy/1/version"
+curl -fsS "http://$IP/status" | jq -r .version
+curl -fsS -X POST "http://$IP/ota/check?ms=$(date +%s000)" && sleep 3 && curl -fsS "http://$IP/ota/status" | jq .
 ```
 
-`new_install_prompt_erase:true` is a required schema field that the installer only type-checks;
-which install keeps NVS and when erasing needs confirmation is owned by
-[NVS retention](../../../docs/SECURITY.md#nvs-retention). The flag does not affect OTA, which never
-rewrites `nvs@0x9000`.
+## Interpreting failures
 
-### 3. Verify every app's embedded version and chip family
-
-Step 2's final loop runs `esptool image-info` against all four downloaded apps, proving every
-same-origin URL returns a valid ESP image whose chip family, `App version: $REL`, and byte slice
-match the manifest and immutable GitHub Release merged assets.
-
-### 4. (Optional — live board) confirm a real device agrees
-
-Only with explicit user approval for the board `IP` and named endpoints (`POST /ota/check` changes
-cached check state and still never authorizes `POST /ota/update`; mDNS `tesla-key-esp32.local` can
-reach another board):
-
-```bash
-: "${IP:?set IP to the approved board address}"
-# running version + chip. proxy .version carries the fixed "-esp32" suffix for ALL targets;
-# the real chip is in .platform (ESP32/ESP32-S3/ESP32-C3/ESP32-C6).
-curl -s "http://$IP/api/proxy/1/version"           # {"version":"X.Y.Z-esp32","platform":"ESP32-S3"}
-curl -s "http://$IP/status" | jq -r .version       # X.Y.Z  (no "-esp32"; must match the release)
-
-# non-blocking manifest check → poll status (ms = browser-clock NTP fallback for TLS)
-curl -s -X POST "http://$IP/ota/check?ms=$(date +%s000)"
-sleep 3
-curl -s "http://$IP/ota/status" | jq
-#   {state, progress, message, available, update_available, current, channel[, pr]}
-```
-
-`update_available:true` + `available` == the release reports a channel offer. Download, image
-validation and update admission still need to succeed. A non-empty `message` on `state:"error"`
-describes the failure symptom; use the table below to investigate before retrying.
-(Endpoints: [`main/http_ota.cpp`](../../../main/http_ota.cpp),
-[`main/http_api.cpp`](../../../main/http_api.cpp),
-[`main/http_status.cpp`](../../../main/http_status.cpp).)
-
-## Interpreting failures — keyed on the known break modes
-
-For a damaged stable Pages site with an otherwise valid immutable latest Release, use the
-verify-only [published-site recovery procedure](../../../docs/DEVELOPMENT.md#recover-a-published-stable-site).
-It revalidates the original signed CI archive from current trusted main and needs no signing key.
-Its `--publish` action requires separate publication authorization; this skill does not grant it.
-An expired archive or invalid Release is a refusal, not permission to rebuild or replace immutable assets.
-
-| Symptom | Where it shows | What it means | Fix |
-|---------|----------------|---------------|-----|
-| Pages API is not `legacy` + `gh-pages:/` | step 2 before download | the repository no longer has the single branch-backed root + `PR/<N>/` serving authority | do not OTA; restore the repository Pages source contract and rerun from a fresh snapshot |
-| Any of the 16 fixed Pages files returns **≠ 200** | step 2 (or device `"download or image validation failed"` for an app) | incomplete/old Pages snapshot — a manifest-bound URL does not exist | reconcile Pages from the exact Release commit; confirm `build-pages.sh` copied and manifest-bound all four parts for every target |
-| manifest lacks layout v2 fields, or `sourceSha` ≠ the Release tag commit | step 2 | legacy, stale, or non-Release republish; regex-valid provenance alone is insufficient | do not OTA; reconcile Pages from the exact Release commit, then rerun this check |
-| manifest length/SHA-256 differs from any downloaded part | step 2 | partial branch publication, cache race, or bytes changed underneath the manifest | do not OTA; let branch-backed Pages settle or republish, then rerun from a fresh snapshot |
-| Pages part differs from its byte range in the Release merged asset | step 2 | same-version/source manifest was regenerated around bytes that were not attached to the bound GitHub Release | do not OTA; republish Pages exclusively from the signed Release staging tree and rerun |
-| an app's embedded target/version differs from its manifest family/Release | step 2/3 | stale or cross-target app was published under the expected basename | do not OTA; verify the immutable Release and original CI archive, recover Pages only if both are valid, then verify all four descriptors |
-| `/ota/status` `state:"idle"`, `message:"up to date"`, `update_available:false` | step 4 | the candidate is not eligible on the selected channel/PR | benign if the device already runs the release; otherwise verify candidate identity and the selected channel/PR → check step 2 |
-| `/ota/status` `state:"error"`, `message:"could not reach update server"` or `"invalid update manifest"` | step 4 | the check itself failed, so no offer was evaluated | check the device's network and the step 2 manifest, then retry |
-| `/ota/status` `message:"download or image validation failed"` | `GET /ota/status` after a separately authorized `POST /ota/update`, `state:"error"`; step 4 cannot produce it and its `POST /ota/check` overwrites it, so read the status first | the download or the image validation failed; this message does not separate them, and a TOFU trust-anchor mismatch is one possible cause, not proven by it | rule out transport and the step 2 URL and byte checks, then verify candidate chip/revision, integrity and signature evidence; only after establishing the cause, propose separately authorized [`$usb-recovery`](../usb-recovery/SKILL.md) if appropriate; see [Trust anchor](../../../docs/SECURITY.md#trust-anchor-trust-on-first-use) |
-| `/ota/status` `message:"no newer version available"` | `GET /ota/status` after a separately authorized `POST /ota/update`, `state:"error"`; step 4 cannot produce it and its `POST /ota/check` overwrites it, so read the status first | **version eligibility gate** — the candidate fails the selected channel/PR policy (for ordinary stable updates, an equal or older version; intentional return/preview exceptions still apply) | benign if the device already runs the release; otherwise verify candidate identity and the selected channel/PR → check step 2 |
-| manifest `version` ≠ latest Release tag, or repeated "update available" with no version change | step 2 / step 4 `current` vs `available` | verify Release/Pages/candidate identity; floor-vs-stamped drift is one possible cause of a version mismatch. Repeated checks only report an offer and do not prove a stamping defect or perform an update | compare the selected Release, manifest and embedded version; if stamping drift is confirmed, inspect "Stamp firmware version" in [`.github/workflows/build.yml`](../../../.github/workflows/build.yml) and `steps.stamp.outputs.disp` |
-| `installed bootloader ESP-IDF unknown` or `app ESP-IDF predates installed bootloader` | manifest check for a recognized offer, or app-prefix check during download/upload | the retained bootloader could not be identified or requires a newer app toolchain | use a compatible signed app or the full USB installer to install the matching bootloader and app |
-| `unrecognized app ESP-IDF version` | app-prefix check during download/upload | the candidate descriptor has no recognized ESP-IDF version | verify the signed image, its build toolchain and its release provenance |
-| fewer than 4 builds / wrong chipFamily set / wrong part offset | step 2 | a target failed to stage, or the suffix/offset maps drifted | reconcile `image_suffix()` and `boot_offset()` in `ci-sign-artifacts.sh` and `build-pages.sh`, and `image_suffix()` in `target.hpp`, which `ota_update.cpp` asserts against |
-
-## See also
-
-- [`$usb-recovery`](../usb-recovery/SKILL.md) — no-build USB reflash + otadata erase for an evidenced signing-authority mismatch.
-- [`docs/SECURITY.md`](../../../docs/SECURITY.md) — signing-key lifecycle, TOFU trust anchor, and recovery.
-
-The runtime descriptor must equal the manifest and pass channel-aware eligibility in
-[`main/logic/ota_contract.hpp`](../../../main/logic/ota_contract.hpp): stable advances normally;
-intentional same-core PR/Dev transitions and Dev/PR/pre-release return to Release are exceptions,
-with older stable cores allowed from Dev.
+| Symptom | Cause | Next step |
+|---|---|---|
+| Pages source ≠ `legacy` + `gh-pages:/` | Serving authority drifted | Do not OTA; restore Pages source contract and rerun |
+| Missing file (≠ 200), manifest SHA/length mismatch, or `sourceSha` ≠ tag commit | Incomplete/stale Pages publish or cache race | Do not OTA; reconcile Pages from exact Release commit and rerun |
+| Pages part ≠ Release merged asset slice | Regenerated manifest around non-Release bytes | Do not OTA; republish exclusively from signed Release staging tree |
+| App descriptor target/version mismatch | Cross-target or stale app binary | Do not OTA; verify immutable Release and original CI archive |
+| `/ota/status` `state:"error"` `"download or image validation failed"` (after a separately authorized update) | Transport error, corrupt image, or TOFU trust-anchor mismatch | Rule out transport and step 1 checks; inspect evidence before proposing separately authorized [`$usb-recovery`](../usb-recovery/SKILL.md) (see [Security](../../../docs/SECURITY.md#trust-anchor-trust-on-first-use)) |
+| `/ota/status` `"no newer version available"` or `update_available:false` | Channel/version eligibility gate ([`main/logic/ota_contract.hpp`](../../../main/logic/ota_contract.hpp)) | Confirm current version and selected channel/PR |
+| `installed bootloader ESP-IDF unknown` / `app ESP-IDF predates installed bootloader` | Retained bootloader incompatibility | Use compatible signed app or full USB installer |

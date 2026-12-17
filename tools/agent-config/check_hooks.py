@@ -79,7 +79,7 @@ if not isinstance(pre_tools, list) or len(pre_tools) != 1:
     fail("Antigravity PreToolUse group count drifted")
 command_hook(
     pre_tools[0],
-    matcher="^(?:run_command|view_file|replace_file_content|write_to_file|read_file|edit_file|write_file|apply_patch|Read|Edit|MultiEdit|Write|Bash|exec_command|shell|shell_command|mcp__.*(?:github|GitHub).*)$",
+    matcher="^(?:run_command|view_file|replace_file_content|multi_replace_file_content|write_to_file|read_file|edit_file|write_file|apply_patch|Read|Edit|MultiEdit|Write|Bash|exec_command|shell|shell_command|call_mcp_tool|mcp__.*(?:github|GitHub).*)$",
     commands=[(f"{dispatch} || {fallback}", 200)],
     label="Antigravity pre-tool guard",
 )

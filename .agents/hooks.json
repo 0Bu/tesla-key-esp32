@@ -2,7 +2,7 @@
   "pre-tool-guards": {
     "PreToolUse": [
       {
-        "matcher": "^(?:run_command|view_file|replace_file_content|write_to_file|read_file|edit_file|write_file|apply_patch|Read|Edit|MultiEdit|Write|Bash|exec_command|shell|shell_command|mcp__.*(?:github|GitHub).*)$",
+        "matcher": "^(?:run_command|view_file|replace_file_content|multi_replace_file_content|write_to_file|read_file|edit_file|write_file|apply_patch|Read|Edit|MultiEdit|Write|Bash|exec_command|shell|shell_command|call_mcp_tool|mcp__.*(?:github|GitHub).*)$",
         "hooks": [
           {
             "type": "command",

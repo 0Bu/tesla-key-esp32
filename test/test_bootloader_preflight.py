@@ -12,34 +12,39 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SKILLS = ('.agents/skills/flash-esp32/SKILL.md', '.agents/skills/ship/SKILL.md',
-          '.agents/skills/usb-recovery/SKILL.md')
+SCRIPTS = ('scripts/flash-esp32.sh', 'scripts/ship-deliver.sh', 'scripts/usb-recovery.sh')
+SKILLS = ('.agents/skills/flash-esp32/SKILL.md', '.agents/skills/ship/SKILL.md')
 CALL = 'python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader '
 
 
 def consumer_guards(sources):
     guards = []
-    for name, expected in zip(SKILLS[:2], (2, 1)):
-        count = 0
-        for block in re.findall(r'```bash\n(.*?)\n```', sources[name], re.S):
-            writes = re.findall(r'write[-_]flash 0x20000 "(\$[A-Z_]+)"', block)
-            if not writes:
-                continue
-            calls = re.findall(r'^python3 scripts/check-bootloader-compat.py --target "\$TARGET" '
-                               r'--bootloader "\$\{BOOT_IMAGE:\?[^"\n]+\}" --app "(\$[A-Z_]+)"$', block, re.M)
-            if writes != calls or len(writes) != 1 or not block.startswith('set -euo pipefail\n'):
-                raise AssertionError('app-only write lacks a checked shared guard: ' + name)
-            line = next(line for line in block.splitlines() if line.startswith(CALL))
-            if block.index(line) > block.index('write-flash' if 'write-flash' in block else 'write_flash'):
+    for skill in SKILLS:
+        if '#retained-bootloader-compatibility)' not in (ROOT / skill).read_text():
+            raise AssertionError('missing retained-bootloader link: ' + skill)
+    for name, expected in zip(SCRIPTS[:2], (2, 1)):
+        text = sources[name]
+        if 'set -euo pipefail' not in text:
+            raise AssertionError('script lacks strict mode: ' + name)
+        writes = re.findall(r'write[-_]flash 0x20000 "(\$[A-Z_]+)"', text)
+        calls = re.findall(r'^[ \t]*python3 scripts/check-bootloader-compat\.py --target "\$TARGET" '
+                           r'--bootloader "\$\{BOOT_IMAGE:\?[^"\n]+\}" --app "(\$[A-Z_]+)"$', text, re.M)
+        if writes != calls or len(writes) != expected:
+            raise AssertionError('app-only write lacks a checked shared guard: ' + name)
+        guard_matches = list(re.finditer(
+            r'^[ \t]*(python3 scripts/check-bootloader-compat\.py --target "\$TARGET" '
+            r'--bootloader "\$\{BOOT_IMAGE:\?[^"\n]+\}" --app "\$[A-Z_]+")$', text, re.M))
+        write_matches = list(re.finditer(r'write[-_]flash 0x20000 "\$[A-Z_]+"', text))
+        if len(guard_matches) != len(write_matches) or len(write_matches) != expected:
+            raise AssertionError('app-only write lacks a checked shared guard: ' + name)
+        for gm, wm in zip(guard_matches, write_matches):
+            if gm.start() > wm.start():
                 raise AssertionError('compatibility guard follows the write: ' + name)
-            guards.append(line)
-            count += 1
-        if count != expected or '#retained-bootloader-compatibility)' not in sources[name]:
-            raise AssertionError('missing app-only compatibility consumer: ' + name)
-    owner = "\n".join(line for block in re.findall(r'```bash\n(.*?)\n```', sources[SKILLS[2]], re.S)
-                      for line in block.splitlines() if not line.lstrip().startswith("#"))
+            guards.append(gm.group(1))
+    owner = "\n".join(line.strip() for line in sources[SCRIPTS[2]].splitlines()
+                      if not line.lstrip().startswith("#"))
     call = CALL + '"$BOOT_IMAGE" --app "$APP"'
-    if owner.count(call) != 1 or owner.index(call) > owner.index('if ! esptool --chip "$TARGET" -p "$PORT" --after no-reset write_flash'):
+    if owner.count(call) != 1 or owner.index(call) > owner.index('if ! esptool --chip "$TARGET" -p "$PORT" "${write_args[@]}" write_flash'):
         raise AssertionError('recovery must share the offline checker before any app write')
     return guards
 
@@ -112,9 +117,9 @@ def reference_cases(work, binary, helper):
 
 
 def main():
-    source = {name: (ROOT / name).read_text() for name in SKILLS}
+    source = {name: (ROOT / name).read_text() for name in SCRIPTS}
     guards = consumer_guards(source)
-    for name in SKILLS:
+    for name in SCRIPTS:
         changed = dict(source)
         changed[name] = changed[name].replace(CALL, '# omitted: ' + CALL, 1)
         try:

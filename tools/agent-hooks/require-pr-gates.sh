@@ -125,6 +125,16 @@ if tool_input is None:
     tool_input=value.get("tool_args") or {}
 if not isinstance(tool,str) or not tool.strip() or not isinstance(tool_input,dict):
     raise SystemExit(2)
+norm=tool.strip()
+for sep in (".","::"):
+    if sep in norm:
+        norm=norm.rsplit(sep,1)[-1]
+if norm.lower()=="call_mcp_tool":
+    mcp_server=tool_input.get("ServerName") or tool_input.get("server_name") or tool_input.get("server") or ""
+    mcp_tool=tool_input.get("ToolName") or tool_input.get("tool_name") or tool_input.get("tool") or ""
+    if not isinstance(mcp_server,str) or not isinstance(mcp_tool,str) or not mcp_tool.strip():
+        raise SystemExit(2)
+    tool=f"mcp__{mcp_server.strip().lower()}__{mcp_tool.strip().lower()}"
 commands=[tool_input.get(k) for k in ("command","cmd","CommandLine","commandline") if tool_input.get(k) not in (None,"")]
 if any(not isinstance(x,str) for x in commands) or len(dict.fromkeys(commands))>1:
     error="conflicting or non-string command/cmd fields"
