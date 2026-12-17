@@ -1,0 +1,88 @@
+name: Mirror ESP-IDF Image to GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      pin:
+        description: "Optional ESP-IDF pin (<tag>@sha256:<64-hex>); defaults to esp-idf-toolchain.txt"
+        type: string
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths:
+      - esp-idf-toolchain.txt
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    if: github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve and validate ESP-IDF pin
+        id: pin
+        env:
+          INPUT_PIN: ${{ inputs.pin }}
+        run: |
+          set -euo pipefail
+          pin="${INPUT_PIN:-$(./scripts/idf-version.sh --image-version)}"
+          if [[ ! "$pin" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?@sha256:[0-9a-f]{64}$ ]]; then
+            echo "mirror-idf-image: invalid pin '$pin' (expected vX.Y[.Z]@sha256:<64-hex>)" >&2
+            exit 2
+          fi
+          tag="${pin%%@*}"
+          digest="${pin#*@}"
+          owner="$(printf '%s' "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          printf 'tag=%s\ndigest=%s\nowner=%s\n' "$tag" "$digest" "$owner" >> "$GITHUB_OUTPUT"
+
+      - name: Mirror verbatim multi-arch ESP-IDF image to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pin.outputs.tag }}
+          DIGEST: ${{ steps.pin.outputs.digest }}
+          OWNER: ${{ steps.pin.outputs.owner }}
+        run: |
+          set -euo pipefail
+          if ! command -v skopeo >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends skopeo
+          fi
+          src="docker://docker.io/espressif/idf@${DIGEST}"
+          dest_tag="docker://ghcr.io/${OWNER}/idf:${TAG}"
+          dest_digest="docker://ghcr.io/${OWNER}/idf@${DIGEST}"
+          expected_hex="${DIGEST#sha256:}"
+          tmp_manifest="$(mktemp)"
+          trap 'rm -f "$tmp_manifest"' EXIT
+
+          if skopeo inspect --creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" --raw "$dest_tag" > "$tmp_manifest" 2>/dev/null; then
+            existing_hex="$(sha256sum "$tmp_manifest" | awk '{print $1}')"
+            if [ "$existing_hex" = "$expected_hex" ]; then
+              echo "GHCR already has exact multi-arch digest $DIGEST for $dest_tag; skipping copy."
+              exit 0
+            fi
+          fi
+
+          echo "Mirroring $src -> $dest_tag..."
+          skopeo copy --all --preserve-digests --src-no-creds \
+            --dest-creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" \
+            "$src" "$dest_tag"
+
+          skopeo inspect --creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" --raw "$dest_tag" > "$tmp_manifest"
+          actual_hex="$(sha256sum "$tmp_manifest" | awk '{print $1}')"
+          if [ "$actual_hex" != "$expected_hex" ]; then
+            echo "mirror-idf-image: digest mismatch after copy: got sha256:$actual_hex, expected $DIGEST" >&2
+            exit 1
+          fi
+          skopeo inspect --creds "${GITHUB_ACTOR}:${GHCR_TOKEN}" --raw "$dest_digest" >/dev/null
+          echo "Verified verbatim multi-arch mirror: ghcr.io/${OWNER}/idf:${TAG}@${DIGEST}"

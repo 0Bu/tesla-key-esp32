@@ -277,8 +277,9 @@ bridge preference, drop `-p "$PORT"`, or accept esptool's first auto-detected re
 ## Notes & gotchas
 
 - **No local IDF** — every `idf.py` step goes through `scripts/idf-docker.sh`, which uses the
-  `espressif/idf` image pinned by `esp-idf-toolchain.txt` through `scripts/idf-version.sh`; CI
-  reads that same contract. The mounted `build/` dir persists on the host, so
+  `ghcr.io/0bu/idf` image (verbatim multi-arch mirror of `espressif/idf`) pinned by
+  `esp-idf-toolchain.txt` through `scripts/idf-version.sh`; CI reads that same contract. The
+  mounted `build/` dir persists on the host, so
   Docker builds stay incremental. Run `idf.py` ad-hoc the same way, e.g.
   `scripts/idf-docker.sh idf.py size`.
 - **Don't run a serial monitor in an automated session** — it never returns and hangs the

@@ -17,6 +17,6 @@ fi
 case "${1:-}" in
   "")              printf '%s\n' "${value%%@*}" ;;
   --image-version) printf '%s\n' "$value" ;;
-  --image)         printf 'espressif/idf:%s\n' "$value" ;;
+  --image)         printf 'ghcr.io/0bu/idf:%s\n' "$value" ;;
   *)               echo "usage: idf-version.sh [--image-version|--image]" >&2; exit 2 ;;
 esac

@@ -50,6 +50,7 @@ EXPECTED_WORKFLOW_JOBS = {
         "prepare", "logic-test", "logic-harness", "build-target", "build",
         "independent-rebuild-target", "independent-rebuild", "publish", "deploy",
     },
+    "mirror-idf-image.yml": {"mirror"},
     "pr-policy.yml": {"current-head-records"},
     "pr-preview-cleanup.yml": {"cleanup-event", "discover-stale", "reconcile-stale"},
     "renovate.yaml": {"renovate"},
@@ -59,6 +60,7 @@ EXPECTED_WORKFLOW_JOBS = {
 EXPECTED_TOP_LEVEL_PERMISSIONS = {
     "bench-acceptance.yml": {"contents": "read"},
     "build.yml": {"contents": "read"},
+    "mirror-idf-image.yml": {"contents": "read"},
     "pr-policy.yml": {"contents": "read", "pull-requests": "read"},
     "pr-preview-cleanup.yml": {"contents": "read", "pull-requests": "read"},
     "renovate.yaml": {"contents": "read", "pull-requests": "write"},
@@ -78,6 +80,7 @@ EXPECTED_JOB_PERMISSIONS = {
     ("build.yml", "deploy"): {
         "actions": "read", "contents": "write", "pages": "write",
     },
+    ("mirror-idf-image.yml", "mirror"): {"contents": "read", "packages": "write"},
     ("pr-policy.yml", "current-head-records"): {
         "contents": "read", "pull-requests": "read",
     },
@@ -120,8 +123,6 @@ EXPECTED_ACTIONS = {
     ),
     ("build.yml", "build-target"): (
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5",
-        "espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5",
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
     ),
@@ -129,12 +130,10 @@ EXPECTED_ACTIONS = {
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
         "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
-        "espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5",
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
     ),
     ("build.yml", "independent-rebuild-target"): (
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5",
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
     ),
     ("build.yml", "independent-rebuild"): (
@@ -152,6 +151,9 @@ EXPECTED_ACTIONS = {
     ("build.yml", "deploy"): (
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
+    ),
+    ("mirror-idf-image.yml", "mirror"): (
+        "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     ),
     ("pr-policy.yml", "current-head-records"): (
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
@@ -175,7 +177,6 @@ EXPECTED_ACTIONS = {
     ),
     ("signed-pr-preview.yml", "trusted-rebuild-target"): (
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
-        "espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5",
         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
     ),
     ("signed-pr-preview.yml", "trusted-rebuild"): (
@@ -218,12 +219,14 @@ EXPECTED_PRIVILEGED_JOB_SHA256 = {
     ('pr-preview-cleanup.yml', 'cleanup-event'): "c36a5602067c24346a24d2c431e4bec2860de35cc0101ee0d11113b30367890b",
     ('pr-preview-cleanup.yml', 'discover-stale'): "8669d8d2c7f0d295d9291e4b54dd19126ed549e9b82862d4747972bf64ab2b7e",
     ('pr-preview-cleanup.yml', 'reconcile-stale'): "9869eb7b4c3405527941a3c6120e1792701bffc571564ed4fc2092d54064d91d",
+    ('mirror-idf-image.yml', 'mirror'): "d34257c18c0ac40f39c06583e2b56773179a097eb6b3e1821f02534b0bdcbe78",
 }
 # Canonical JSON of the scalar-preserving `on` subtree. Changing event types, dispatch inputs or
 # schedules requires reviewing and updating this inventory; comments do not affect these digests.
 EXPECTED_TRIGGER_SHA256 = {
     "bench-acceptance.yml": "68e21c743fa66c3f097aeb4e5b5c0df9cee49df0dc1977c52eadaca77595a00e",
     "build.yml": "0f085b92b085011b04de27225740efb938d10400a9e5f2a0b436a451cde1a59f",
+    "mirror-idf-image.yml": "89acdff4b1574f424c3dd8449fe46f729c48cfc63986625fcd068e46ca5ab1ce",
     "pr-policy.yml": "96df64da9e79c5202cd8ca4113d400f3a79e1789691b33972709a6eed455ff85",
     "pr-preview-cleanup.yml": "a9b49e11119a21964df1ff72c05fc732af13b5f1ad81eb1b1bb821281f29efad",
     "renovate.yaml": "9ec819f2f3c2857af4713e29129f1f6bd35f563d6b746f77165766857aa1e944",
@@ -544,10 +547,25 @@ def validate(root: Path) -> None:
             for action in actual_actions:
                 require(isinstance(action, str) and PINNED_ACTION.fullmatch(action) is not None,
                         f"{name}:{job_name}: action is not pinned to one lowercase 40-hex commit: {action}")
+            require("espressif/esp-idf-ci-action" not in job,
+                    f"{name}:{job_name}: must use direct GHCR docker run instead of espressif/esp-idf-ci-action")
             for step in steps:
-                if isinstance(step.get("uses"), str) and step["uses"].startswith("espressif/esp-idf-ci-action@"):
-                    require(isinstance(step.get("with"), dict) and step["with"].get("esp_idf_version") == "${{ steps.toolchain.outputs.image-version }}",
-                            f"{name}:{job_name}: ESP-IDF image must bind to toolchain output")
+                run_text = str(step.get("run", ""))
+                if "docker run " in run_text:
+                    toolchain_steps = [
+                        s for s in steps
+                        if s.get("id") == "toolchain"
+                        and 'echo "image=$(./scripts/idf-version.sh --image)" >> "$GITHUB_OUTPUT"' in str(s.get("run", ""))
+                    ]
+                    require(len(toolchain_steps) == 1,
+                            f"{name}:{job_name}: toolchain step must emit image output for docker run")
+                    require(isinstance(step.get("env"), dict)
+                            and step["env"].get("IDF_IMAGE") == "${{ steps.toolchain.outputs.image }}"
+                            and "docker run --rm --init" in run_text
+                            and '"$IDF_IMAGE"' in run_text
+                            and "--privileged" not in run_text
+                            and ".ccache" not in run_text,
+                            f"{name}:{job_name}: ESP-IDF image must bind cleanly to toolchain output")
             if key in {("build.yml", "build-target"), ("build.yml", "independent-rebuild-target")}:
                 strategy = structured_job.get("strategy")
                 require(isinstance(strategy, dict) and strategy.get("matrix") == EXPECTED_BUILD_MATRICES[job_name],
@@ -657,14 +675,16 @@ def validate(root: Path) -> None:
         "independent-rebuild-target": "Independently rebuild the target",
     }
     watch_args = "-e GITHUB_EVENT_NAME -e GITHUB_REF -e GITHUB_REPOSITORY -e GITHUB_SHA"
-    watch_prefix = "${{ " + dev_push + " && 'python3 ./scripts/run-current-dev.py' || '' }} "
+    watch_prefix = "${{ " + dev_push + " && 'python3 ./scripts/run-current-dev.py' || '' }}"
     for job, label in watched_builds.items():
         watched_steps = [step for step in host_model[job]["steps"] if step.get("name") == label]
         require(
             len(watched_steps) == 1
-            and watched_steps[0].get("with", {}).get("extra_docker_args") ==
+            and watched_steps[0].get("env", {}).get("DEV_WATCH_ARGS") ==
             "${{ " + dev_push + " && '" + watch_args + "' || '' }}"
-            and watched_steps[0]["with"].get("command", "").startswith(watch_prefix),
+            and watched_steps[0].get("env", {}).get("DEV_WATCH_PREFIX") == watch_prefix
+            and '${watch_args[@]+"${watch_args[@]}"}' in str(watched_steps[0].get("run", ""))
+            and '${watch_prefix[@]+"${watch_prefix[@]}"}' in str(watched_steps[0].get("run", "")),
             f"build.yml:{job} must watch Dev builds using only GitHub event and source metadata",
         )
     require(" ".join(host_model["prepare"].get("if", "").split()) == PREVIEW_OR_NON_PR,
@@ -1725,7 +1745,11 @@ def self_test(root: Path) -> None:
         ("preview-eligibility", "signed-pr-preview.yml", 'if [ "$state" = open ]', 'if [ true ]', "exact privileged job schema drift"),
         ("cleanup-fork-guard", "pr-preview-cleanup.yml", "      && github.event.pull_request.head.repo.full_name == github.repository\n", "", "exact privileged job schema drift"),
         ("cleanup-concurrency", "pr-preview-cleanup.yml", "      group: signed-preview-${{ github.event.pull_request.number }}", "      group: uncoordinated", "exact privileged job schema drift"),
-        ("idf-image-input", "build.yml", "esp_idf_version: ${{ steps.toolchain.outputs.image-version }}", "esp_idf_version: v6.1", "ESP-IDF image must bind"),
+        ("idf-image-input", "build.yml", "IDF_IMAGE: ${{ steps.toolchain.outputs.image }}", "IDF_IMAGE: espressif/idf:v6.1", "ESP-IDF image must bind"),
+        ("idf-image-output-missing", "build.yml", '          echo "image=$(./scripts/idf-version.sh --image)" >> "$GITHUB_OUTPUT"\n', "", "toolchain step must emit image output"),
+        ("mirror-extra-trigger", "mirror-idf-image.yml", "on:\n", "on:\n  pull_request:\n", "trigger schema drift"),
+        ("mirror-dispatch-guard", "mirror-idf-image.yml", "    if: github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)\n", "", "exact privileged job schema drift"),
+        ("mirror-action-pin", "mirror-idf-image.yml", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", "actions/checkout@main", "40-hex"),
         ("target-matrix", "build.yml", "target: [esp32, esp32s3, esp32c3, esp32c6]", "target: [esp32, esp32s3, esp32c3, esp32c5]", "exact four-target matrix"),
         ("action-pin", "build.yml", "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
          "actions/checkout@main", "40-hex"),
@@ -1734,8 +1758,8 @@ def self_test(root: Path) -> None:
          "attacker/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
          "action inventory drift"),
         ("action-valid-sha", "build.yml",
-         "espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5",
-         "espressif/esp-idf-ci-action@0123456789abcdef0123456789abcdef01234567",
+         "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",
+         "actions/upload-artifact@0123456789abcdef0123456789abcdef01234567",
          "action inventory drift"),
         ("renovate-action-pin", "renovate.yaml",
          current_renovate_action,
@@ -1833,7 +1857,7 @@ def self_test(root: Path) -> None:
          "build must not be continue-on-error"),
         ("repro-leg-dropped", "build.yml", "|| '[\"primary\",\"reproduction\"]'", "|| '[\"primary\"]'",
          "exact four-target matrix"),
-        ("repro-skip-dropped", "build.yml", "            --skip-repro\n", "",
+        ("repro-skip-dropped", "build.yml", "            --skip-repro \\\n", "",
          "skip the in-job rebuild by argument"),
         ("repro-compare-dropped", "build.yml",
          "        run: python3 scripts/check-reproducible-artifacts.py --artifact-root . --repro-dir _repro\n",

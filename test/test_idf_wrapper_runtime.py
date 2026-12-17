@@ -62,7 +62,7 @@ if args and args[0] in ('run','exec','rm'):sys.exit(0)
 sys.exit(87)
 ''')
         docker.chmod(0o700)
-        image = 'espressif/idf:' + (ROOT / 'esp-idf-toolchain.txt').read_text().strip()
+        image = 'ghcr.io/0bu/idf:' + (ROOT / 'esp-idf-toolchain.txt').read_text().strip()
         common = primary / '.git'
         layouts = (('archive', archive, None),
                    ('primary', primary, str(common) + ':/project/.git:ro'),
