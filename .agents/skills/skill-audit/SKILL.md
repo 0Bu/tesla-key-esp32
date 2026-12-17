@@ -141,10 +141,10 @@ ambiguous context, or prior HEAD/config/PR mutations. `scripts/test-pr-gates.sh`
 
 | Form | Local gate behavior |
 |---|---|
-| Literal `git push` and `gh pr create` | Recognized through executable paths and the wrappers `bash`, `sh`, `zsh`, `env`, `eval`, `exec`, `sudo`, `nohup`, `nice`, `time`, `timeout` and `xargs`. Wrapper handling is not uniform: `nohup gh pr new` and `nohup gh -R a/b pr create` stay unclassified. |
-| Git alias | Resolved only where normalization leaves unquoted `git <name>`, including after `env`, `command` or `VAR=value`. After a Git global option, an unlisted subcommand fails closed unresolved. Other wrappers, executable paths and quoted alias names are not resolved. |
-| Unknown literal `gh <name>` | Refused, including through wrappers, executable paths and quoting. A literal `gh pr merge` is refused under any wrapper. |
-| Shell expansion or indirect argv | Not fully classified. Examples that stay unclassified are `git {push,origin}`, `gh {pr,create}`, `$X merge 1`, `$GIT pp`, `xargs git < args` and `eval "$(cat x)"`. Other dynamic forms can be refused conservatively; an unclassified example does not imply that similar spellings pass. |
+| Literal `git push`, `gh pr create` and `gh pr merge` | Recognized through executable paths, `VAR=value`, and the wrappers `env`, `command`, `builtin`, `sudo`, `nohup`, `nice`, `time`, `timeout`, `exec`, `xargs`, `eval`, and `bash`/`sh`/`zsh`/`dash` `-c`. Any wrapped, chained, or global-option form is marked unsafe context (`__GATE_UNSAFE_SHELL_CONTEXT__`) and refused for `push`/`create`/non-canonical `merge`. |
+| Read-only inspection commands | Only static `rg` (without `--pre`/`--hostname-bin`), `grep`/`egrep`/`fgrep`/`cat`/`head`/`tail`/`wc`/`less`/`more`, and read-only `git` (`diff`/`show`/`log`/`status`/`blame`/`grep`/`rev-parse`/`ls-files`, without `-c`/`--config-env`) bypass mutation scanning (`awk` and `sed` are not exempted). |
+| Non-canonical `gh` merge / API / MCP | Literal non-canonical `gh pr merge`, `gh api` REST/GraphQL merge mutations, and GitHub MCP publish/merge tools are refused across wrappers and quoting. Read-only `gh` queries (`pr view`, `run view`, `api --method GET`) remain permitted. |
+| Shell expansion or indirect argv | Dynamic shell syntax outside single quotes (`$VAR`, `$(...)`, backticks) fails closed when matching `git push`, `gh pr create`/`new`, or merge patterns. Indirect forms like `git {push,origin}`, `gh {pr,create}`, `$X merge 1` and `eval "$(cat x)"` stay unclassified and should not be assumed safe. |
 
 Push supports only current HEAD→current branch on sole matching origin fetch/push URL, one refspec.
 Alternate refs/remotes, tag/all/mirror pushes, followTags, custom multiple pushes and ambiguous syntax

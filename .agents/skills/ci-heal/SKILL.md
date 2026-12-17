@@ -35,7 +35,7 @@ verifies that the PR reaches a mergeable state with current gate records.
 - **It never invents a review.** A gate record is written only from `--attest <gate>=<evidence>`,
 where the evidence names the local check or independent review completed for the exact head
   being stamped (for example a report path and its finding count). A syntax or configuration
-  check such as `node tools/agent-config/check.mjs` is **not** a `$skill-audit`, and a green CI
+  check such as `python3 tools/agent-config/check.py` is **not** a `$skill-audit`, and a green CI
   run is **not** a `$project-review`. Without an attestation the run ends with exit code 3 and the
   exact `--attest` flags that are missing.
 - Use this diagnostic workflow for a failed PR. For an ordinary verified contribution use
