@@ -94,27 +94,27 @@ fetch_release() {
   [ "$actual_digest" = "$expected_digest" ] || {
     echo "REFUSING: release app SHA-256 mismatch" >&2; exit 1;
   }
-  local prov_dir prov_meta prov_app prov_digest
-  prov_dir=$(mktemp -d "${TMPDIR:-/tmp}/tesla-release-provenance.XXXXXX")
-  _USB_RECOVERY_PROV_DIR="$prov_dir"
-  trap 'rm -rf -- "${_USB_RECOVERY_PROV_DIR:-}"' EXIT RETURN
-  gh run download "$RUNID" -n "$SIGNED_ART" -D "$prov_dir"
-  prov_meta="$prov_dir/dist/build-metadata.txt"
-  [ -f "$prov_meta" ] && [ ! -L "$prov_meta" ] \
-    && [ "$(grep -c '^head_sha=' "$prov_meta")" -eq 1 ] \
-    && [ "$(sed -n 's/^head_sha=//p' "$prov_meta")" = "$SOURCE_SHA" ] \
-    && [ "$(grep -c '^display_version=' "$prov_meta")" -eq 1 ] \
-    && [ "$(sed -n 's/^display_version=//p' "$prov_meta")" = "$VERSION" ] || {
-    echo "REFUSING: release source artifact metadata does not match tag SHA/version" >&2; exit 1;
-  }
-  prov_app="$prov_dir/tesla-key-esp32$SFX.bin"
-  [ -f "$prov_app" ] && [ ! -L "$prov_app" ] || {
-    echo "REFUSING: source-SHA-bound target app is missing/unsafe" >&2; exit 1;
-  }
-  prov_digest="sha256:$(file_sha256 "$prov_app")"
-  [ "$prov_digest" = "$actual_digest" ] || {
-    echo "REFUSING: Release bytes differ from the source-SHA-bound signed artifact" >&2; exit 1;
-  }
+  (
+    prov_dir=$(mktemp -d "${TMPDIR:-/tmp}/tesla-release-provenance.XXXXXX") || exit 1
+    trap 'rm -rf -- "$prov_dir"' EXIT
+    gh run download "$RUNID" -n "$SIGNED_ART" -D "$prov_dir" || exit 1
+    prov_meta="$prov_dir/dist/build-metadata.txt"
+    [ -f "$prov_meta" ] && [ ! -L "$prov_meta" ] \
+      && [ "$(grep -c '^head_sha=' "$prov_meta")" -eq 1 ] \
+      && [ "$(sed -n 's/^head_sha=//p' "$prov_meta")" = "$SOURCE_SHA" ] \
+      && [ "$(grep -c '^display_version=' "$prov_meta")" -eq 1 ] \
+      && [ "$(sed -n 's/^display_version=//p' "$prov_meta")" = "$VERSION" ] || {
+      echo "REFUSING: release source artifact metadata does not match tag SHA/version" >&2; exit 1;
+    }
+    prov_app="$prov_dir/tesla-key-esp32$SFX.bin"
+    [ -f "$prov_app" ] && [ ! -L "$prov_app" ] || {
+      echo "REFUSING: source-SHA-bound target app is missing/unsafe" >&2; exit 1;
+    }
+    prov_digest="sha256:$(file_sha256 "$prov_app")" || exit 1
+    [ "$prov_digest" = "$actual_digest" ] || {
+      echo "REFUSING: Release bytes differ from the source-SHA-bound signed artifact" >&2; exit 1;
+    }
+  ) || exit 1
   python3 scripts/check-firmware-artifacts.py --app-only --target "$TARGET" --version "$VERSION" --app "$APP" --signed-app --expected-public-key-digest scripts/ota-signing-public-key.sha256
   verify_app_descriptor "$APP"
   printf 'APP=%s\nVERSION=%s\nRUNID=%s\nRUN_SHA=%s\n' "$APP" "$VERSION" "$RUNID" "$RUN_SHA"

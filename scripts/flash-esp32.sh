@@ -92,7 +92,7 @@ flash_pr_preview() {
   [[ "$PR" =~ ^[1-9][0-9]*$ && "$RUNID" =~ ^[1-9][0-9]*$ ]] || {
     echo "REFUSING: PR and RUNID must be positive integers" >&2; exit 1;
   }
-  local pr_json expected_sha expected_art arts art ci_dir app_info
+  local pr_json expected_sha expected_art arts art app_info
   pr_json=$(gh api "repos/:owner/:repo/pulls/$PR")
   expected_sha=$(printf '%s' "$pr_json" | jq -r .head.sha)
   [[ "$expected_sha" =~ ^[0-9a-f]{40}$ ]] || {
@@ -114,45 +114,46 @@ flash_pr_preview() {
     echo "REFUSING: expected exactly one unexpired signed artifact for current PR head $EXPECTED_SHA" >&2; exit 1;
   }
   art=$(printf '%s\n' "$arts" | awk 'NF {print}')
-  ci_dir=$(mktemp -d "${TMPDIR:-/tmp}/tesla-pr-artifact.XXXXXX")
-  _FLASH_PR_TMPDIR="$ci_dir"
-  trap 'rm -rf -- "${_FLASH_PR_TMPDIR:-}"' EXIT RETURN
-  gh run download "$RUNID" -n "$art" -D "$ci_dir"
-  META="$ci_dir/_ci-input/dist/build-metadata.txt"
-  [ -f "$META" ] && [ ! -L "$META" ] || { echo "REFUSING: metadata missing/unsafe" >&2; exit 1; }
-  [ "$(grep -c '^head_sha=' "$META")" -eq 1 ] \
-    && [ "$(sed -n 's/^head_sha=//p' "$META")" = "$EXPECTED_SHA" ] \
-    && [ "$(grep -c '^display_version=' "$META")" -eq 1 ] || {
-    echo "REFUSING: signed artifact provenance is not the current PR head" >&2; exit 1;
-  }
-  VERSION=$(sed -n 's/^display_version=//p' "$META")
-  [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-PR-([1-9][0-9]*)$ ]] \
-    && (( ${#VERSION} <= 31 )) \
-    && [ "${BASH_REMATCH[4]}" = "$PR" ] || {
-    echo "REFUSING: signed artifact display version is not the exact PR preview identity" >&2; exit 1;
-  }
-  APP="$ci_dir/tesla-key-esp32$SFX.bin"
-  [ -f "$APP" ] && [ ! -L "$APP" ] || { echo "REFUSING: signed target app missing/unsafe" >&2; exit 1; }
-  [ "$(wc -c < "$APP" | tr -d ' ')" -le $((0x1e8000)) ] || {
-    echo "REFUSING: signed preview app exceeds the policy limit" >&2; exit 1;
-  }
-  python3 scripts/check-firmware-artifacts.py --app-only --target "$TARGET" --version "$VERSION" --app "$APP" --signed-app --expected-public-key-digest scripts/ota-signing-public-key.sha256
-  app_info=$(esptool image-info "$APP")
-  printf '%s\n' "$app_info"
-  printf '%s\n' "$app_info" | grep -qx "Detected image type: $FAMILY" \
-    && printf '%s\n' "$app_info" | grep -qx "App version: $VERSION" || {
-    echo "REFUSING: signed preview target/version does not match metadata" >&2; exit 1;
-  }
-  detect_and_match_port
-  python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "${BOOT_IMAGE:?collect the retained bootloader for this board first}" --app "$APP"
-  if ! esptool --chip "$TARGET" -p "$PORT" -b 460800 --before default-reset --after no-reset \
-      write_flash 0x20000 "$APP"; then
-    echo "REFUSING: signed preview app write failed; otadata was not activated" >&2; exit 1
-  fi
-  if ! esptool --chip "$TARGET" -p "$PORT" --before no-reset --after hard-reset \
-      erase_region 0xf000 0x2000; then
-    echo "FLASH INCOMPLETE: app wrote but otadata activation erase failed" >&2; exit 1
-  fi
+  (
+    ci_dir=$(mktemp -d "${TMPDIR:-/tmp}/tesla-pr-artifact.XXXXXX")
+    trap 'rm -rf -- "$ci_dir"' EXIT
+    gh run download "$RUNID" -n "$art" -D "$ci_dir" || exit 1
+    META="$ci_dir/_ci-input/dist/build-metadata.txt"
+    [ -f "$META" ] && [ ! -L "$META" ] || { echo "REFUSING: metadata missing/unsafe" >&2; exit 1; }
+    [ "$(grep -c '^head_sha=' "$META")" -eq 1 ] \
+      && [ "$(sed -n 's/^head_sha=//p' "$META")" = "$EXPECTED_SHA" ] \
+      && [ "$(grep -c '^display_version=' "$META")" -eq 1 ] || {
+      echo "REFUSING: signed artifact provenance is not the current PR head" >&2; exit 1;
+    }
+    VERSION=$(sed -n 's/^display_version=//p' "$META")
+    [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-PR-([1-9][0-9]*)$ ]] \
+      && (( ${#VERSION} <= 31 )) \
+      && [ "${BASH_REMATCH[4]}" = "$PR" ] || {
+      echo "REFUSING: signed artifact display version is not the exact PR preview identity" >&2; exit 1;
+    }
+    APP="$ci_dir/tesla-key-esp32$SFX.bin"
+    [ -f "$APP" ] && [ ! -L "$APP" ] || { echo "REFUSING: signed target app missing/unsafe" >&2; exit 1; }
+    [ "$(wc -c < "$APP" | tr -d ' ')" -le $((0x1e8000)) ] || {
+      echo "REFUSING: signed preview app exceeds the policy limit" >&2; exit 1;
+    }
+    python3 scripts/check-firmware-artifacts.py --app-only --target "$TARGET" --version "$VERSION" --app "$APP" --signed-app --expected-public-key-digest scripts/ota-signing-public-key.sha256
+    app_info=$(esptool image-info "$APP")
+    printf '%s\n' "$app_info"
+    printf '%s\n' "$app_info" | grep -qx "Detected image type: $FAMILY" \
+      && printf '%s\n' "$app_info" | grep -qx "App version: $VERSION" || {
+      echo "REFUSING: signed preview target/version does not match metadata" >&2; exit 1;
+    }
+    detect_and_match_port
+    python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "${BOOT_IMAGE:?collect the retained bootloader for this board first}" --app "$APP"
+    if ! esptool --chip "$TARGET" -p "$PORT" -b 460800 --before default-reset --after no-reset \
+        write_flash 0x20000 "$APP"; then
+      echo "REFUSING: signed preview app write failed; otadata was not activated" >&2; exit 1
+    fi
+    if ! esptool --chip "$TARGET" -p "$PORT" --before no-reset --after hard-reset \
+        erase_region 0xf000 0x2000; then
+      echo "FLASH INCOMPLETE: app wrote but otadata activation erase failed" >&2; exit 1
+    fi
+  )
 }
 
 if [ "${FLASH_ESP32_SOURCE_ONLY:-0}" != 1 ]; then
