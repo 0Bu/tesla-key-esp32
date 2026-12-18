@@ -127,7 +127,7 @@ Use release-mode encryption, hardware Secure Boot v2 and NVS encryption with a r
 
 [AGENTS.md](../AGENTS.md) owns authorization; read-only reviewers and lexical hooks do not replace sandboxing, protected environments or human approval. GitHub Actions are full-SHA pinned with bounded permissions/timeouts; runner OS and orchestration remain trusted infrastructure. Bench ingest hashes the report without proving physical firmware/signature/NVS observations.
 
-`.agents/agents/*.md` and `.agents/hooks.json` are validated by `tools/agent-config/selftest.sh`. The synchronous `PreToolUse` hook guards secrets, partitions, invariants and protected GitHub actions (Antigravity reviewers declare read tools only and disable shell/MCP inheritance—verify in the running client before relying on a reviewer).
+`.agents/agents/*.md` and `.agents/hooks.json` are validated by `tools/agent-config/selftest.sh`. The synchronous `PreToolUse` hook guards file, shell, MCP, and `run_workflow` tool calls for secrets, partitions, invariants and protected GitHub actions (Antigravity reviewers declare read tools only and disable shell/MCP inheritance—verify in the running client before relying on a reviewer).
 
 ## Configuration-only physical maintenance
 

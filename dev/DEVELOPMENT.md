@@ -14,7 +14,7 @@ scripts/idf-docker.sh idf.py menuconfig
 
 Targets are strictly `esp32`, `esp32s3`, `esp32c3` and `esp32c6`. `main/idf_component.yml` and four `dependencies.lock.*` files pin dependencies; CMake applies the ordered, hash-checked `tesla-ble` patches (never edit managed checkouts or substitute host IDF; see [ADR-0005](adr/0005-tesla-ble-seam.md)). The patch-state manifest binds full before/after digests of every touched file: unknown/mixed source states and environment patch overrides fail closed even if a marker exists (rematerialize deliberately; native harnesses pass an explicit component path to the same verifier). Incremental builds track verifier inputs, postimages, markers and lock/patch inventories; independent fresh rebuilds establish delivery provenance.
 
-Host gates run via `scripts/with-host-python.sh` (resolves Python ≥3.11 for `tomllib` via single `exec`). [AGENTS.md](../AGENTS.md#documentation) owns canonical agent configuration, skills, reviewers and hook policy; see [development tooling trust](SECURITY.md#development-tooling-trust-boundary).
+Host gates run via `scripts/with-host-python.sh` (resolves Python ≥3.11 for `tomllib` via `exec` on the fast path, or a temporary `PATH` shim when falling back). [AGENTS.md](../AGENTS.md#documentation) owns canonical agent configuration, skills, reviewers and hook policy; see [development tooling trust](SECURITY.md#development-tooling-trust-boundary).
 
 - **Local acceleration:** Wrapper-allowed local acceleration env vars are `IDF_FAST_BUILD=1` (container-native volume), `IDF_PY_BUILD_JOBS`, and `CCACHE_DISABLE=1` (non-authoritative local builds; authoritative gates force `IDF_CCACHE_ENABLE=0` and reject caller `CCACHE_*`).
 - **Warm daemon & build volume:** `scripts/idf-docker.sh daemon start|stop|status` manages a warm container under the same limits/toolchain and recreates stale daemons whose mount inventory, image, limits or mount-policy label differ. Each build in that container applies its own job and cache overrides after loading the saved toolchain environment, and starting a new daemon or standalone fast build prepares the build volume (including after an interrupted setup).
@@ -136,7 +136,7 @@ Adding/updating a reference requires independently verifying CI source + toolcha
 
 ## Running workflow shell blocks
 
-Project hooks inspect shell tool text before execution and reject most inline multi-line `.agents/skills/` blocks (command substitution, `X=$((…))` arithmetic, `*)` case globs). Single-line commands with literal placeholders run inline; run multi-line blocks as:
+Multi-step delivery, recovery, and flash procedures live in [`scripts/`](../scripts/) (`ship-deliver.sh`, `usb-recovery.sh`, `ota-release-verify.sh`, `flash-esp32.sh`). The `PreToolUse` hook guards secrets, `partitions.csv`, project invariants, `run_workflow` scripts, and protected PR create/push/merge actions. When combining multiple skill steps in a scratch/`$TMPDIR` script:
 
 1. Write approved blocks unchanged in document order to one script in scratch/`$TMPDIR` via the file tool (no shell redirect).
 2. Execute `bash <script-path>` with required inputs (`PR`, `TARGET`, `PORT`, `RUNID`, `DEVICE_IP`, …) prefixed as literal `NAME=value` assignments so hooks see them.
@@ -146,7 +146,7 @@ Never place `git push`, `gh pr create`, `gh pr merge`, or key/NVS/credential pat
 
 ### Standalone read checks
 
-The hook classifier permits static read-only inspection commands (`rg` without `--pre`/`--hostname-bin`, `grep`/`egrep`/`fgrep`, `cat`, `head`, `tail`, `wc`, `less`, `more`, and read-only `git` subcommands `diff`/`show`/`log`/`status`/`blame`/`grep`/`rev-parse`/`ls-files` without `-c`/`--config-env` or dynamic shell expansion), `gh pr`/`run` reads, and `gh api --method GET` queries (secret, credential, and partition guards still apply; `awk` and `sed` are excluded from the read-only exemption).
+The hook classifier permits static read-only inspection commands (`rg` without `--pre`/`--hostname-bin`, `grep`/`egrep`/`fgrep`, `cat`, `head`, `tail`, `wc`, `less`, `more`, and read-only `git` subcommands `diff`/`show`/`log`/`status`/`blame`/`grep`/`rev-parse`/`ls-files` without `-c`/`--config-env`, `--output`, or dynamic shell expansion), `gh pr`/`run` reads, and `gh api --method GET` queries (secret, credential, and partition guards still apply; `awk` and `sed` are excluded from the read-only exemption).
 
 The partition guard permits only `python3 -I -S scripts/check-partition-contract.py --csv partitions.csv` from repo root (optional final `--binary <file>` regular in-worktree file, no symlinks/external paths; validator SHA-256 is hook-pinned and `-I -S` blocks repo/env imports; no bare `python3`, extra flags, redirects or chains). None of these grant device, publication or vehicle authority.
 
