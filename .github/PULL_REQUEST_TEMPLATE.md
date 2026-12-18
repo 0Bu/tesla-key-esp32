@@ -36,8 +36,8 @@ These boxes record completed local checks, reviews and catalog sync. GitHub chec
 and SHA. After a clean local result, tick the box and enter the full reviewed commit SHA
 (`git rev-parse HEAD`). A new commit requires fresh evidence; repeat `$pr-hygiene` if title or body changes.
 
-Unconditional: `$local-checks`, `$skill-audit`, `$project-review`, and `$pr-hygiene` (a full
-`$project-review` also clears `$skill-audit`, never `$feature-docs` or `$pr-hygiene`).
+Unconditional: `$local-checks`, `$skill-audit`, `$project-review`, and `$pr-hygiene` (a complete
+`$project-review` covering the in-scope skills also clears `$skill-audit`, never `$feature-docs` or `$pr-hygiene`).
 Conditional — delete the line only when `tools/agent-hooks/pr-gate-lib.sh` confirms it is unarmed:
 - `$feature-docs`: `gate_feature_docs_relevant` (firmware/tests/configs/release/Pages/workflows/agent-policy, incl. `.github/PULL_REQUEST_TEMPLATE.md`)
 - `$vehicle-command-audit`: `gate_vehicle_command_relevant` (BLE/command/pairing/tesla-ble/harness paths)

@@ -42,49 +42,12 @@ Protect these exact contracts:
   source-SHA-bound metadata, never from an old version-shaped artifact name.
 - Reproducibility uses fresh independent build/SDKCONFIG directories for every target and fails on
   cleanup/build errors; it must not compare one no-op incremental output with itself.
-- The application main component has exactly one literal `idf_component_register(SRCS ...)`
-  source surface. Only the exact enabled-only `TESLA_REPAIR_SOURCES` block admitted by
-  `scripts/config_repair_contract.py` may add PRIVATE `config_repair.cpp` and
-  `config_repair_console.cpp` to `${COMPONENT_LIB}` when `CONFIG_TESLA_CONFIG_REPAIR_USB` is enabled
-  for `TESLA_BUILD_ROLE=config-repair`. Configuration and actual `tesla-key-config-repair` project
-  identity must agree; the default-off application graph stays unchanged. The exact source-property declarations in main/CMakeLists.txt may append
-  -Os only to http_ota.cpp, ota_update.cpp, ota_transport.cpp, ota_http.cpp, ota_coordinator.cpp,
-  and ota_writer.cpp for both roles. Only the application may also append -Os to mqtt_ha.cpp, http_config.cpp and http_status.cpp. All other `target_sources`, include/subdirectory/property attachment and
-  paths escaping `main/` remain forbidden. Enabled maintenance uses its separate reviewed exact TU/frame inventory, unchanged
-  stack threshold/absolute cap and ordinary size caps; its artifacts never enter ordinary OTA
-  manifests. Effective-build semantics must select every C/C++ `__idf_main` compile output, reject
-  source/output ownership mismatches, and enforce exactly `-Og` plus one `-fstack-usage` for ordinary main units; only the role’s
-  listed sources and their main-component object owners append one `-Os` after `-Og`.
+- The application main component (`main/CMakeLists.txt`) has one literal `idf_component_register(SRCS ...)` surface; only the enabled-only `TESLA_REPAIR_SOURCES` block admitted by `scripts/config_repair_contract.py` may add `config_repair.cpp`/`config_repair_console.cpp` when `CONFIG_TESLA_CONFIG_REPAIR_USB` is enabled for `TESLA_BUILD_ROLE=config-repair`. No other `target_sources`, include/property attachment, or `main/`-escaping paths are allowed, and maintenance artifacts never enter ordinary OTA manifests.
+- `scripts/check-build-semantics.py` enforces the closed optimization policy across `__idf_main`, dependencies, and target exceptions (ordinary main units `-Og` + `-fstack-usage`, exact listed `-Os` units per role, pinned SDK Mbed TLS/TF-PSA-Crypto `-Os` vs PQCP `-Og`, admitted C3/C6 misaligned-access libc `-O2`, exact project-anchor recipe). Verify exact unit lists and invariants directly against `scripts/check-build-semantics.py` and `docs/DEVELOPMENT.md#build-and-evidence-contracts`.
 - Size data obey physical non-negative RAM/IRAM/flash invariants before baseline comparisons.
-- `main/idf_component.yml` resolves tesla-ble, mdns and w5500 from commit-pinned Git sources and
-  cjson and mqtt from exact registry releases (their Git trees carry submodules, whose gitlinks
-  make a Git lock hash machine-specific). `espressif/w5500` resolves for esp32s3 only, matching
-  `CONFIG_TESLA_ETH_ENABLED depends on IDF_TARGET_ESP32S3`; every other lock entry agrees across
-  the four targets. Effective application C/C++ optimization tokens are checked by
-  check-build-semantics.py against closed source/owner rules: ordinary main and component units use
-  exactly `-Og`; the listed size-optimized units for each role use exactly `-Og -Os`; the pinned SDK's private Mbed TLS/TF-PSA-Crypto targets append `-Os`, while its two
-  PQCP units remain `-Og`. Only the six admitted C3/C6 libc primitives append `-O2` when
-  CONFIG_LIBC_OPTIMIZED_MISALIGNED_ACCESS is enabled. The exact generated project-anchor recipe
-  has no optimization flag. Missing, duplicate, reordered or overriding tokens must fail; these
-  SDK exceptions preserve existing SDK behavior. The explicit OTA profile changes only those
-  six maintenance or nine application units; unknown sources/owners, extra property blocks, missing/reordered/overriding
-  flags and dependency changes remain forbidden.
-- Root and signed-preview Pages trees are compared locally across all 16 parts with the merged
-  artifacts before any upload/branch mutation; Release/live Pages remain additional boundaries.
-- Projected and actual signed-size gates, the closed optimization policy, provenance and symlink rejection, signed PR
-  previews, Release/Pages byte binding, and cleanup stay intact.
-- A mutation-tested exact-four-target chain covers build, sign, Pages assembly and reproducibility;
-  adding, removing or skipping a target must fail closed across all consumers.
-- The main publication DAG stays exactly: prepare classifies publication relevance; when firmware is relevant, logic-test and logic-harness start with the build matrices;
-  build-target and independent-rebuild-target each need only prepare;
-  build joins prepare and the producer matrix. Independent-rebuild joins prepare and every
-  independent target leg using the same release version. Both joins can finish before the host
-  jobs. Protected publish requires both joins and both host jobs to succeed and compares complete
-  exact-source inventories and bytes before key use. The key-free deploy job follows publish. Publish consumes both exact-source unsigned builds, owns signing and immutable Release
-  publication, and emits the SHA/version-bound Actions artifact; deploy consumes only that named
-  artifact and owns the branch-backed Pages write without a signing Environment, OTA key or OIDC.
-  Top-level contents: read, unprivileged PR code, protected signing/publish separation,
-  OTA_SIGNING_KEY isolation, and every action SHA pin remain unchanged.
+- `main/idf_component.yml` resolves commit-pinned Git sources (`tesla-ble`, `mdns`, `w5500` for `esp32s3` only) and exact registry releases (`cjson`, `mqtt`), agreeing across all four target lockfiles.
+- Root and signed-preview Pages trees are compared locally across all 16 parts with merged artifacts before branch mutation; projected/actual signed-size gates, provenance/symlink rejection, signed PR previews, Release/Pages byte binding, and cleanup stay intact across all four targets (adding, removing, or skipping a target must fail closed).
+- The main publication DAG (`.github/workflows/build.yml`, verified by `scripts/check-workflow-policy.py`) keeps `prepare` → concurrent `logic-test`/`logic-harness` (when firmware is relevant) + `build-target`/`independent-rebuild-target` → `build`/`independent-rebuild` → protected `publish` (requiring both joins + both host jobs + byte equality before key use) → key-free `deploy` (Pages write from named artifact only), with `contents: read`, unprivileged PR code, `OTA_SIGNING_KEY` isolation, and full-SHA action pins unchanged.
 
 Report prioritized findings only; do not fix them. Every finding must include severity, path and line,
 affected target(s), cause, impact, and concrete evidence, followed by a specific remediation.

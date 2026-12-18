@@ -44,83 +44,15 @@ CI, hardware evidence or publication authorization.
 
 ## Per-target checklist
 
-Read each in-scope canonical SKILL.md **in full**, its reviewer prompts and driven scripts/validators
-and owning documents. Audit **all** prerequisites, authorization, required validations, failure/stop
-conditions, commands, outputs and evidence contracts. The bullets below focus coverage; they do not
-replace or relax any workflow requirement.
+Read each in-scope canonical `SKILL.md` and `.agents/agents/*.md` **in full**, along with its driven scripts/validators and [document owners](../../../docs/README.md) (not historical verdicts). Verify prerequisites, authorization boundaries, required validations, failure/stop conditions, commands, outputs, and evidence contracts against these ground-truth validators:
 
-This is the single per-sibling checklist. `$project-review` uses it by reference. Read current
-workflow scripts and [deep document owners](../../../docs/README.md), not historical skill verdicts.
-
-- **`$project-review`**: declared focused/full coverage, current invariants/consumer map, documentation-quality
-  criteria and clean blocker, evidence bounds and exact records; check its self-coverage too.
-- **`$flash-esp32`**: pinned compile-only path, explicit development key versus signed preview,
-  exact PR/head artifact and metadata version, signature/pin, chip/port/size and app→otadata ordering.
-- **`$ship`**: canonical exact-head merge, exact main run/channel/artifact, metadata/signature identity;
-  separate USB/OTA scopes. OTA requires candidate equality and ≥100 s monotonic+wall-clock delta
-  from first post-OTA baseline, no hidden reboot and boot-local mark-valid success. USB has only
-  bounded boot retries. Manual stable release is separate from main Dev publication.
-- **`$deploy`**: the user's explicit invocation authorizes its commit/push/PR/merge, protected Dev
-  publication and the intended USB bench through `$deploy-bench`. Check the current-head gates,
-  canonical squash, exact-main run/artifact, automatic passive USB `tesla-key-esp32` bench detection
-  (skipping without asking on absent, ambiguous, excluded, or foreign-firmware boards; never
-  overwriting foreign firmware; hard-stopping after confirmation or when a bench test was
-  explicitly requested), and bench handoff with the existing approval. Honor a narrower user scope.
-  Production delivery, OTA, live evcc, vehicle and cluster work stay separate.
-- **`$deploy-bench`**: physical USB identity across Tesla/Daikin firmware, no probing unrelated or
-  ambiguous boards, direct user invocation or authorized `$deploy` handoff carries its standard USB
-  preflight and passive acceptance scope through delegated skills. Verify automatic `$deploy` mode
-  (passive single-board/inventory filter, validated partition table and NVS-excluding reads of
-  `otadata` and the boot candidate's `esp_app_desc_t`, matching `tesla-key-esp32` project names
-  in that descriptor and the fresh boot log from the same port, no overwrite of foreign firmware, skip without asking when ineligible,
-  `$deploy` local bench-isolation assumption unless production/VIN evidence applies) vs. direct
-  interactive mode (explicit boot-isolation proof and Daikin cross-flash support), retained-layout
-  checks, app-only recovery inputs and the pairing-timestamp guard on the status read, explicit
-  port/chip and compatible retained layout, delegated signed `$flash-esp32` or published-image
-  `$usb-recovery` steps, exact-source targeted positive/negative tests and same-board health
-  evidence; separate vehicle/cluster scope.
-- **`$ci-heal`**: the user's own invocation authorizes only attested stamping and fix pushes (the
-  AGENTS.md exception); script never authors commits/reviews; explicit gate attestations, green current-head
-  CI (`build` successful or skipped on an ordinary PR; a lone failing
-  `current-head-records` counts as records pending), local HEAD equality, mergeability/relevance
-  and unchanged-head check before merge-readiness stamping, then a passing new
-  `current-head-records` run (or, when the stamp leaves the PR body unchanged and so starts no run,
-  a passing latest run) and required checks green before readiness or merge; Phase 3 pre-push records attest the
-  locally checked and independently reviewed fix commit; iteration cap, actual red/green selftests and separate
-  merge authority.
-- **`$vehicle-command-audit`**: upstream/local/pinned-library feasibility, lexical full patch chain,
-  resolved upstream paths, role restrictions, replay/authentication/request binding and clock domains.
-- **`$add-logic-test`**: firmware delegation or shipped-code parity with negative control, real owner
-  function definition/invocation, repeated-cycle boundary tests, candidate/CI wiring and static asserts.
-- **`$mock-test`**: current fast/mock/sanitizer entry points, strict mode and host-only evidence.
-- **`$pr-hygiene`**: independent privacy/English gate on title/body/all commits/touched docs/comments;
-  create/push/merge requirement, redacted findings and current-head invalidation.
-- **`$feature-docs`**: verify `gate_feature_docs_relevant` against `main/`, `test/`,
-  `sdkconfig.defaults*`, `partitions.csv`, `AGENTS.md`, `.agents/`,
-  `.github/PULL_REQUEST_TEMPLATE.md`, `tools/agent-hooks/`, `tools/agent-config/`, `scripts/with-host-python.sh`,
-  shipped Pages (`docs/index.html`, `installer-bootstrap.mjs`, `serial-port-release.mjs`,
-  `web-installer.mjs`, `docs/vendor/`),
-  `.github/workflows/{build,signed-pr-preview,pr-preview-cleanup,pr-policy,bench-acceptance}.yml`
-  and `scripts/release-relevance.sh`. A missing, truncated or incomplete `pr-gate-lib.sh` must block
-  `require-pr-gates.sh` before any verification or review record is read; `scripts/test-pr-gates.sh` pins
-  those negative cases.
-- **`$skill-audit`**: discovered inventory, current fact pointers, exact head and report-only gate;
-  report self-drift without correcting it.
-- **`$device-diag`**: collected evidence first; separate live-target permission; cache-only GETs with
-  no verbosity/clear changes; state-changing checks use separately authorized POST aliases. Current status keys/units/presence, internal spot/log/trend heap sources,
-  classified BLE failures, reset/crash/pairing causes and read-only handoff.
-- **`$ota-release-verify`**: immutable stable tag dereference, complete 16-part local snapshot,
-  length/hash/merged ranges and target/version identity, signature/artifact limits, end-snapshot race
-  recheck and separately approved live reads; no publication/ref mutation.
-- **`$usb-recovery`**: exact signed Release/main sources (not Pages), same-run provenance, expiry/
-  ambiguity stops, production signature pin, explicit chip/port/regions, retained bootloader-IDF
-  compatibility, NVS preservation, app-first activation-last and independent live HTTP approval.
-
-Reviewers are also read-only: `agent_config_reviewer` checks policy/config/hook authority;
-`doc_drift_checker` checks concrete changed contracts and doc quality; `heap_safety_reviewer` checks
-allocation/unwind/locks; `multi_target_build_reviewer` checks all-target graph, offsets/suffixes,
-effective builds, independent signing/publication DAG and byte identity. Verify each prompt's facts
-against its sources, scope and no-mutation sandbox.
+| Scope | Ground-truth owners & validators to cross-check |
+|---|---|
+| Canonical config, pins (`v6.4.0`), frontmatter, hooks | `tools/agent-config/check.py`, `.agents/hooks.json`, `tools/agent-hooks/agent_hook.py`, `.github/workflows/{build,pr-policy,bench-acceptance}.yml` |
+| Delivery, USB preflight, bootloader & bench acceptance | `scripts/{ship-deliver,flash-esp32,usb-recovery,ota-release-verify}.sh`, `test/test_deploy_target.py`, `test/test_bootloader_preflight.py`, `test/test_ship_ota_probation.py` |
+| PR gates, CI healing & relevance classifiers | `tools/agent-hooks/{pr-gate-lib.sh,require-pr-gates.sh,merge_payload.py}`, `scripts/{ci-heal,stamp-pr-gates,release-relevance}.sh`, `scripts/test-pr-gates.sh`, `.github/PULL_REQUEST_TEMPLATE.md` |
+| Host tests, pure logic & BLE conformance | `scripts/{run-mock-tests,run-fast-tests,run-sanitizer-tests}.sh`, `test/logic_test_ownership.json`, `scripts/check-vehicle-command-sync.py`, `docs/adr/0005-tesla-ble-seam.md` |
+| Reviewers (`.agents/agents/*.md`) | `commandExecutionPolicy: "off"`, `inheritMcp: false`, `tools: [read_file]`, and exact contract parity with owning docs/scripts |
 
 ## The PR gate
 
@@ -137,14 +69,7 @@ record in the initial body or edit an existing PR before push.
 
 Guarded create/push/merge must be the sole shell segment; the hook classifies text and configured
 aliases lexically (not shell expansion) and fails closed on cwd/repo changes, foreign remotes,
-ambiguous context, or prior HEAD/config/PR mutations. `scripts/test-pr-gates.sh` pins these limits.
-
-| Form | Local gate behavior |
-|---|---|
-| Literal `git push`, `gh pr create` and `gh pr merge` | Recognized through executable paths, `VAR=value`, and the wrappers `env`, `command`, `builtin`, `sudo`, `nohup`, `nice`, `time`, `timeout`, `exec`, `xargs`, `eval`, and `bash`/`sh`/`zsh`/`dash` `-c`. Any wrapped, chained, or global-option form is marked unsafe context (`__GATE_UNSAFE_SHELL_CONTEXT__`) and refused for `push`/`create`/non-canonical `merge`. |
-| Read-only inspection commands | Only static `rg` (without `--pre`/`--hostname-bin`), `grep`/`egrep`/`fgrep`/`cat`/`head`/`tail`/`wc`/`less`/`more`, and read-only `git` (`diff`/`show`/`log`/`status`/`blame`/`grep`/`rev-parse`/`ls-files`, without `-c`/`--config-env`) bypass mutation scanning (`awk` and `sed` are not exempted). |
-| Non-canonical `gh` merge / API / MCP | Literal non-canonical `gh pr merge`, `gh api` REST/GraphQL merge mutations, and GitHub MCP publish/merge tools are refused across wrappers and quoting. Read-only `gh` queries (`pr view`, `run view`, `api --method GET`) remain permitted. |
-| Shell expansion or indirect argv | Dynamic shell syntax outside single quotes (`$VAR`, `$(...)`, backticks) fails closed when matching `git push`, `gh pr create`/`new`, or merge patterns. Indirect forms like `git {push,origin}`, `gh {pr,create}`, `$X merge 1` and `eval "$(cat x)"` stay unclassified and should not be assumed safe. |
+ambiguous context, or prior HEAD/config/PR mutations (`scripts/test-pr-gates.sh` pins these limits; see [standalone read checks](../../../docs/DEVELOPMENT.md#standalone-read-checks) for allowed read-only forms and wrapper rejections).
 
 Push supports only current HEAD→current branch on sole matching origin fetch/push URL, one refspec.
 Alternate refs/remotes, tag/all/mirror pushes, followTags, custom multiple pushes and ambiguous syntax

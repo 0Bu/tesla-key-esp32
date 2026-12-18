@@ -3,7 +3,7 @@ name: ota-release-verify
 description: Read-only verification that the published tesla-key-esp32 GitHub Pages OTA channel matches the latest immutable GitHub Release across all four targets (manifest, all 16 part bytes, RSA-PSS production pin, and ESP descriptors), with an optional explicitly approved live-device check.
 ---
 
-Invoke `$ota-release-verify`. Read [AGENTS.md](../../../AGENTS.md) first; this skill is strictly read-only and never edits files, publishes Pages, modifies Releases, flashes hardware, or triggers `POST /ota/update`. Canonical skills live under `.agents/skills/`.
+Invoke `$ota-release-verify`. Read [AGENTS.md](../../../AGENTS.md) first; strictly read-only (never edits files, publishes Pages, modifies Releases, flashes hardware, or triggers `POST /ota/update`).
 
 # ota-release-verify — is the published OTA channel actually flashable?
 

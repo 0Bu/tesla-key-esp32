@@ -3,8 +3,7 @@ name: feature-docs
 description: Keep docs/FEATURES.md (this firmware's technical-feature catalog) in sync when a platform feature lands or changes — including runner-neutral agent policy under AGENTS.md, .agents/, .github/PULL_REQUEST_TEMPLATE.md, tools/agent-hooks/, tools/agent-config/, and scripts/with-host-python.sh. Use after implementing or changing a technical feature, before opening the PR. Required before merging a PR whose diff reaches those agent-policy paths, main/, test/, sdkconfig.defaults, partitions.csv, the shipped Pages runtime, release-relevance.sh, or the build/signed-preview/preview-cleanup/PR-policy/bench-acceptance workflows.
 ---
 
-Invoke `$feature-docs`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no
-additional authorization. Canonical skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$feature-docs`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.
 
 # feature-docs — sync docs/FEATURES.md with what the firmware actually does
 

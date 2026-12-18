@@ -3,7 +3,7 @@ name: usb-recovery
 description: Recover a tesla-key-esp32 board that is boot-looping, refusing OTA with a confirmed signing-authority mismatch, or otherwise unreachable over WiFi by USB-flashing a published, provenance-verified CI-signed image to ota_0 and erasing otadata while preserving NVS (WiFi, VIN, pairing, sessions). Requires explicit user authorization for the target board, port, and write ranges, and separate explicit approval before any live HTTP/OTA verification.
 ---
 
-Invoke `$usb-recovery`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no additional authorization. Canonical skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$usb-recovery`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.
 
 # usb-recovery — no-build emergency reflash of a bricked / OTA-refusing board
 
@@ -53,7 +53,7 @@ TARGET=<target> PORT=<dev> scripts/usb-recovery.sh probe-port
 
 ### Retained-bootloader compatibility
 
-Complete [installed-layout proof](../../../docs/DEVELOPMENT.md#installed-layout-proof) first. Verify the retained (or step-2) bootloader against [`scripts/check-bootloader-compat.py`](../../../scripts/check-bootloader-compat.py) and [`scripts/bootloader-references.json`](../../../scripts/bootloader-references.json) (`NO_AUTO_RESET=1` for no-auto-reset boards with BOOT held):
+Complete [installed-layout proof](../../../docs/DEVELOPMENT.md#installed-layout-proof) first. To collect `BOOT_IMAGE` alone (e.g. before `flash-esp32.sh flash-pr-preview` downloads `APP`), run `TARGET=<target> PORT=<dev> NO_AUTO_RESET=0 scripts/usb-recovery.sh read-bootloader`. Verify the retained (or step-2) bootloader against [`scripts/check-bootloader-compat.py`](../../../scripts/check-bootloader-compat.py) and [`scripts/bootloader-references.json`](../../../scripts/bootloader-references.json) (`NO_AUTO_RESET=1` for no-auto-reset boards with BOOT held):
 
 ```bash
 TARGET=<target> PORT=<dev> APP=<signed-app> NO_AUTO_RESET=0 scripts/usb-recovery.sh check-bootloader
@@ -75,4 +75,4 @@ Only after obtaining separate explicit user approval for the exact `DEVICE_IP` a
 TARGET=<target> DEVICE_IP=<ip> VERSION=<ver> scripts/usb-recovery.sh verify-live
 ```
 
-`paired:true` shows VCSEC-session presence only (not full NVS integrity or a live vehicle handshake). For full BLE/evcc health, propose the global `$tesla-key-e2e-evcc` skill with separate approval.
+`verify-live` requires `.paired == true` in `/status` (an unpaired board fails `verify-live` even when HTTP is healthy), and `paired:true` shows VCSEC-session presence only (not full NVS integrity or a live vehicle handshake). For full BLE/evcc health, propose the global `$tesla-key-e2e-evcc` skill with separate approval.

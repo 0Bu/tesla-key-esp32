@@ -3,8 +3,7 @@ name: pr-hygiene
 description: Read-only screen of this PR's commits, title/body and touched documentation for personal or private information (LAN IP addresses, MAC addresses, vehicle VINs, WiFi network names, hostnames, phone numbers, emails, private session/transcript links) and for content not written in English. Reports findings and the exact gate record only; never edits a commit, a file or a PR body, and never commits, pushes, merges, releases, flashes, OTAs, or contacts a live device/vehicle unless the user separately authorizes implementation.
 ---
 
-Invoke `$pr-hygiene`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no
-additional authorization. Canonical skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$pr-hygiene`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.
 
 # pr-hygiene — screen commits, PRs and docs for private data and non-English text
 
@@ -85,9 +84,9 @@ Work in this order — a single read-only pass: enumerate → check → report �
 [`tools/agent-hooks/require-pr-gates.sh`](../../../tools/agent-hooks/require-pr-gates.sh) requires
 a unique `$pr-hygiene` record stamped with the exact current head at PR creation, push, and merge
 (exempt at merge/check only via `gate_is_renovate_maintenance_pr`, regardless of author). Ordinary
-merges also require `$local-checks`, `$project-review`, and applicable conditional gates
-(`$feature-docs`, `$vehicle-command-audit`); `pr-policy`'s aggregate `--check` requires every
-applicable record including `$skill-audit`. Records live only in the PR body and follow the same
+merges and `pr-policy`'s aggregate `--check` both require `$local-checks`, `$skill-audit`,
+`$project-review`, `$pr-hygiene`, and applicable conditional gates (`$feature-docs`,
+`$vehicle-command-audit`). Records live only in the PR body and follow the same
 recognized/rejected rules as `$skill-audit`'s *The PR gate* (fenced, quoted, HTML, dynamic,
 ambiguous, duplicate, or stale-head forms fail closed).
 

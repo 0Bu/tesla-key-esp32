@@ -25,9 +25,7 @@ Set `DEVICE_IP` to the explicitly approved board IP. Every board requests the sa
 
 ## 1. Status
 
-Use collected JSON first. If the exact GET is approved, inspect these vitals (the secret guard
-rejects this multi-line filter inline; run it through a scratch script as
-[Development](../../../docs/DEVELOPMENT.md#running-workflow-shell-blocks) describes):
+Use collected JSON first. If the exact GET is approved, inspect these vitals:
 
 ```bash
 curl -s "http://${DEVICE_IP:?set DEVICE_IP to the approved board address}/status" | jq '{

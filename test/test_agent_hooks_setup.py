@@ -206,13 +206,38 @@ assert allowed(run_pre_tool(ag_tool("multi_replace_file_content", {"TargetFile":
 # GitHub MCP routing (legacy mcp__* and Antigravity call_mcp_tool), oversized payload, and redaction checks.
 assert allowed(run_pre_tool(ag_tool("mcp__github__get_issue", {"issue_number": 1})))
 assert denied(run_pre_tool(ag_tool("mcp__github__merge_pull_request", {"pullNumber": 1})))
+assert denied(run_pre_tool(ag_tool("mcp__corp_github__merge_pull_request", {"pullNumber": 1})))
 assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "get_issue", "Arguments": {"issue_number": 1}})))
+assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}})))
+assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}})))
 assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "chrome-devtools", "ToolName": "list_pages", "Arguments": {}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "create_pull_request", "Arguments": {"title": "x"}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "push_files", "Arguments": {"files": []}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "graphql", "Arguments": {"query": "mutation { mergePullRequest(input:{}) { clientMutationId } }"}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github"})))
+# False-positive fixes, bypass closures, and run_workflow guard
+for allowed_cmd in (
+    "git log --grep env --oneline",
+    "echo check env",
+    "env -u FOO git status --short",
+    r"rg '\.env' docs/",
+    "git grep CONFIG_COMPILER_OPTIMIZATION_SIZE=y sdkconfig.defaults",
+):
+    assert allowed(run_pre_tool(ag_tool("run_command", {"CommandLine": allowed_cmd, "Cwd": str(ROOT)}))), allowed_cmd
+for blocked_cmd in (
+    "git diff --output=partitions.csv HEAD~1",
+    "git show --output partitions.csv HEAD",
+    "(env)",
+    "(printenv)",
+    "echo -Os >> sdkconfig.defaults",
+):
+    assert denied(run_pre_tool(ag_tool("run_command", {"CommandLine": blocked_cmd, "Cwd": str(ROOT)}))), blocked_cmd
+assert allowed(run_pre_tool(ag_tool("run_workflow", {"Script": "log('hello')"})))
+assert denied(run_pre_tool(ag_tool("run_workflow", {"Script": "call_tool('run_command', CommandLine='cat .env')"})))
+assert denied(run_pre_tool(ag_tool("run_workflow", {"Script": "call_tool('run_command', CommandLine='git push origin main')"})))
+assert denied(run_pre_tool(ag_tool("run_workflow", {"Script": "query = 'mutation { enablePullRequestAutoMerge(input:{}) { clientMutationId } }'"})))
+assert denied(run_pre_tool(ag_tool("run_workflow", {"ScriptPath": "/tmp/tesla_ota_signing_key.pem"})))
 oversized = json.dumps(ag_tool("run_command", {"CommandLine": "x" * 1048577, "Cwd": str(ROOT)}))
 assert denied(run_pre_tool(oversized))
 redacted_pr = run_pre_tool(ag_tool("run_command", {"CommandLine": f"gh pr merge 1 --admin #{sentinel}", "Cwd": str(ROOT)}))
@@ -233,15 +258,30 @@ with patch.object(HOOK, "invoke_pr_gate", side_effect=AssertionError("PR gate st
     assert denied(json.loads(captured.getvalue()))
     checks += 1
 
+# Non-PR shell commands and non-GitHub MCP calls stay in-process without invoking require-pr-gates.sh.
+with patch.object(HOOK, "invoke_pr_gate", side_effect=AssertionError("PR gate started on non-PR command")):
+    for fast_payload in (
+        ag_tool("run_command", {"CommandLine": "git status --short", "Cwd": str(ROOT)}),
+        ag_tool("call_mcp_tool", {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}}),
+        ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}}),
+        ag_tool("run_workflow", {"Script": "log('fast')"}),
+    ):
+        captured = io.StringIO()
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(fast_payload))):
+            with contextlib.redirect_stdout(captured):
+                assert HOOK.run_pre_tool(HOOK.argparse.Namespace()) == 0
+        assert allowed(json.loads(captured.getvalue()))
+        checks += 1
+
 # Even an unexpected exception in the unified hook must emit a blocking native result.
-for target_attr, error in [
-    ("guard_secrets", KeyError("missing")),
-    ("guard_secrets", TypeError("shape")),
-    ("invoke_pr_gate", subprocess.TimeoutExpired("require-pr-gates", 180)),
+for target_attr, error, cmd in [
+    ("guard_secrets", KeyError("missing"), "true"),
+    ("guard_secrets", TypeError("shape"), "true"),
+    ("invoke_pr_gate", subprocess.TimeoutExpired("require-pr-gates", 180), "gh pr merge 1 --squash"),
 ]:
     captured = io.StringIO()
     with patch.object(HOOK, target_attr, side_effect=error):
-        with patch.object(sys, "stdin", io.StringIO(json.dumps(ag_tool("run_command", {"CommandLine": "true", "Cwd": str(ROOT)})))):
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(ag_tool("run_command", {"CommandLine": cmd, "Cwd": str(ROOT)})))):
             with contextlib.redirect_stdout(captured):
                 assert HOOK.run_pre_tool(HOOK.argparse.Namespace()) == 0
     assert denied(json.loads(captured.getvalue()))
@@ -260,15 +300,16 @@ with tempfile.TemporaryDirectory(prefix="agent-bootstrap-canary-") as directory:
     fallback.chmod(0o755)
     command = registered[0]["hooks"][0]["command"]
     payload = ag_tool("run_command", {"CommandLine": "git status --short", "Cwd": str(ROOT)})
-    cases = [
-        (command, {**os.environ, "PATH": str(tmp) + ":/usr/bin:/bin", "TMPDIR": str(tmp / "missing")}),
-        (command, {**os.environ, "PATH": str(tmp) + ":/usr/bin:/bin"}),
-        (command.replace("/tools/agent-hooks/agent_hook.py", "/tools/agent-hooks/missing-canary.py"), os.environ),
-    ]
-    for source, env in cases:
+    for source, env, run_cwd in [
+        (command, {**os.environ, "PATH": str(tmp) + ":/usr/bin:/bin", "TMPDIR": str(tmp / "missing")}, ROOT),
+        (command, {**os.environ, "PATH": str(tmp) + ":/usr/bin:/bin"}, ROOT),
+        (command, os.environ, ROOT / ".agents"),
+        (command.replace("/tools/agent-hooks/agent_hook.py", "/tools/agent-hooks/missing-canary.py"), os.environ, ROOT),
+    ]:
         p = subprocess.run(["bash", "-c", source], input=json.dumps(payload), text=True,
-                           capture_output=True, cwd=ROOT, env=env, timeout=30)
-        assert p.returncode == 0 and denied(json.loads(p.stdout)), (p.returncode, p.stdout)
+                           capture_output=True, cwd=run_cwd, env=env, timeout=30)
+        expected = allowed if run_cwd == ROOT / ".agents" else denied
+        assert p.returncode == 0 and expected(json.loads(p.stdout)), (p.returncode, p.stdout)
         checks += 1
 
 print(f"agent-hooks-setup: PASS ({checks} payload, bootstrap, ordering, redaction and fail-closed checks)")

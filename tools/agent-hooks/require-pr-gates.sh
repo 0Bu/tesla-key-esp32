@@ -3,9 +3,9 @@
 #
 # Actions:
 #   * gh pr create / git push to an existing PR -> current $skill-audit and $pr-hygiene records
-#   * the one canonical gh pr merge command      -> current local checks, $project-review and $pr-hygiene,
-#                                                    plus the conditional $feature-docs and
-#                                                    $vehicle-command-audit records
+#   * the one canonical gh pr merge command      -> current local checks, $skill-audit, $project-review,
+#                                                    and $pr-hygiene, plus the conditional $feature-docs
+#                                                    and $vehicle-command-audit records
 #   * --check (the CI current-head-records job)  -> local verification and all applicable reviews
 #   Strict Renovate maintenance and diff-verified digest-only updates to tools/browser/Dockerfile
 #   are exempt from all manual records at merge/check only.
@@ -246,10 +246,20 @@ if [ -n "$payload" ]; then
         fi
         ;;
       mcp__*)
-        if printf '%s' "$tool_match" | grep -Eq '(create_pull_request|push_files|merge|enqueue|queue|auto_merge)'; then
-          echo "BLOCKED: MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path." >&2
-          exit 2
-        fi
+        case "$tool_match" in
+          mcp__*github*)
+            if printf '%s' "$tool_match" | grep -Eq '(create_pull_request|push_files|merge_pull_request|enable_auto_merge|enable_pull_request_auto_merge|enqueue_pull_request|auto_merge)'; then
+              echo "BLOCKED: MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path." >&2
+              exit 2
+            fi
+            ;;
+          mcp____*)
+            if printf '%s' "${tool_match#mcp____}" | grep -Eq '^(create_pull_request|push_files|merge_pull_request|enable_auto_merge|enable_pull_request_auto_merge|enqueue_pull_request)$'; then
+              echo "BLOCKED: MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path." >&2
+              exit 2
+            fi
+            ;;
+        esac
         ;;
       *)
         if printf '%s' "$cmd" | grep -Eq '(^|[;&|[:space:]])(git[[:space:]]+push|gh[[:space:]]+pr[[:space:]]+(create|merge))'; then
@@ -422,12 +432,10 @@ PY
         echo "BLOCKED: merge/check requires one current top-level \$pr-hygiene record for $head_sha." >&2
         exit 2
       }
-      if [ "$kind" = check ]; then
-        record_ok "$body" skill-audit "$head_sha" || {
-          echo "BLOCKED: aggregate check requires one current top-level \$skill-audit record for $head_sha." >&2
-          exit 2
-        }
-      fi
+      record_ok "$body" skill-audit "$head_sha" || {
+        echo "BLOCKED: merge/check requires one current top-level \$skill-audit record for $head_sha." >&2
+        exit 2
+      }
       feature_relevant_rc=0
       printf '%s\n' "$(cat "$files_file")" | gate_feature_docs_relevant || feature_relevant_rc=$?
       if [ "$feature_relevant_rc" -eq 0 ]; then
@@ -439,17 +447,17 @@ PY
         echo "BLOCKED: feature-docs relevance check failed (exit code $feature_relevant_rc)." >&2
         exit 2
       fi
-    fi
-    vehicle_relevant_rc=0
-    printf '%s\n' "$(cat "$files_file")" | gate_vehicle_command_relevant || vehicle_relevant_rc=$?
-    if [ "$vehicle_relevant_rc" -eq 0 ]; then
-      record_ok "$body" vehicle-command-audit "$head_sha" || {
-        echo "BLOCKED: vehicle-command-relevant merge/check requires one current top-level \$vehicle-command-audit record for $head_sha." >&2
+      vehicle_relevant_rc=0
+      printf '%s\n' "$(cat "$files_file")" | gate_vehicle_command_relevant || vehicle_relevant_rc=$?
+      if [ "$vehicle_relevant_rc" -eq 0 ]; then
+        record_ok "$body" vehicle-command-audit "$head_sha" || {
+          echo "BLOCKED: vehicle-command-relevant merge/check requires one current top-level \$vehicle-command-audit record for $head_sha." >&2
+          exit 2
+        }
+      elif [ "$vehicle_relevant_rc" -ne 1 ]; then
+        echo "BLOCKED: vehicle-command relevance check failed (exit code $vehicle_relevant_rc)." >&2
         exit 2
-      }
-    elif [ "$vehicle_relevant_rc" -ne 1 ]; then
-      echo "BLOCKED: vehicle-command relevance check failed (exit code $vehicle_relevant_rc)." >&2
-      exit 2
+      fi
     fi
     ;;
   *) echo "BLOCKED: internal PR-gate action classification failed." >&2; exit 2 ;;

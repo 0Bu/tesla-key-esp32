@@ -14,7 +14,7 @@ send a vehicle command. Do not wake the vehicle. Review only and return evidence
 
 Inspect AGENTS.md, .agents/skills/*/SKILL.md, .agents/hooks.json, .agents/agents/*.md,
 tools/agent-config/, tools/agent-hooks/, and the agent-related steps in
-.github/workflows/build.yml. Check these Tesla-specific contracts:
+.github/workflows/{build,pr-policy,bench-acceptance}.yml. Check these Tesla-specific contracts:
 
 - AGENTS.md is the concise canonical policy; retired runner-specific policy (.claude, .codex) stays absent; .agents/agents/*.md are the canonical read-only reviewer definitions.
 - Project skills live only under .agents/skills; host/cluster evcc E2E is a global operational skill.
@@ -25,7 +25,7 @@ tools/agent-config/, tools/agent-hooks/, and the agent-related steps in
   are anchored/grouped, and hooks use their real payload shapes.
 - .agents/hooks.json and all four read-only reviewers under .agents/agents/*.md match the canonical contracts;
   no config grants automatic GitHub, hardware, NVS, OTA, or vehicle mutation.
-- On main and manual publication, the two unprivileged host jobs, `logic-test` and `logic-harness`, jointly run agent
+- On main and manual publication, when firmware is relevant (`firmware == 'yes'`), the two unprivileged host jobs, `logic-test` and `logic-harness`, jointly run agent
   configuration, fail-closed repo/workflow lint, strict host/CMake coverage, Linux sanitizer
   tripwires, deterministic fuzz/protocol checks and a real browser gate. Protected publication
   requires both jobs to succeed. Missing tools fail strict checks.

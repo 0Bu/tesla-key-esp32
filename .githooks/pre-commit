@@ -15,7 +15,8 @@ fi
 while IFS= read -r file; do
     [ -z "$file" ] && continue
     case "${file##*/}" in
-        *.pem|*.key|nvs*.bin|*wake-capture-*.log|secrets.env|sdkconfig.local)
+        .env.example|.env.sample|.env.template) ;;
+        .env|.env.*|*.pem|*.key|*.p12|*.pfx|nvs*.bin|*wake-capture-*.log|secrets.env|sdkconfig.local|*vehicle_private_key*|*ble_sessions*)
             echo "BLOCKED by pre-commit: cannot commit secret or transient file: $file" >&2
             exit 1
             ;;

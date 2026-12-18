@@ -3,9 +3,7 @@ name: deploy
 description: Verify and independently review a committed tesla-key-esp32 change locally before pushing, record the results in the PR, and squash merge the verified head. Follow the Dev build, passively detect an unambiguous USB tesla-key-esp32 bench for acceptance via deploy-bench, and skip bench acceptance without asking when none is unambiguously attached.
 ---
 
-Invoke `$deploy`. Read [AGENTS.md](../../../AGENTS.md) first. The user's explicit invocation
-authorizes the workflow below; automatic selection by an agent does not. Canonical skills live
-under `.agents/skills/`.
+Invoke `$deploy`. Read [AGENTS.md](../../../AGENTS.md) first; explicit user invocation authorizes the workflow below (automatic selection does not).
 
 # deploy — commit, push, PR and merge
 

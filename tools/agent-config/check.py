@@ -69,9 +69,8 @@ SAFETY_INVARIANTS: list[tuple[str, str]] = [
 FOREIGN_RESIDUE_RE = re.compile(
     r"daikin|x10a|heat.?pump|hp_modbus|victorialogs|schematic|absence|ui-use-case", re.IGNORECASE
 )
-GIT_ROOT = "$(git rev-parse --show-toplevel)"
-HOOK_MATCHER = r"^(?:run_command|read_file|edit_file|write_file|view_file|replace_file_content|multi_replace_file_content|write_to_file|call_mcp_tool)$"
-HOOK_DISPATCH = f'bash "{GIT_ROOT}/scripts/with-host-python.sh" python3 "{GIT_ROOT}/tools/agent-hooks/agent_hook.py" pre-tool'
+HOOK_MATCHER = r"^(?:run_command|read_file|edit_file|write_file|view_file|replace_file_content|multi_replace_file_content|write_to_file|call_mcp_tool|run_workflow)$"
+HOOK_DISPATCH = 'top="$(git rev-parse --show-toplevel)" && bash "$top/scripts/with-host-python.sh" python3 "$top/tools/agent-hooks/agent_hook.py" pre-tool'
 HOOK_FALLBACK = """printf '%s\\n' '{"decision":"deny","reason":"Project hook bootstrap failed"}'"""
 
 

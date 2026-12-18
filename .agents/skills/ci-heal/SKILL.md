@@ -3,9 +3,8 @@ name: ci-heal
 description: Monitors GitHub Actions CI after push, runs host preflights, pushes an operator-authored fix commit with attested pre-push records, and reports merge readiness only from green CI on the exact head plus explicitly attested gate records. Protocol, sanitizer and compiler reproduction are separate operator steps. Never authors commits, never runs the reviews it records, and never merges without separate authorization.
 ---
 
-Invoke `$ci-heal`. Read [AGENTS.md](../../../AGENTS.md) first. Its one standing exception is the
-authorization stated in the boundary below; this workflow grants nothing beyond it. Canonical
-skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$ci-heal`. Read [AGENTS.md](../../../AGENTS.md) first; its one standing exception is the
+authorization stated below (no extra authority is implied).
 
 # ci-heal — Post-Push CI Monitoring, Failure Reproduction & Merge-Readiness Gate
 
@@ -33,7 +32,7 @@ verifies that the PR reaches a mergeable state with current gate records.
   private identifiers). An uncommitted working tree stops the run. ci-heal only pushes when local
   `HEAD` descends from the PR head, and never rewrites history.
 - **It never invents a review.** A gate record is written only from `--attest <gate>=<evidence>`,
-where the evidence names the local check or independent review completed for the exact head
+  where the evidence names the local check or independent review completed for the exact head
   being stamped (for example a report path and its finding count). A syntax or configuration
   check such as `python3 tools/agent-config/check.py` is **not** a `$skill-audit`, and a green CI
   run is **not** a `$project-review`. Without an attestation the run ends with exit code 3 and the
@@ -64,27 +63,7 @@ where the evidence names the local check or independent review completed for the
   an unknown gate name, a non-numeric PR number or a non-40-hex head is a hard stop. The merge
   runs as a direct `gh` invocation with validated arguments, never through `eval`.
 
-Exit codes: `0` ready or diagnosed, `1` blocked or failed, `2` usage/configuration, `3` gate
-records withheld.
-
----
-
-## 6-Phase Workflow
-
-```mermaid
-flowchart TD
-    P1[Phase 1: PR Discovery & CI Monitoring] --> P2{CI Status}
-    P2 -->|Failure| P3[Phase 2: Log Triage & Local Repro]
-    P3 --> P4[Phase 3: Pre-push records & push for operator-committed fix]
-    P4 --> P1
-    P2 -->|Checks ready or awaiting records| P5[Phase 4: Confirm local reviews for the exact head]
-    P5 --> P6{Findings?}
-    P6 -->|P1/P2 Safety/Crypto| StopFail[Stop: Escalate P1/P2 Finding]
-    P6 -->|Minor / Doc / Lint| P4
-    P6 -->|Clean / 0 Findings| P7[Phase 5: Attested stamping & merge readiness]
-    P7 --> Ready[Output Canonical Merge Command & Await Approval]
-    Ready --> P8[Phase 6: Evaluation, Scorecard & Cache]
-```
+Run `scripts/ci-heal.sh --help` for CLI options and exit codes (`0` ready/diagnosed, `1` blocked/failed, `2` usage/config, `3` gate records withheld).
 
 ---
 
@@ -105,21 +84,9 @@ flowchart TD
 
 ## Phase 2: Failure Analysis & Local Reproduction
 
-If any CI check fails, `ci-heal.sh` prints the failed job logs. It runs all five host preflights
-below, first repeating the one matching the current failure category when supported:
+If any CI check fails, `ci-heal.sh` prints failed job logs and runs the four host preflights (`repo-lint.sh`, `tools/agent-config/selftest.sh`, `run-mock-tests.sh --require-all`, `test-pr-gates.sh`), prioritizing the matching failure category (running `test-build-contracts.sh` directly when `build-contracts` failed) without duplicating checks.
 
-- **Agent configuration / rules**: `./tools/agent-config/selftest.sh`
-- **Repository linter / syntax**: `./scripts/repo-lint.sh`
-- **Host logic / mock tests**: `./scripts/run-mock-tests.sh`
-- **Build contracts / pins / partition**: `./scripts/test-build-contracts.sh`
-- **PR gate matcher**: `./scripts/test-pr-gates.sh`
-
-The operator must separately reproduce failures outside these automatic host preflights:
-
-- **Tesla BLE integration harness**: `./scripts/test-tesla-ble-harness.sh`
-- **Linux sanitizers**: `./scripts/run-sanitizer-tests.sh`
-- **Pinned ESP-IDF compilation**: use `./scripts/idf-docker.sh` and the affected target's
-  build entry point from [Development](../../../docs/DEVELOPMENT.md).
+The operator must separately reproduce failures outside these host preflights: `./scripts/test-tesla-ble-harness.sh`, `./scripts/run-sanitizer-tests.sh`, or pinned `./scripts/idf-docker.sh` builds per [Development](../../../docs/DEVELOPMENT.md).
 
 A failure that cannot be identified from the check rollup (pending, cancelled, API error) is not
 treated as fixable; the script stops and points at `gh pr checks`.
@@ -134,8 +101,9 @@ treated as fixable; the script stops and points at `gh pr checks`.
    [`docs/ARCHITECTURE.md`](../../../docs/ARCHITECTURE.md) and [`AGENTS.md`](../../../AGENTS.md).
    Do not use `git add -A`; stage only the files the fix touches.
 2. **Verify the new commit locally.** Refresh `origin/main` and follow the complete local
-   check and review steps in [$deploy](../deploy/SKILL.md#prepare-and-verify-the-candidate).
-   Obtain all applicable attestations for that clean commit before calling ci-heal.
+   check and review steps in [$deploy](../deploy/SKILL.md#prepare-and-verify-the-candidate), ensuring
+   `scripts/check-local.sh --candidate` creates a fresh receipt (`scripts/check-local.sh --verify-receipt`
+   is enforced before stamping/pushing). Obtain all applicable attestations for that clean commit before calling ci-heal.
 3. **Re-run ci-heal with the attestations:**
    ```bash
    scripts/ci-heal.sh --pr <numeric-pr> \
