@@ -206,6 +206,7 @@ assert allowed(run_pre_tool(ag_tool("multi_replace_file_content", {"TargetFile":
 # GitHub MCP routing (legacy mcp__* and Antigravity call_mcp_tool), oversized payload, and redaction checks.
 assert allowed(run_pre_tool(ag_tool("mcp__github__get_issue", {"issue_number": 1})))
 assert denied(run_pre_tool(ag_tool("mcp__github__merge_pull_request", {"pullNumber": 1})))
+assert denied(run_pre_tool(ag_tool("mcp__corp_github__merge_pull_request", {"pullNumber": 1})))
 assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "get_issue", "Arguments": {"issue_number": 1}})))
 assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}})))
 assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}})))
@@ -235,6 +236,7 @@ for blocked_cmd in (
 assert allowed(run_pre_tool(ag_tool("run_workflow", {"Script": "log('hello')"})))
 assert denied(run_pre_tool(ag_tool("run_workflow", {"Script": "call_tool('run_command', CommandLine='cat .env')"})))
 assert denied(run_pre_tool(ag_tool("run_workflow", {"Script": "call_tool('run_command', CommandLine='git push origin main')"})))
+assert denied(run_pre_tool(ag_tool("run_workflow", {"Script": "query = 'mutation { enablePullRequestAutoMerge(input:{}) { clientMutationId } }'"})))
 assert denied(run_pre_tool(ag_tool("run_workflow", {"ScriptPath": "/tmp/tesla_ota_signing_key.pem"})))
 oversized = json.dumps(ag_tool("run_command", {"CommandLine": "x" * 1048577, "Cwd": str(ROOT)}))
 assert denied(run_pre_tool(oversized))

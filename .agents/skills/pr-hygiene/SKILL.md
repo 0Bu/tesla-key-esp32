@@ -84,9 +84,9 @@ Work in this order — a single read-only pass: enumerate → check → report �
 [`tools/agent-hooks/require-pr-gates.sh`](../../../tools/agent-hooks/require-pr-gates.sh) requires
 a unique `$pr-hygiene` record stamped with the exact current head at PR creation, push, and merge
 (exempt at merge/check only via `gate_is_renovate_maintenance_pr`, regardless of author). Ordinary
-merges also require `$local-checks`, `$project-review`, and applicable conditional gates
-(`$feature-docs`, `$vehicle-command-audit`); `pr-policy`'s aggregate `--check` requires every
-applicable record including `$skill-audit`. Records live only in the PR body and follow the same
+merges and `pr-policy`'s aggregate `--check` both require `$local-checks`, `$skill-audit`,
+`$project-review`, `$pr-hygiene`, and applicable conditional gates (`$feature-docs`,
+`$vehicle-command-audit`). Records live only in the PR body and follow the same
 recognized/rejected rules as `$skill-audit`'s *The PR gate* (fenced, quoted, HTML, dynamic,
 ambiguous, duplicate, or stale-head forms fail closed).
 

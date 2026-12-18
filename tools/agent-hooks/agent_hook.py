@@ -713,7 +713,8 @@ def guard_workflow(payload: dict[str, Any]) -> bool:
         emit_permission("deny", "Blocked by project invariant guard: managed_components/ is read-only upstream code.", payload=payload)
         return True
     if (
-        re.search(r"\b(?:git\s+push|gh\b[^\n]*\bpr\s+(?:create|new|merge)|pulls/[0-9]+/merge|mergePullRequest)\b", text)
+        re.search(r"\b(?:git\s+push|gh\b[^\n]*\bpr\s+(?:create|new|merge)|pulls/[0-9]+/merge)\b", text)
+        or merge_payload.GRAPHQL_MERGE_RE.search(text)
         or merge_payload.MCP_NAME_BLOCKED_RE.search(text)
     ):
         emit_permission("deny", "Project PR policy refused the requested action: PR publish/merge actions are forbidden in workflow scripts.", payload=payload)
@@ -862,12 +863,14 @@ def run_self_test() -> int:
     assert invoke(ag("write_file", {"Path": "main/www/app.js", "Content": "eval(x)"}))["decision"] == "deny"
     assert invoke(ag("write_file", {"Path": "managed_components/foo/x.c", "Content": "x"}))["decision"] == "deny"
     assert invoke(ag("call_mcp_tool", {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}}))["decision"] == "deny"
+    assert invoke(ag("mcp__corp_github__merge_pull_request", {"pullNumber": 1}))["decision"] == "deny"
     assert invoke(ag("call_mcp_tool", {"ServerName": "github", "ToolName": "get_issue", "Arguments": {"issue_number": 1}})) == {"decision": "allow"}
     assert invoke(ag("call_mcp_tool", {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}})) == {"decision": "allow"}
     assert invoke(ag("call_mcp_tool", {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}})) == {"decision": "allow"}
     assert invoke(ag("run_workflow", {"Script": "log('ok')"})) == {"decision": "allow"}
     assert invoke(ag("run_workflow", {"Script": "open('.env').read()"}))["decision"] == "deny"
     assert invoke(ag("run_workflow", {"Script": "call_tool('run_command', CommandLine='git push origin main')"}))["decision"] == "deny"
+    assert invoke(ag("run_workflow", {"Script": "query = 'mutation { enablePullRequestAutoMerge(input:{}) { clientMutationId } }'"}))["decision"] == "deny"
     assert invoke(ag("run_workflow", {}))["decision"] == "deny"
     for bad in ("", "{bad", "[]", "{}"):
         assert invoke(bad)["decision"] == "deny"

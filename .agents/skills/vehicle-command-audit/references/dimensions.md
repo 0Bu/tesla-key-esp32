@@ -30,7 +30,7 @@ and `src/{vehicle.cpp, client.cpp, peer.cpp, message_builders.cpp, message_proce
 
 ### Local firmware and owning documents
 
-- **Code:** `main/ble_client.{cpp,hpp}`, `main/vehicle_ctrl.{cpp,hpp}` (+ `vehicle_commands.cpp`, `vehicle_telemetry.cpp`, `vehicle_pairing.cpp`), `main/http_server.cpp` (+ `http_api.cpp`, `http_status.cpp`, `http_ota.cpp`, `http_config.cpp`), `main/command_exec.cpp`, `main/mqtt_ha.cpp`, `main/ota_update.cpp`, `main/Kconfig.projbuild`, `sdkconfig.defaults*`, `partitions.csv`.
+- **Code:** `main/ble_client.{cpp,hpp}`, `main/vehicle_ctrl.{cpp,hpp}` (+ `vehicle_commands.cpp`, `vehicle_telemetry.cpp`, `vehicle_pairing.cpp`), `main/logic/command_registry.hpp`, `main/http_server.cpp` (+ `http_api.cpp`, `http_status.cpp`, `http_ota.cpp`, `http_config.cpp`), `main/mcp_server.cpp`, `main/command_exec.cpp`, `main/mqtt_ha.cpp`, `main/ota_update.cpp`, `main/Kconfig.projbuild`, `sdkconfig.defaults*`, `partitions.csv`.
 - **Docs:** [`README.md`](../../../../README.md), [`docs/SECURITY.md`](../../../../docs/SECURITY.md), [`docs/API.md`](../../../../docs/API.md) (HTTP command catalog), [`docs/ARCHITECTURE.md`](../../../../docs/ARCHITECTURE.md) (link-state and pairing semantics), [`docs/MCP.md`](../../../../docs/MCP.md) (MCP tools). `AGENTS.md` owns only runner policy and safety boundaries.
 
 ## Dimensions to compare

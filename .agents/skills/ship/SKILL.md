@@ -15,7 +15,7 @@ When `$deploy` uses steps 0–2, the user's explicit deploy invocation supplies 
 
 ## 0. Preconditions
 
-Confirm `gh pr view <PR> --json number,state,mergeable,headRefOid,body` shows a `MERGEABLE` PR with no unpushed local commits. [`tools/agent-hooks/require-pr-gates.sh`](../../../tools/agent-hooks/require-pr-gates.sh) enforces [PR policy](../../../AGENTS.md#pr-and-review) records: SHA-bound `$local-checks`, ticked `- [x] $project-review clean — merge gate @ <sha>` and `- [x] $pr-hygiene clean — content gate @ <sha>` boxes, plus (when applicable via [`pr-gate-lib.sh`](../../../tools/agent-hooks/pr-gate-lib.sh)) `- [x] $feature-docs synced — merge gate @ <sha>` and `- [x] $vehicle-command-audit clean — merge gate @ <sha>`. `$project-review` does not establish `$pr-hygiene` readiness. Never stamp here or use an alternate/MCP merge.
+Confirm `gh pr view <PR> --json number,state,mergeable,headRefOid,body` shows a `MERGEABLE` PR with no unpushed local commits. [`tools/agent-hooks/require-pr-gates.sh`](../../../tools/agent-hooks/require-pr-gates.sh) enforces [PR policy](../../../AGENTS.md#pr-and-review) records: SHA-bound `$local-checks`, ticked `- [x] $skill-audit clean — PR create/push gate @ <sha>`, `- [x] $project-review clean — merge gate @ <sha>` and `- [x] $pr-hygiene clean — content gate @ <sha>` boxes, plus (when applicable via [`pr-gate-lib.sh`](../../../tools/agent-hooks/pr-gate-lib.sh)) `- [x] $feature-docs synced — merge gate @ <sha>` and `- [x] $vehicle-command-audit clean — merge gate @ <sha>`. `$project-review` does not establish `$pr-hygiene` readiness. Never stamp here or use an alternate/MCP merge.
 
 ## 1. Merge (squash — repo convention)
 

@@ -32,7 +32,7 @@ MCP_BLOCKED_RE = re.compile(
     re.IGNORECASE,
 )
 MCP_NAME_BLOCKED_RE = re.compile(
-    r"(?:merge_pull_request|enable_auto_merge|enable_pull_request_auto_merge|enqueue_pull_request|create_pull_request|push_files)",
+    r"(?:merge_pull_request|enable_auto_merge|enable_pull_request_auto_merge|enqueue_pull_request|create_pull_request|push_files|auto_merge)",
     re.IGNORECASE,
 )
 GH_GLOBAL_VALUE_FLAGS = {"-R", "--repo", "-H", "--hostname"}
@@ -520,7 +520,8 @@ def classify(payload: dict[str, Any]) -> dict[str, str]:
         mcp_name = tool
 
     if mcp_name:
-        is_github = "github" in mcp_server or mcp_name.startswith("mcp__github")
+        parts = mcp_name.split("__", 2)
+        is_github = "github" in mcp_server or (len(parts) >= 2 and "github" in parts[1])
         blocked_github = is_github and (
             MCP_NAME_BLOCKED_RE.search(mcp_name)
             or ("graphql" in mcp_name and GRAPHQL_MERGE_RE.search(json.dumps(args)))
@@ -761,6 +762,8 @@ def run_self_test() -> int:
     assert not classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}}}}).get("error")
     assert not classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}}}}).get("error")
     assert classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}}}}).get("error")
+    assert classify({"toolCall": {"name": "mcp__corp_github__merge_pull_request", "args": {"pullNumber": 1}}}).get("error")
+    assert classify({"toolCall": {"name": "mcp__github__auto_merge", "args": {"pullNumber": 1}}}).get("error")
     assert inspect_pre_tool_payload({"cwd": "/repo", "toolCall": {"name": "run_command", "args": {"CommandLine": "git status --short"}}}) == (False, "")
     assert inspect_pre_tool_payload({"cwd": "/repo", "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin feat"}}}) == (True, "bash_action")
     print("merge_payload self-test: PASS")
