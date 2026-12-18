@@ -146,7 +146,7 @@ Never place `git push`, `gh pr create`, `gh pr merge`, or key/NVS/credential pat
 
 ### Standalone read checks
 
-The publication classifier permits bounded literal reads: `rg --no-config` with literal args and ordinary search options (no preprocessors, hostname cmds, unquoted globs, expansions, wrappers or pipelines), `gh pr`/`run` reads with `--json` + `--jq`/`-q`, or standalone `gh api --method GET repos/OWNER/REPO/RESOURCE` with optional literal formatter (e.g., `rg --no-config -n 'git push|gh pr merge' AGENTS.md`). The credential guard shares this only for stdin-shell checks (secret/credential/partition guards still apply).
+The hook classifier permits static read-only inspection commands (`rg` without `--pre`/`--hostname-bin`, `grep`/`egrep`/`fgrep`, `cat`, `head`, `tail`, `wc`, `less`, `more`, and read-only `git` subcommands `diff`/`show`/`log`/`status`/`blame`/`grep`/`rev-parse`/`ls-files` without `-c`/`--config-env` or dynamic shell expansion), `gh pr`/`run` reads, and `gh api --method GET` queries (secret, credential, and partition guards still apply; `awk` and `sed` are excluded from the read-only exemption).
 
 The partition guard permits only `python3 -I -S scripts/check-partition-contract.py --csv partitions.csv` from repo root (optional final `--binary <file>` regular in-worktree file, no symlinks/external paths; validator SHA-256 is hook-pinned and `-I -S` blocks repo/env imports; no bare `python3`, extra flags, redirects or chains). None of these grant device, publication or vehicle authority.
 
