@@ -102,6 +102,7 @@ tmp="$(mktemp -d 2>/dev/null || true)"
 if [ -z "$tmp" ] || [ ! -d "$tmp" ]; then
   mkdir -p "$canonical_root/.tmp"
   tmp="$(mktemp -d "$canonical_root/.tmp/pr-gates.XXXXXX")" || exit 2
+  export TMPDIR="$tmp"
 fi
 trap 'rm -rf "$tmp"' EXIT
 

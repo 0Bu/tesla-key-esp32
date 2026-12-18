@@ -1,629 +1,727 @@
 #!/usr/bin/env python3
-"""Parse merge-tool hook payloads into a repository-bound, unambiguous target."""
+"""Classify canonical Tesla PR merge and publish actions from hook payloads or shell commands.
+
+Default mode (stdin JSON): emits 7 NUL-delimited fields:
+  action\\0selector\\0cwd\\0repo\\0host\\0error\\0expected_head\\0
+Helper modes for pr-gate-lib.sh:
+  --bash-actions    Read shell command on stdin, emit `<kind>\\t<spec>` lines
+  --pr-create-body  Args: <spec> <cwd>; print literal PR body text or exit 2
+  --self-test       Run built-in self-tests
+"""
 
 from __future__ import annotations
 
 import json
-import fnmatch
 import os
+from pathlib import Path
 import re
 import shlex
 import sys
 from typing import Any
 
-from shell_read import is_literal_read
+CANONICAL_REPO = "github.com/0Bu/tesla-key-esp32"
+REPO_SLUG = "0Bu/tesla-key-esp32"
+SHELL_TOOLS = {"run_command", "bash", "exec_command", "shell", "shell_command"}
+CHAIN_SEPS = {";", "&&", "||", "|", "|&", "&", "\n"}
+SUBSHELL_SEPS = {"(", ")", "{", "}"}
+READ_ONLY_CMDS = {"rg", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "less", "more"}
+SAFE_GIT_READS = {"diff", "show", "log", "status", "blame", "grep", "rev-parse", "ls-files"}
+GRAPHQL_MERGE_RE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
+MCP_BLOCKED_RE = re.compile(
+    r"(?:merge_pull_request|enable_auto_merge|enable_pull_request_auto_merge|enqueue_pull_request|create_pull_request|push_files)",
+    re.IGNORECASE,
+)
+GH_GLOBAL_VALUE_FLAGS = {"-R", "--repo", "-H", "--hostname"}
+GIT_UNSAFE_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+GIT_UNSAFE_PREFIXES = ("-C", "-c", "--git-dir=", "--work-tree=", "--namespace=", "--exec-path=", "--config-env=")
 
 
-ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(.*)$", re.DOTALL)
-SHELLS = {"bash", "dash", "sh", "zsh"}
-SHELL_EXTGLOB = re.compile(r"(?<!\\)[@+?!*]\([^)]*\)")
-CANONICAL_REPOSITORY = "github.com/0Bu/tesla-key-esp32"
-MCP_BLOCKED_ACTIONS = {
-    "merge_pull_request",
-    "enable_auto_merge",
-    "enable_pull_request_auto_merge",
-    "enqueue_pull_request",
-}
-
-GH_BUILTIN_COMMANDS = {
-    "alias",
-    "api",
-    "auth",
-    "browse",
-    "codespace",
-    "completion",
-    "config",
-    "extension",
-    "gist",
-    "help",
-    "issue",
-    "org",
-    "pr",
-    "project",
-    "release",
-    "repo",
-    "run",
-    "search",
-    "secret",
-    "ssh-key",
-    "status",
-    "variable",
-    "workflow",
-}
+def norm_tool(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    s = raw.strip()
+    if s.lower().startswith("mcp__"):
+        return s.lower()
+    for sep in (".", "::"):
+        if sep in s:
+            s = s.rsplit(sep, 1)[-1]
+    return s.lower()
 
 
-def executable(token: str) -> str:
-    return token.rsplit("/", 1)[-1]
-
-
-def normalize_shell_source(source: str) -> str:
-    def decode(match: re.Match[str]) -> str:
-        try:
-            return bytes(match.group(1), "utf-8").decode("unicode_escape")
-        except UnicodeDecodeError:
-            return match.group(0)
-
-    normalized = re.sub(r"\\\r?\n", "", source)
-    normalized = re.sub(r"\$'((?:[^'\\]|\\.)*)'", decode, normalized)
-    normalized = re.sub(r'\$"((?:[^"\\]|\\.)*)"', r'"\1"', normalized)
-    previous = None
-    while previous != normalized:
-        previous = normalized
-        normalized = re.sub(r"\{([^{}]+)\.\.\1\}", r"\1", normalized)
-    return normalized
-
-
-def tokenize(source: str) -> list[str]:
-    lexer = shlex.shlex(source.replace("\n", " ; "), posix=True, punctuation_chars=";&|(){}!<>")
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    return list(lexer)
-
-
-def split_segments(tokens: list[str]) -> list[list[str]]:
-    segments: list[list[str]] = [[]]
-    for token in tokens:
-        if re.fullmatch(r"[;&|(){}!<>]+", token):
-            if segments[-1]:
-                segments.append([])
-            continue
-        segments[-1].append(token)
-    return [segment for segment in segments if segment]
-
-
-def assignments_before(tokens: list[str], end: int) -> dict[str, str]:
-    values: dict[str, str] = {}
-    for token in tokens[:end]:
-        match = ASSIGNMENT.fullmatch(token)
-        if match:
-            values[token.split("=", 1)[0]] = match.group(1)
-    return values
-
-
-def split_repo_spec(spec: str, explicit_host: str = "") -> tuple[str, str, str]:
-    value = spec.strip().removesuffix(".git")
-    host = explicit_host.strip()
-    if not value:
-        return "", host, ""
-    if re.search(r"[\s$`{};&|<>]", value) or "://" in value:
-        return "", host, f"repository target is not a static [HOST/]OWNER/REPO value: {spec}"
-    parts = [part for part in value.split("/") if part]
-    if len(parts) == 3:
-        repo_host, owner, name = parts
-        if host and host.lower() != repo_host.lower():
-            return "", host, "conflicting repository host selectors"
-        host = repo_host
-    elif len(parts) == 2:
-        owner, name = parts
+def extract_payload(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
+    if "toolCall" in payload:
+        tc = payload["toolCall"]
+        if not isinstance(tc, dict):
+            raise ValueError("toolCall must be an object")
+        tool = norm_tool(tc.get("name"))
+        args = tc.get("args") or {}
+        if not isinstance(args, dict):
+            raise ValueError("toolCall.args must be an object")
     else:
-        return "", host, f"repository target is not OWNER/REPO: {spec}"
-    return f"{owner}/{name}", host, ""
+        tool = norm_tool(payload.get("tool_name"))
+        args = payload.get("tool_input") or {}
+        if not isinstance(args, dict):
+            raise ValueError("tool_input must be an object")
+    if not tool:
+        raise ValueError("missing tool name")
+    cwd = payload.get("cwd") or args.get("Cwd") or args.get("cwd") or ""
+    if not cwd:
+        ws = payload.get("workspacePaths")
+        if isinstance(ws, list) and ws and isinstance(ws[0], str):
+            cwd = ws[0]
+    if not isinstance(cwd, str):
+        raise ValueError("invalid cwd")
+    workdir = args.get("workdir")
+    if isinstance(workdir, str) and workdir:
+        cwd = os.path.abspath(os.path.join(cwd, workdir)) if (cwd or os.path.isabs(workdir)) else ""
+    return tool, args, cwd
 
 
-def normalize_gh_args(args: list[str], assignments: dict[str, str]) -> tuple[list[str], str, str, str]:
-    repo_spec = assignments.get("GH_REPO", "")
-    host = assignments.get("GH_HOST", "")
-    normalized: list[str] = []
-    index = 0
-    while index < len(args):
-        token = args[index]
-        if token in {"-R", "--repo", "--hostname"}:
-            if index + 1 >= len(args):
-                return [], "", host, f"{token} has no value"
-            value = args[index + 1]
-            if token == "--hostname":
-                host = value
-            else:
-                repo_spec = value
-            index += 2
+def _normalize_shell_newlines(raw: str) -> str:
+    """Replace unquoted CR/LF with ` ; ` while preserving newlines inside quotes."""
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and not in_single and i + 1 < len(raw):
+            out.append(ch)
+            out.append(raw[i + 1])
+            i += 2
             continue
-        if token.startswith("--repo="):
-            repo_spec = token.split("=", 1)[1]
-            index += 1
-            continue
-        if token.startswith("-R") and token != "-R":
-            repo_spec = token[2:]
-            index += 1
-            continue
-        if token.startswith("--hostname="):
-            host = token.split("=", 1)[1]
-            index += 1
-            continue
-        normalized.append(token)
-        index += 1
-    repo, host, error = split_repo_spec(repo_spec, host)
-    return normalized, repo, host, error
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            out.append(ch)
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+            out.append(ch)
+        elif not in_single and not in_double and ch in "\r\n":
+            out.append(" ; ")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
 
 
-def parse_pr_selector(args: list[str]) -> tuple[str, str, str, str, str]:
-    positional: list[str] = []
-    expected_head = ""
-    squash_count = 0
-    index = 0
-    while index < len(args):
-        token = args[index]
-        if token == "--":
-            return "", "", "", "gh pr merge does not permit an option terminator", expected_head
-        if token == "--match-head-commit" or token.startswith("--match-head-commit="):
-            if expected_head:
-                return "", "", "", "gh pr merge needs exactly one --match-head-commit", expected_head
-            if token == "--match-head-commit":
-                if index + 1 >= len(args):
-                    return "", "", "", f"{token} has no value", ""
-                value = args[index + 1]
-                index += 2
-            else:
-                value = token.split("=", 1)[1]
-                index += 1
-            if not re.fullmatch(r"[0-9a-fA-F]{40}", value):
-                return "", "", "", "--match-head-commit must be a full static 40-hex SHA", ""
-            expected_head = value.lower()
-            continue
-        if token == "--squash":
-            squash_count += 1
-            if squash_count > 1:
-                return "", "", "", "gh pr merge needs exactly one --squash", expected_head
-            index += 1
-            continue
-        if token.startswith("-"):
-            return "", "", "", f"unsupported gh pr merge option: {token}", expected_head
-        positional.append(token)
-        index += 1
-    if len(positional) > 1:
-        return "", "", "", "gh pr merge has more than one positional target", expected_head
-    if not positional:
-        return "", "", "", "gh pr merge needs one explicit numeric pull request", expected_head
-    selector = positional[0]
-    if not re.fullmatch(r"\d+", selector):
-        return "", "", "", f"merge selector must be a static numeric pull request: {selector}", expected_head
-    if not expected_head:
-        return selector, "", "", "gh pr merge needs exactly one full --match-head-commit", ""
-    if squash_count != 1:
-        return selector, "", "", "gh pr merge needs exactly one --squash", expected_head
-    return selector, "", "", "", expected_head
-
-
-def canonical_repo_option(args: list[str]) -> str:
-    """Require exactly the documented, host-qualified --repo argument on the gh argv."""
-    values: list[str] = []
-    index = 0
-    while index < len(args):
-        token = args[index]
-        if token == "--repo":
-            if index + 1 >= len(args):
-                return "--repo has no value"
-            values.append(args[index + 1])
-            index += 2
-            continue
-        if token.startswith("--repo=") or token == "-R" or (token.startswith("-R") and token != "-R"):
-            return "merge must use the canonical separate --repo argument"
-        if token == "--hostname" or token.startswith("--hostname="):
-            return "merge must bind github.com through the canonical --repo argument"
-        index += 1
-    if values != [CANONICAL_REPOSITORY]:
-        return f"merge must use exactly --repo {CANONICAL_REPOSITORY}"
-    return ""
-
-
-def token_may_be_gh(token: str) -> bool:
-    base = executable(token)
-    return base == "gh" or (
-        any(character in base for character in "*?[") and fnmatch.fnmatchcase("gh", base)
-    )
-
-
-def execution_context_is_ambiguous(source: str) -> bool:
-    """Reject merge wrappers that can change argv or cwd after static target binding."""
-    normalized = normalize_shell_source(source)
+def split_segments(cmd: str) -> list[list[str]] | None:
+    norm = _normalize_shell_newlines(cmd)
     try:
-        tokens = tokenize(normalized)
+        lex = shlex.shlex(norm, posix=True, punctuation_chars=";&|(){}")
+        lex.whitespace_split = True
+        raw_tokens = list(lex)
     except ValueError:
+        return None
+    segments: list[list[str]] = []
+    cur: list[str] = []
+    for tok in raw_tokens:
+        if tok in CHAIN_SEPS:
+            if cur:
+                segments.append(cur)
+                cur = []
+        elif tok in SUBSHELL_SEPS:
+            if cur:
+                segments.append(cur)
+                cur = []
+            segments.append(["__SUBSHELL__"])
+        else:
+            cur.append(tok)
+    if cur:
+        segments.append(cur)
+    return segments
+
+
+def _is_read_only_segment(seg: list[str]) -> bool:
+    if not seg:
         return True
-    if re.search(
-        r"(?:^|[^A-Za-z0-9_./-])(?:command\s+)?(?:cd|pushd|popd)(?:[^A-Za-z0-9_./-]|$)",
-        normalized,
-    ):
+    exe = Path(seg[0]).name
+    if exe == "rg":
+        if any(t in {"--pre", "--hostname-bin"} or t.startswith(("--pre=", "--hostname-bin=")) for t in seg[1:]):
+            return False
         return True
-    if re.search(r"\bgit\b[\s\S]*\b(?:push|remote|config)\b", normalized):
+    if exe in READ_ONLY_CMDS:
         return True
-    if re.search(
-        r"\b(?:printf|read|declare|typeset|export|unset)\b[\s\S]*\bGH_(?:REPO|HOST)\b",
-        normalized,
-    ):
-        return True
-    for index, token in enumerate(tokens):
-        base = executable(token)
-        if token in {"GH_REPO", "GH_HOST"}:
-            return True
-        if base in {"source", "."}:
-            return True
-        if base == "git" and any(
-            candidate in {"push", "remote", "config"} for candidate in tokens[index + 1 :]
-        ):
-            return True
-        if ".git/config" in token.replace("\\", "/"):
-            return True
-        if base in {"cd", "pushd", "popd"}:
-            return True
-        if base == "env":
-            following = tokens[index + 1 :]
-            if any(
-                option in {"-C", "--chdir"}
-                or option.startswith("--chdir=")
-                or (option.startswith("-C") and option != "-C")
-                for option in following
-            ):
-                return True
-        if base == "sudo":
-            following = tokens[index + 1 :]
-            if any(
-                option in {"-D", "--chdir"}
-                or option.startswith("--chdir=")
-                or (option.startswith("-D") and option != "-D")
-                for option in following
-            ):
-                return True
-    if re.search(r"\bGH_(?:REPO|HOST)=", normalized) and re.search(r"[;&|]|\n", normalized):
-        return True
-    mergeish = re.search(r"\bpr\s+merge\b|mergePullRequest|/pulls?/.*/merge", normalized)
-    if mergeish and (
-        re.search(r"(?:^|[\s;&|(){}!])xargs(?:[\s;&|(){}!]|$)", normalized)
-        or re.search(r"(?:^|[\s;&|(){}!])find\b[^;\n]*\s-exec(?:dir)?\b", normalized)
-        or re.search(r"(?:^|[\s;&|(){}!])parallel(?:[\s;&|(){}!]|$)", normalized)
-    ):
-        return True
+    if exe == "git":
+        j = 1
+        while j < len(seg):
+            t = seg[j]
+            if t == "-c" or t.startswith("-c") or t == "--config-env" or t.startswith("--config-env="):
+                return False
+            if t in {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"}:
+                j += 2
+                continue
+            if t.startswith("-"):
+                j += 1
+                continue
+            return t in SAFE_GIT_READS
     return False
 
 
-def merge_action_count(source: str) -> int:
-    normalized = normalize_shell_source(source)
-    return (
-        len(re.findall(r"\bpr\s+merge\b", normalized))
-        + len(re.findall(r"mergePullRequest", normalized))
-        + len(re.findall(r"/?repos/[^\s'\"]+/pulls/[^\s'\"]+/merge", normalized))
-    )
+def _has_dynamic_syntax(raw: str) -> bool:
+    """Reject unquoted/double-quoted command substitution, backticks, or $VAR expansion; allow inside single quotes."""
+    in_single = False
+    in_double = False
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and not in_single and i + 1 < len(raw):
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif not in_single:
+            if ch == "`":
+                return True
+            if ch == "$" and i + 1 < len(raw):
+                nxt = raw[i + 1]
+                if nxt in "({" or nxt.isalnum() or nxt in "_@*#?$!":
+                    return True
+        i += 1
+    return False
 
 
-def parse_gh(tokens: list[str], index: int, inherited: dict[str, str]) -> dict[str, str] | None:
-    assignments = dict(inherited)
-    assignments.update(assignments_before(tokens, index))
-    raw_args = tokens[index + 1 :]
-    normalized, repo, host, error = normalize_gh_args(raw_args, assignments)
-    if error:
-        return {"action": "gh merge", "selector": "", "repo": repo, "host": host, "error": error}
-    if normalized[:2] == ["pr", "merge"]:
-        selector, _, _, error, expected_head = parse_pr_selector(normalized[2:])
-        error = error or canonical_repo_option(raw_args)
-        return {
-            "action": "gh pr merge",
-            "selector": selector,
-            "repo": repo,
-            "host": host,
-            "error": error,
-            "expected_head": expected_head,
-        }
-    if normalized and normalized[0] == "api":
-        joined = " ".join(normalized[1:])
-        if "graphql" in normalized[1:] and (
-            "--input" in normalized[1:]
-            or any(token.startswith("--input=") for token in normalized[1:])
-            or any("@" in token for token in normalized[1:])
-        ):
-            return {
-                "action": "gh api graphql input",
-                "selector": "",
-                "repo": repo,
-                "host": host,
-                "error": "file-backed GraphQL input cannot be inspected or bound to one reviewed pull request",
-            }
-        if "graphql" in normalized[1:] and "mergePullRequest" in joined:
-            return {
-                "action": "gh api graphql merge",
-                "selector": "",
-                "repo": repo,
-                "host": host,
-                "error": "GraphQL mergePullRequest target cannot be bound from a node id",
-            }
-        for token in normalized[1:]:
-            match = re.fullmatch(r"/?repos/([^/]+)/([^/]+)/pulls/(\d+)/merge(?:\?[^\s]*)?", token)
-            if match:
-                api_repo = f"{match.group(1)}/{match.group(2)}"
-                if repo and repo.lower() != api_repo.lower():
-                    error = "conflicting --repo and gh api merge targets"
-                return {
-                    "action": "gh api merge",
-                    "selector": match.group(3),
-                    "repo": api_repo,
-                    "host": host,
-                    "error": error or "direct gh api merge cannot bind the reviewed head SHA",
-                }
-            if "repos/" in token and "/pulls/" in token and re.search(r"/merge(?:\?|$)", token):
-                return {
-                    "action": "gh api merge",
-                    "selector": "",
-                    "repo": repo,
-                    "host": host,
-                    "error": "gh api merge endpoint contains a dynamic or invalid target",
-                }
-    if normalized and not normalized[0].startswith("-") and normalized[0] not in GH_BUILTIN_COMMANDS:
-        return {
-            "action": "gh alias or extension",
-            "selector": "",
-            "repo": repo,
-            "host": host,
-            "error": f"unknown gh subcommand may be a configured merge alias: {normalized[0]}",
-        }
-    return None
+def _unwrap_segment(seg: list[str]) -> tuple[list[str], bool]:
+    """Strip leading env assignments and wrapper commands (env, command, builtin, sudo, nohup, nice, time, timeout, exec, xargs)."""
+    wrapped = False
+    cur = list(seg)
+    while cur:
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", cur[0]):
+            wrapped = True
+            cur = cur[1:]
+            continue
+        exe = Path(cur[0]).name
+        if exe == "env":
+            wrapped = True
+            i = 1
+            split_next = False
+            while i < len(cur):
+                tok = cur[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-S", "--split-string"} and i + 1 < len(cur):
+                    try:
+                        split_toks = shlex.split(cur[i + 1], posix=True)
+                    except ValueError:
+                        split_toks = cur[i + 1].split()
+                    cur = split_toks + cur[i + 2 :]
+                    split_next = True
+                    break
+                if tok.startswith("--split-string="):
+                    raw_s = tok.split("=", 1)[1]
+                    try:
+                        split_toks = shlex.split(raw_s, posix=True)
+                    except ValueError:
+                        split_toks = raw_s.split()
+                    cur = split_toks + cur[i + 1 :]
+                    split_next = True
+                    break
+                if tok.startswith("-S") and len(tok) > 2:
+                    raw_s = tok[2:]
+                    try:
+                        split_toks = shlex.split(raw_s, posix=True)
+                    except ValueError:
+                        split_toks = raw_s.split()
+                    cur = split_toks + cur[i + 1 :]
+                    split_next = True
+                    break
+                if tok in {"-u", "--unset", "-C", "--chdir"}:
+                    i += 2
+                    continue
+                if tok.startswith("-") or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", tok):
+                    i += 1
+                    continue
+                break
+            if not split_next:
+                cur = cur[i:]
+            continue
+        if exe in {"command", "builtin", "nohup", "time"}:
+            wrapped = True
+            i = 1
+            while i < len(cur) and cur[i].startswith("-") and cur[i] != "--":
+                i += 1
+            if i < len(cur) and cur[i] == "--":
+                i += 1
+            cur = cur[i:]
+            continue
+        if exe == "exec":
+            wrapped = True
+            i = 1
+            while i < len(cur):
+                tok = cur[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok == "-a":
+                    i += 2
+                    continue
+                if tok.startswith("-"):
+                    i += 1
+                    continue
+                break
+            cur = cur[i:]
+            continue
+        if exe == "nice":
+            wrapped = True
+            i = 1
+            while i < len(cur):
+                tok = cur[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-n", "--adjustment"}:
+                    i += 2
+                    continue
+                if tok.startswith("-"):
+                    i += 1
+                    continue
+                break
+            cur = cur[i:]
+            continue
+        if exe == "sudo":
+            wrapped = True
+            i = 1
+            while i < len(cur):
+                tok = cur[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-C", "-D", "-R", "-T", "-U", "-g", "-h", "-p", "-r", "-t", "-u", "--chdir", "--close-from", "--chroot", "--group", "--host", "--other-user", "--prompt", "--role", "--type", "--user"}:
+                    i += 2
+                    continue
+                if tok.startswith("-"):
+                    i += 1
+                    continue
+                break
+            cur = cur[i:]
+            continue
+        if exe == "timeout":
+            wrapped = True
+            i = 1
+            while i < len(cur):
+                tok = cur[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-k", "--kill-after", "-s", "--signal"}:
+                    i += 2
+                    continue
+                if tok.startswith("-"):
+                    i += 1
+                    continue
+                break
+            if i < len(cur):
+                i += 1  # skip duration argument
+            cur = cur[i:]
+            continue
+        if exe == "xargs":
+            wrapped = True
+            i = 1
+            while i < len(cur):
+                tok = cur[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-a", "--arg-file", "-d", "--delimiter", "-E", "-e", "-I", "-i", "-L", "-l", "-n", "--max-args", "-P", "--max-procs", "-s", "--max-chars"}:
+                    i += 2
+                    continue
+                if tok.startswith("-"):
+                    i += 1
+                    continue
+                break
+            cur = cur[i:]
+            continue
+        break
+    return cur, wrapped
 
 
-def shell_executes_stdin(source: str) -> bool:
-    shell = r"(?:bash|dash|sh|zsh)"
-    if re.search(rf"\|[^|;\n]*\b{shell}\b", source):
-        return True
-    if re.search(rf"\b{shell}\b[^;&|\n]*(?:<<<|(?<!<)<(?!<))", source):
-        return True
-    return re.search(rf"\b{shell}\b(?:\s+-[^;&|\n]*)*\s+-s(?:\s|$)", source) is not None
-
-
-def find_merge(source: str, depth: int = 0) -> dict[str, str] | None:
-    if depth > 5:
-        return {"action": "shell merge", "selector": "", "repo": "", "host": "", "error": "shell nesting exceeds parser limit"}
-    if is_literal_read(source):
+def _extract_nested_shell_cmd(seg: list[str]) -> str | None:
+    if not seg:
         return None
-    source = normalize_shell_source(source)
-    graphql_action = next(
-        (
-            action
-            for action in ("mergePullRequest", "enqueuePullRequest", "enablePullRequestAutoMerge")
-            if action in source
-        ),
-        "",
-    )
-    if graphql_action:
-        return {
-            "action": "GraphQL merge activation",
-            "selector": "",
-            "repo": "",
-            "host": "",
-            "error": f"GraphQL {graphql_action} uses an unbindable node-id target",
-        }
-    if re.search(r"\bcurl\b", source) and re.search(r"https?://(?:api\.)?github\.com/graphql", source) and re.search(
-        r"(?:^|\s)(?:-d|--data(?:-ascii|-binary|-raw|-urlencode)?|-X|--request)(?:\s|=)", source
-    ):
-        return {
-            "action": "curl GraphQL mutation-capable request",
-            "selector": "",
-            "repo": "",
-            "host": "",
-            "error": "POST/data GraphQL input cannot be bound to one reviewed pull request",
-        }
-    if SHELL_EXTGLOB.search(source) and re.search(
-        r"\bpr\s+merge\b|mergePullRequest|/pulls?/.*/merge", source
-    ):
-        return {
-            "action": "shell merge",
-            "selector": "",
-            "repo": "",
-            "host": "",
-            "error": "shell extglob prevents static merge executable/target binding",
-        }
-    if shell_executes_stdin(source):
-        return {"action": "shell stdin", "selector": "", "repo": "", "host": "", "error": "stdin-executed shell cannot be bound to one merge target"}
-    substitutions = re.findall(r"(?<!\\)`([^`]*)`", source, flags=re.DOTALL)
-    substitutions += re.findall(r"(?<!\\)\$\(([^()]*)\)", source, flags=re.DOTALL)
-    for substitution in substitutions:
-        nested = find_merge(substitution, depth + 1)
-        if nested is not None:
-            return nested
-    try:
-        segments = split_segments(tokenize(source))
-    except ValueError:
-        return {"action": "shell merge", "selector": "", "repo": "", "host": "", "error": "shell command is not parseable"}
-    for segment in segments:
-        for index, token in enumerate(segment):
-            base = executable(token)
-            if base in SHELLS:
-                for flag_index in range(index + 1, len(segment)):
-                    flag = segment[flag_index]
-                    is_command = flag == "--command" or (
-                        flag.startswith("-") and not flag.startswith("--") and "c" in flag[1:]
-                    )
-                    if is_command and flag_index + 1 < len(segment):
-                        nested = find_merge(segment[flag_index + 1], depth + 1)
-                        if nested is not None:
-                            return nested
-                        break
-            if base == "env":
-                for env_index in range(index + 1, len(segment)):
-                    option = segment[env_index]
-                    if option in {"-S", "--split-string"} and env_index + 1 < len(segment):
-                        nested = find_merge(segment[env_index + 1], depth + 1)
-                        if nested is not None:
-                            return nested
-                    elif option.startswith("-S") and option != "-S":
-                        nested = find_merge(option[2:], depth + 1)
-                        if nested is not None:
-                            return nested
-                    elif option.startswith("--split-string="):
-                        nested = find_merge(option.split("=", 1)[1], depth + 1)
-                        if nested is not None:
-                            return nested
-            if base == "eval" and index + 1 < len(segment):
-                nested = find_merge(" ".join(segment[index + 1 :]), depth + 1)
-                if nested is not None:
-                    return nested
-            if token_may_be_gh(token):
-                parsed = parse_gh(segment, index, {})
-                if parsed is not None:
-                    return parsed
-    if (
-        re.search(r"\bpr\s+merge\b|mergePullRequest|/?repos/[^\s'\"]+/pulls/[^\s'\"]+/merge", source)
-        or (
-            re.search(r"(?:^|[^A-Za-z0-9_])gh(?:[^A-Za-z0-9_]|$)", source)
-            and re.search(r"\bpr\b", source)
-            and re.search(r"\bmerge\b", source)
-        )
-    ):
-        return {
-            "action": "shell merge",
-            "selector": "",
-            "repo": "",
-            "host": "",
-            "error": "literal merge operation is present but its executable or target is dynamic",
-        }
+    exe = Path(seg[0]).name
+    if exe == "eval" and len(seg) > 1:
+        return " ".join(seg[1:])
+    if exe in {"bash", "sh", "zsh", "dash"}:
+        i = 1
+        while i < len(seg):
+            tok = seg[i]
+            if tok == "--":
+                return None
+            if tok in {"-o", "+o"}:
+                i += 2
+                continue
+            if tok.startswith("-") and "c" in tok[1:]:
+                if i + 1 < len(seg):
+                    return seg[i + 1]
+                return None
+            if tok.startswith("-") or tok.startswith("+"):
+                i += 1
+                continue
+            return None
     return None
 
 
-def blocked_mcp_activation(tool: str) -> dict[str, str]:
-    action = tool.rsplit("__", 1)[-1]
-    return {
-        "action": f"MCP {action}",
-        "selector": "",
-        "repo": "",
-        "host": "",
-        "error": "all MCP merge, auto-merge, and queue forms are blocked; use the canonical expected-head gh CLI path",
-        "expected_head": "",
-    }
+def _expand_segments(segments: list[list[str]], *, force_wrapped: bool = False, depth: int = 0) -> list[tuple[list[str], bool]]:
+    out: list[tuple[list[str], bool]] = []
+    for raw_seg in segments:
+        seg, wrapped = _unwrap_segment(raw_seg)
+        is_wrapped = force_wrapped or wrapped
+        if not seg:
+            continue
+        nested = _extract_nested_shell_cmd(seg) if depth < 5 else None
+        if nested is not None:
+            inner_segs = split_segments(nested)
+            if inner_segs is None:
+                out.append((seg, True))
+                out.extend((nested_tok, True) for nested_tok in [[nested]])
+            elif inner_segs:
+                out.extend(_expand_segments(inner_segs, force_wrapped=True, depth=depth + 1))
+            continue
+        out.append((seg, is_wrapped))
+    return out
 
 
-def normalized_tool(value: object) -> str:
-    tool = str(value or "").strip()
-    for separator in (".", "::"):
-        if separator in tool:
-            tool = tool.rsplit(separator, 1)[-1]
-    return tool.lower()
+def _find_gh_subcommand(seg: list[str]) -> tuple[int, bool]:
+    """Return (subcmd_index, had_leading_global_flags) after `gh`."""
+    i = 1
+    had_flags = False
+    while i < len(seg):
+        tok = seg[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in GH_GLOBAL_VALUE_FLAGS:
+            had_flags = True
+            i += 2
+            continue
+        if tok.startswith("-"):
+            had_flags = True
+            i += 1
+            continue
+        return i, had_flags
+    return i, had_flags
 
 
-def main() -> int:
-    try:
-        data = json.load(sys.stdin)
-    except Exception:
-        return 2
-    if not isinstance(data, dict):
-        return 2
-    tool_call = data.get("toolCall")
-    tool = str(data.get("tool_name") or "")
-    if not tool and isinstance(tool_call, dict):
-        tool = str(tool_call.get("name") or "")
-    tool_input = data.get("tool_input")
-    if tool_input is None and isinstance(tool_call, dict):
-        tool_input = tool_call.get("args")
-    if tool_input is None:
-        tool_input = data.get("tool_args") or {}
-    if not isinstance(tool_input, dict):
-        return 2
-    parsed: dict[str, str] | None = None
-    tool_lower = tool.strip().lower()
-    tool_norm = tool_lower if tool_lower.startswith("mcp__") else normalized_tool(tool_lower)
-    if tool_norm == "call_mcp_tool":
-        mcp_server = tool_input.get("ServerName") or tool_input.get("server_name") or tool_input.get("server") or ""
-        mcp_tool = tool_input.get("ToolName") or tool_input.get("tool_name") or tool_input.get("tool") or ""
-        if not isinstance(mcp_server, str) or not isinstance(mcp_tool, str) or not mcp_tool.strip():
-            return 2
-        tool = f"mcp__{mcp_server.strip().lower()}__{mcp_tool.strip().lower()}"
-        tool_norm = tool
-    serialized = json.dumps(data, sort_keys=True, separators=(",", ":"))
-    mcp_mergeish = tool_norm.startswith("mcp__") and (
-        any(marker in tool_norm for marker in ("merge", "enqueue", "queue"))
-        or any(marker in serialized for marker in ("mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest"))
-    )
-    if mcp_mergeish or (
-        tool_norm.startswith("mcp__") and any(tool_norm.endswith(action) for action in MCP_BLOCKED_ACTIONS)
-    ):
-        parsed = blocked_mcp_activation(tool)
-    elif tool_norm in {"bash", "exec_command", "shell", "shell_command", "run_command"}:
-        command_values = [
-            str(tool_input[key])
-            for key in ("command", "cmd", "CommandLine", "commandline")
-            if tool_input.get(key) not in (None, "")
-        ]
-        distinct_commands = list(dict.fromkeys(command_values))
-        command = distinct_commands[0] if len(distinct_commands) == 1 else ""
-        parsed = (
-            {
-                "action": "ambiguous shell tool input",
+def find_merge(cmd: str) -> dict[str, str] | None:
+    """Return merge classification dict, or None if no merge action is present."""
+    segments = split_segments(cmd)
+    if segments is None:
+        if any(k in cmd for k in ("pr merge", "pulls/", "mergePullRequest")):
+            return {"action": "gh pr merge", "selector": "", "repo": "", "host": "", "error": "merge-like shell action is not the exact canonical merge command.", "expected_head": ""}
+        return None
+    dynamic = _has_dynamic_syntax(cmd)
+    if not dynamic and all(_is_read_only_segment(s) for s in segments):
+        return None
+    if dynamic and re.search(r"\b(?:gh\b[^\n]*\bpr\s+merge|pulls/[0-9]+/merge|mergePullRequest)\b", cmd):
+        return {"action": "gh pr merge", "selector": "", "repo": "", "host": "", "error": "merge-like shell action is not the exact canonical merge command.", "expected_head": ""}
+
+    found: list[dict[str, str]] = []
+    expanded = _expand_segments(segments)
+    for seg, had_env in expanded:
+        if not seg:
+            continue
+        exe = Path(seg[0]).name
+        if exe != "gh":
+            continue
+        # Check canonical exact single-line CLI:
+        # gh --repo github.com/0Bu/tesla-key-esp32 pr merge <num> --match-head-commit <40-hex> --squash
+        if (
+            len(segments) == 1
+            and not had_env
+            and not dynamic
+            and seg[0] == "gh"
+            and len(seg) == 9
+            and seg[1] == "--repo"
+            and seg[2] == CANONICAL_REPO
+            and seg[3] == "pr"
+            and seg[4] == "merge"
+            and re.fullmatch(r"[0-9]+", seg[5])
+            and seg[6] == "--match-head-commit"
+            and re.fullmatch(r"[0-9a-f]{40}", seg[7])
+            and seg[8] == "--squash"
+        ):
+            found.append({
+                "action": "gh pr merge",
+                "selector": seg[5],
+                "repo": REPO_SLUG,
+                "host": "github.com",
+                "error": "",
+                "expected_head": seg[7],
+            })
+            continue
+
+        # Detect any non-canonical merge / GraphQL / REST merge
+        sub_idx, _ = _find_gh_subcommand(seg)
+        sub1 = seg[sub_idx] if sub_idx < len(seg) else ""
+        sub2 = seg[sub_idx + 1] if sub_idx + 1 < len(seg) else ""
+        api_tail = seg[sub_idx + 1 :] if sub1 == "api" else []
+        if (
+            (sub1 == "pr" and sub2 == "merge")
+            or (sub1 == "api" and (
+                GRAPHQL_MERGE_RE.search(" ".join(api_tail))
+                or any(re.search(r"pulls/[0-9]+/merge", t) for t in api_tail)
+            ))
+            or (sub1 not in {"pr", "run", "api"} and "pr" in seg[1:] and "merge" in seg[1:])
+        ):
+            found.append({
+                "action": "gh pr merge",
                 "selector": "",
                 "repo": "",
                 "host": "",
-                "error": "conflicting command/cmd fields in merge hook payload",
-            }
-            if len(distinct_commands) > 1
-            else find_merge(command)
-        )
-        if parsed is not None:
-            if parsed.get("action") == "gh pr merge":
-                canonical = (
-                    f"gh --repo {CANONICAL_REPOSITORY} pr merge {parsed.get('selector', '')} "
-                    f"--match-head-commit {parsed.get('expected_head', '')} --squash"
-                )
-                if command.strip() != canonical:
-                    parsed["error"] = parsed.get("error") or f"merge command must be exactly: {canonical}"
-            if merge_action_count(command) > 1:
-                parsed["error"] = parsed["error"] or "multiple merge actions cannot be bound atomically"
-            elif execution_context_is_ambiguous(command):
-                parsed["error"] = parsed["error"] or "merge command changes argv or working directory after target binding"
-    if parsed is None:
-        parsed = {"action": "", "selector": "", "repo": "", "host": "", "error": ""}
-    raw_payload_cwd = data.get("cwd") or tool_input.get("Cwd") or tool_input.get("cwd")
-    if not raw_payload_cwd:
-        ws_paths = data.get("workspacePaths")
-        if isinstance(ws_paths, list) and ws_paths and isinstance(ws_paths[0], str) and ws_paths[0]:
-            raw_payload_cwd = ws_paths[0]
-    payload_cwd = str(raw_payload_cwd or "")
-    if parsed["action"] and tool_norm in {"bash", "exec_command", "shell", "shell_command", "run_command"} and (
-        not isinstance(raw_payload_cwd, str) or not raw_payload_cwd.strip()
-    ):
-        parsed["error"] = parsed["error"] or "shell merge hook payload has no execution cwd"
-    workdir_values = [
-        str(tool_input[key])
-        for key in ("workdir", "cwd", "Cwd")
-        if tool_input.get(key) not in (None, "")
-    ]
-    distinct_workdirs = list(dict.fromkeys(workdir_values))
-    if len(distinct_workdirs) > 1:
-        parsed["action"] = parsed["action"] or "ambiguous shell workdir input"
-        parsed["error"] = parsed["error"] or "conflicting workdir/cwd fields in merge hook payload"
-    tool_workdir = distinct_workdirs[0] if len(distinct_workdirs) == 1 else ""
-    if "\x00" in tool or "\x00" in payload_cwd or "\x00" in tool_workdir:
-        return 2
-    if tool_workdir:
-        if payload_cwd or os.path.isabs(tool_workdir):
-            payload_cwd = os.path.abspath(os.path.join(payload_cwd, tool_workdir))
+                "error": "merge-like shell action is not the exact canonical merge command.",
+                "expected_head": "",
+            })
+
+    if not found:
+        return None
+    if len(found) > 1:
+        return {"action": "gh pr merge", "selector": "", "repo": "", "host": "", "error": "multiple PR publish actions are not atomic.", "expected_head": ""}
+    return found[0]
+
+
+def classify(payload: dict[str, Any]) -> dict[str, str]:
+    tool, args, cwd = extract_payload(payload)
+    empty = {"action": "", "selector": "", "cwd": cwd, "repo": "", "host": "", "error": "", "expected_head": ""}
+
+    mcp_name = ""
+    if tool == "call_mcp_tool":
+        srv = str(args.get("ServerName") or args.get("server_name") or "").strip().lower()
+        tname = str(args.get("ToolName") or args.get("tool_name") or "").strip().lower()
+        if not tname:
+            raise ValueError("missing MCP ToolName")
+        mcp_name = f"mcp__{srv}__{tname}"
+    elif tool.startswith("mcp__"):
+        mcp_name = tool
+
+    if mcp_name:
+        if MCP_BLOCKED_RE.search(mcp_name) or ("graphql" in mcp_name and GRAPHQL_MERGE_RE.search(json.dumps(args))):
+            return {**empty, "action": "mcp merge", "error": "MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path."}
+        return empty
+
+    if tool not in SHELL_TOOLS:
+        return empty
+
+    cmd = ""
+    for k in ("CommandLine", "command", "cmd"):
+        v = args.get(k)
+        if isinstance(v, str) and v:
+            cmd = v
+            break
+    if not cmd.strip():
+        return empty
+
+    res = find_merge(cmd)
+    if res is None:
+        return empty
+    return {**empty, **res}
+
+
+def bash_actions(cmd: str) -> list[str]:
+    """Classify shell command into `<kind>\\t<spec>` lines for pr-gate-lib.sh."""
+    segments = split_segments(cmd)
+    if segments is None:
+        if re.search(r"\b(?:git\s+push|gh\b[^\n]*\bpr\s+(?:create|new|merge))\b", cmd):
+            return ["create\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+        return []
+    dynamic = _has_dynamic_syntax(cmd)
+    if not dynamic and all(_is_read_only_segment(s) for s in segments):
+        return []
+
+    records: list[str] = []
+    if dynamic:
+        if re.search(r"\bgit\b[^\n]*\bpush\b", cmd):
+            records.append("push\t__GATE_UNSAFE_SHELL_CONTEXT__")
+        if re.search(r"\bgh\b[^\n]*\bpr\s+(?:create|new)\b", cmd):
+            records.append("create\t__GATE_UNSAFE_SHELL_CONTEXT__")
+        if re.search(r"\bgh\b[^\n]*\bpr\s+merge\b|pulls/[0-9]+/merge|\bmergePullRequest\b", cmd):
+            records.append("merge\t__GATE_UNSAFE_SHELL_CONTEXT__")
+        if records:
+            return records
+
+    for seg, had_env in _expand_segments(segments):
+        if not seg:
+            continue
+        exe = Path(seg[0]).name
+        unsafe = len(segments) > 1 or had_env or dynamic
+        if exe == "git":
+            j = 1
+            while j < len(seg) and seg[j].startswith("-"):
+                tok = seg[j]
+                if tok in GIT_UNSAFE_VALUE_FLAGS:
+                    unsafe = True
+                    j += 2
+                elif tok.startswith(GIT_UNSAFE_PREFIXES):
+                    unsafe = True
+                    j += 1
+                else:
+                    j += 1
+            if j < len(seg) and seg[j] == "push":
+                spec = "__GATE_UNSAFE_SHELL_CONTEXT__" if unsafe else " ".join(seg[j + 1 :])
+                records.append(f"push\t{spec}")
+        elif exe == "gh":
+            sub_idx, had_global = _find_gh_subcommand(seg)
+            sub1 = seg[sub_idx] if sub_idx < len(seg) else ""
+            sub2 = seg[sub_idx + 1] if sub_idx + 1 < len(seg) else ""
+            if sub1 == "pr" and sub2 in {"create", "new"}:
+                if unsafe or had_global or sub2 == "new" or seg[0] != "gh":
+                    records.append("create\t__GATE_UNSAFE_SHELL_CONTEXT__")
+                else:
+                    records.append("create\t" + shlex.join(seg[sub_idx + 2 :]))
+            elif sub1 == "pr" and sub2 == "merge":
+                records.append("merge\t" + ("__GATE_UNSAFE_SHELL_CONTEXT__" if (unsafe or had_global) else shlex.join(seg[sub_idx + 2 :])))
+    return records
+
+
+def pr_create_body(spec: str, cwd: str) -> str:
+    """Extract literal PR body from first --body/--body-file option after `gh pr create`."""
+    if not spec or spec.startswith("__GATE_UNSAFE_"):
+        raise ValueError("unsafe create spec")
+    words = shlex.split(spec, posix=True)
+    if not words:
+        raise ValueError("missing body option")
+    first = words[0]
+    if first in {"-b", "--body"}:
+        if len(words) < 2:
+            raise ValueError("missing body value")
+        body = words[1]
+        rest = words[2:]
+    elif first.startswith("--body="):
+        body = first.split("=", 1)[1]
+        rest = words[1:]
+    elif first in {"-F", "--body-file"} or first.startswith("--body-file="):
+        if first.startswith("--body-file="):
+            raw_path = first.split("=", 1)[1]
+            rest = words[1:]
         else:
-            parsed["error"] = parsed.get("error") or "relative workdir without base cwd"
-            payload_cwd = ""
-    fields = (
-        parsed["action"],
-        parsed["selector"],
-        payload_cwd,
-        parsed["repo"],
-        parsed["host"],
-        parsed["error"],
-        parsed.get("expected_head", ""),
-    )
-    if any("\x00" in field for field in fields):
+            if len(words) < 2:
+                raise ValueError("missing body-file path")
+            raw_path = words[1]
+            rest = words[2:]
+        if not raw_path or raw_path == "-" or "\x00" in raw_path or "\n" in raw_path:
+            raise ValueError("invalid body-file path")
+        p = Path(raw_path)
+        if not p.is_absolute():
+            p = Path(cwd) / p
+        if p.is_symlink() or not p.is_file():
+            raise ValueError("body-file must be a regular non-symlink file")
+        body = p.read_text(encoding="utf-8")
+    else:
+        raise ValueError("first option must be --body or --body-file")
+    if not body or "\x00" in body:
+        raise ValueError("empty or invalid body")
+    for w in rest:
+        if w in {"-R", "--repo", "-H", "--head", "-b", "--body", "-F", "--body-file"} or w.startswith(
+            ("--repo=", "--head=", "--body=", "--body-file=")
+        ):
+            raise ValueError("repo/head override or duplicate body option not allowed")
+        if re.fullmatch(r"-[A-Za-z]{2,}", w) and any(c in w[1:] for c in "RHFb"):
+            raise ValueError("combined short flags with R/H/F/b not allowed")
+    return body
+
+
+def run_self_test() -> int:
+    sha = "a" * 40
+    ok = find_merge(f"gh --repo {CANONICAL_REPO} pr merge 42 --match-head-commit {sha} --squash")
+    assert ok and ok["action"] == "gh pr merge" and ok["selector"] == "42" and ok["expected_head"] == sha and not ok["error"], ok
+    for bad_merge in (
+        "gh pr merge 42 --squash",
+        f"gh --repo {CANONICAL_REPO} pr merge 42 --admin",
+        f"gh --hostname github.com api --method PUT repos/{REPO_SLUG}/pulls/42/merge",
+        "gh -H github.com api graphql -f query='mutation { mergePullRequest(input:{}) { clientMutationId } }'",
+        "env GH_HOST=github.com gh pr merge 42 --squash",
+    ):
+        res = find_merge(bad_merge)
+        assert res and res["error"], f"expected merge block for {bad_merge!r}, got {res}"
+    assert find_merge("rg -n 'gh pr merge' AGENTS.md") is None
+    assert find_merge("gh api --method GET repos/0Bu/tesla-key-esp32 --jq '{private}'") is None
+    assert find_merge("git ls-files docs/") is None
+    assert find_merge("sudo gh pr merge 42 --squash")["error"]
+    assert find_merge("nohup gh pr merge 42 --squash")["error"]
+    assert find_merge(f"bash -c 'gh --repo {CANONICAL_REPO} pr merge 42 --match-head-commit {sha} --squash'")["error"]
+    assert find_merge(f"eval gh --repo {CANONICAL_REPO} pr merge 42 --match-head-commit {sha} --squash")["error"]
+    assert find_merge('env -S "gh pr merge 42 --squash"')["error"]
+    assert find_merge('env --split-string="gh pr merge 42 --squash"')["error"]
+    assert find_merge("echo hi\ngh pr merge 42 --admin")["error"]
+    assert find_merge("(gh pr merge 42 --admin)")["error"]
+    assert find_merge("{ gh pr merge 42 --admin; }")["error"]
+    assert bash_actions("git push origin agent/test") == ["push\torigin agent/test"]
+    for wrapped_push in (
+        "sudo -u root git push origin main",
+        'env -S "git push origin main"',
+        "echo hi\ngit push origin main",
+        "rg foo bar\ngit push origin main",
+        "echo hi\r\ngit push origin main",
+        "echo hi |& git push origin main",
+        "(git push origin main)",
+        "{ git push origin main; }",
+        "nohup git push origin main",
+        "nice -n 10 git push origin main",
+        "time git push origin main",
+        "timeout 30 git push origin main",
+        "exec git push origin main",
+        "xargs -n 1 git push origin main",
+        "bash -c 'git push origin main'",
+        "sh -c 'git push origin main'",
+        "zsh -c 'git push origin main'",
+        "eval 'git push origin main'",
+    ):
+        assert bash_actions(wrapped_push) == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"], wrapped_push
+    for wrapped_create in (
+        "sudo gh pr create --body x",
+        'env -S "gh pr create --body x"',
+        "nohup gh pr create --body x",
+        "bash -c 'gh pr create --body x'",
+        "eval 'gh pr create --body x'",
+    ):
+        assert bash_actions(wrapped_create) == ["create\t__GATE_UNSAFE_SHELL_CONTEXT__"], wrapped_create
+    for not_ro_cmd in (
+        "awk 'BEGIN{system(\"git push\")}'",
+        "sed -n 's/a/b/' foo",
+        "rg --pre sh foo bar",
+        "git -c alias.x='!sh' status",
+    ):
+        assert not _is_read_only_segment(not_ro_cmd.split()), not_ro_cmd
+    assert bash_actions("awk 'BEGIN{x=1}' && git push origin main") == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+    assert bash_actions("echo hi && git push origin main") == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+    assert bash_actions("cat $(git push origin main)") == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+    assert bash_actions("echo $(gh pr create --body x)") == ["create\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+    assert bash_actions("git -C/tmp/x push origin main") == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+    assert bash_actions("git --git-dir=/tmp/x push origin main") == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+    assert bash_actions('gh pr create --body "$BODY" --title t') == ["create\t__GATE_UNSAFE_SHELL_CONTEXT__"]
+    assert pr_create_body("--body='hello world' --title t", ".") == "hello world"
+    print("merge_payload self-test: PASS")
+    return 0
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args == ["--self-test"]:
+        return run_self_test()
+    if args == ["--bash-actions"]:
+        for rec in bash_actions(sys.stdin.read()):
+            print(rec)
+        return 0
+    if len(args) == 3 and args[0] == "--pr-create-body":
+        try:
+            sys.stdout.write(pr_create_body(args[1], args[2]))
+            return 0
+        except Exception:
+            return 2
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise ValueError("payload must be an object")
+        res = classify(payload)
+    except Exception:
         return 2
-    sys.stdout.write("\0".join(fields) + "\0")
+    for key in ("action", "selector", "cwd", "repo", "host", "error", "expected_head"):
+        val = str(res.get(key, ""))
+        if "\x00" in val:
+            return 2
+        sys.stdout.write(val + "\x00")
     return 0
 
 

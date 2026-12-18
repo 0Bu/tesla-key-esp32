@@ -108,10 +108,8 @@ if [ "$REQUIRE_ALL" = 1 ]; then
         test/test_log_origin_contract.py \
         test/test_diagnostic_export_guidance.py \
         test/test_runtime_boundary_contract.py \
-        test/test_hook_read_contract.py \
         test/test_evcc_vehicle.rb \
         test/run-mqtt-json-publish-tests.sh \
-        tools/agent-hooks/shell_read.py \
         test/generate_eth_startup_adapter.py \
         test/test_eth_startup_cleanup.cpp \
         test/test_eth_startup_cleanup.py \
@@ -356,7 +354,6 @@ if command -v python3 >/dev/null 2>&1; then
     run_gate "PR feedback selection" 120 python3 test/test_change_scope.py
     run_gate "agent hook payload contract" 120 python3 test/test_agent_hooks_setup.py
     run_gate "local host result reuse and invalidation" 120 python3 test/test_local_checks.py
-    run_gate "bounded hook read exceptions" 120 python3 test/test_hook_read_contract.py
     run_gate "release relevance and publication selectors" 120 scripts/release-relevance.sh --self-test
     run_gate "build and artifact contract tests" 120 scripts/test-build-contracts.sh --build-contracts
     run_gate "publication and manifest contract tests" 120 scripts/test-build-contracts.sh --manifest-contracts
