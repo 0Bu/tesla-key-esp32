@@ -765,6 +765,7 @@ def validate(root: Path) -> None:
     for label, command in (
         ("Validate runner-neutral agent configuration", "./tools/agent-config/selftest.sh"),
         ("Validate repository syntax, links and workflow policy", "./scripts/repo-lint.sh"),
+        ("Test the PR-gate command matcher", "./scripts/test-pr-gates.sh"),
     ):
         matches = [(name, step) for name in ("logic-test", "logic-harness")
                    for step in host_model[name]["steps"] if step.get("run") == command]
@@ -1249,13 +1250,19 @@ def validate(root: Path) -> None:
     require(len(host_steps) == 3 and host_steps[1].get("if") == "matrix.suite == 'logic'"
             and host_steps[2].get("if") == "matrix.suite == 'protocol'"
             and all("continue-on-error" not in step for step in host_steps)
+            and "./tools/agent-config/selftest.sh" in host_steps[1].get("run", "")
             and "./scripts/run-mock-tests.sh --require-all" in host_steps[1].get("run", "")
             and "--profile" not in host_steps[1].get("run", "")
             and "./scripts/repo-lint.sh" in host_steps[1].get("run", "")
             and "./scripts/test-tesla-ble-harness.sh --require-all" in host_steps[2].get("run", "")
             and "./scripts/run-sanitizer-tests.sh --self-test" in host_steps[2].get("run", "")
-            and "./scripts/run-sanitizer-tests.sh\n" in host_steps[2].get("run", ""),
+            and "./scripts/run-sanitizer-tests.sh\n" in host_steps[2].get("run", "")
+            and "./scripts/test-pr-gates.sh" in host_steps[2].get("run", ""),
             "signed-pr-preview.yml full host acceptance commands must not be reduced")
+    for name in ("select-release-version.sh", "report-firmware-size.py", "check-dev-pages.py",
+                 "wait-pages-build.py", "generate-ota-changelog.py", "check-build-gate-contract.py"):
+        require(f"scripts/{name} --self-test" not in signed_text,
+                "signed-pr-preview.yml: shared self-tests belong only to run-mock-tests.sh --require-all")
     expected_needs = {
         "preview-version": ["validate"],
         "trusted-rebuild-target": ["validate", "preview-version"],
@@ -1905,6 +1912,8 @@ def self_test(root: Path) -> None:
          "run: ./scripts/repo-lint.sh || true\n", "preflight must run once in logic-harness"),
         ("agent-preflight-dropped", "build.yml", "run: ./tools/agent-config/selftest.sh\n",
          "run: true\n", "preflight must run once in logic-harness"),
+        ("pr-gates-preflight-dropped", "build.yml", "run: ./scripts/test-pr-gates.sh\n",
+         "run: true\n", "preflight must run once in logic-harness"),
         ("unprivileged-secret", "build.yml",
          "      contents: read\n    steps:\n",
          "      contents: read\n    env:\n      LEAK: ${{ secrets.OTA_SIGNING_KEY }}\n    steps:\n",
@@ -2232,6 +2241,12 @@ def self_test(root: Path) -> None:
         ("preview-trusted-dag", "signed-pr-preview.yml",
          "    needs: [validate, trusted-rebuild, trusted-host]\n",
          "    needs: validate\n", "validation and trusted rebuild"),
+        ("preview-agent-config-dropped", "signed-pr-preview.yml",
+         "          ./tools/agent-config/selftest.sh\n",
+         "          true\n", "full host acceptance commands must not be reduced"),
+        ("preview-pr-gates-dropped", "signed-pr-preview.yml",
+         "          ./scripts/test-pr-gates.sh\n",
+         "          true\n", "full host acceptance commands must not be reduced"),
         ("preview-untrusted-rebuild-artifact", "signed-pr-preview.yml",
          "      - name: Download trusted independent PR rebuild as data\n"
          "        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1\n"

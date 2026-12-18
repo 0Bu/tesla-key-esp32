@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "main/**, partitions.csv, sdkconfig.defaults*, CMakeLists.txt, scripts/*size*, scripts/*stack*, scripts/precheck-firmware.sh, scripts/check-local.sh"
+globs: "main/**, partitions.csv, sdkconfig.defaults*, CMakeLists.txt, cmake/admit-dependency-sources.cmake, dependencies.lock.*, esp-idf-toolchain.txt, patches/tesla-ble/**, scripts/*size*, scripts/*stack*, scripts/ci-build-all.sh, scripts/precheck-firmware.sh, scripts/check-local.sh"
 description: OTA slot 0x1f0000 size ceiling, firmware size/stack baseline ratchets, and four-target precheck gates.
 ---
 

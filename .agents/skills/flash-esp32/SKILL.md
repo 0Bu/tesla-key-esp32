@@ -3,13 +3,13 @@ name: flash-esp32
 description: Build local tesla-key-esp32 firmware with pinned Docker ESP-IDF or download a provenance-bound signed-pr-preview artifact, verify signing and bootloader compatibility, and perform an explicitly authorized app-only USB flash (preserving bootloader, partition table, and NVS).
 ---
 
-Invoke `$flash-esp32`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no additional authorization. Canonical skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$flash-esp32`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.
 
 # flash-esp32 — build & USB-flash the firmware
 
 Builds with pinned Docker ESP-IDF (`scripts/idf-docker.sh`) and performs NVS-preserving app-only USB flashes (`ota_0@0x20000` + erase `otadata@0xf000/0x2000`) via [`scripts/flash-esp32.sh`](../../../scripts/flash-esp32.sh).
 
-> **Hard authorization boundary.** Obtain explicit user approval for the exact board, serial `PORT`, `TARGET`, signing authority, and USB write before probing or flashing. Never flash unsigned `build/tesla-key-esp32.bin` (boot-loops under `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`; see [Security](../../../docs/SECURITY.md#signed-ota-images)) or `*-merged.bin` (wipes `nvs@0x9000`). Complete [installed-layout proof](../../../docs/DEVELOPMENT.md#installed-layout-proof) and collect `BOOT_IMAGE` via [retained-bootloader preflight](../usb-recovery/SKILL.md#retained-bootloader-compatibility) before any app-only write.
+> **Hard authorization boundary.** Obtain explicit user approval for the exact board, serial `PORT`, `TARGET`, signing authority, and USB write before probing or flashing. Never flash unsigned `build/tesla-key-esp32.bin` (boot-loops under `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT`; see [Security](../../../docs/SECURITY.md#signed-ota-images)) or `*-merged.bin` (wipes `nvs@0x9000`). Complete [installed-layout proof](../../../docs/DEVELOPMENT.md#installed-layout-proof) and collect `BOOT_IMAGE` via `TARGET=<target> PORT=<dev> scripts/usb-recovery.sh read-bootloader` (per [retained-bootloader preflight](../usb-recovery/SKILL.md#retained-bootloader-compatibility)) before `flash-local` or `flash-pr-preview` (`flash-esp32.sh` verifies `APP` against `BOOT_IMAGE` before writing).
 
 ## 1. Local tree: compile first; signing is an explicit flash gate
 

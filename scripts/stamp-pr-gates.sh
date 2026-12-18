@@ -80,12 +80,16 @@ for index, line in enumerate(lines):
 
 owned = set()
 existing_evidence = {}
+existing_checked_same_sha = set()
 evidence_re = re.compile(r"^  <!--\s*(?:evidence|gate):\s*(?P<ev>.*?)\s*-->\s*$")
 for index in eligible:
     for name, word, role in gate_specs:
-        pattern = rf"^[-*+]\s+\[[ xX]\]\s+`?[$/]{re.escape(name)}`?\s+{word}\s+—\s+{re.escape(role)}\s+@\s+(?:[0-9a-f]{{40}}|<full-40-hex-sha>)\s*$"
-        if not re.fullmatch(pattern, lines[index]): continue
+        pattern = rf"^[-*+]\s+\[(?P<mark>[ xX])\]\s+`?[$/]{re.escape(name)}`?\s+{word}\s+—\s+{re.escape(role)}\s+@\s+(?P<sha>[0-9a-f]{{40}}|<full-40-hex-sha>)\s*$"
+        m = re.fullmatch(pattern, lines[index])
+        if not m: continue
         owned.add(index)
+        if m["mark"].lower() == "x" and m["sha"] == sha:
+            existing_checked_same_sha.add(name)
         if index + 1 < len(lines):
             match = evidence_re.fullmatch(lines[index + 1])
             if match:
@@ -112,6 +116,12 @@ for name, status_word, role in gate_specs:
     if name in evidence_map:
         rec = f"- [x] `${name}` {status_word} — {role} @ {sha}"
         ev = evidence_map[name]
+        if ev:
+            rec += f"\n  <!-- evidence: {ev} -->"
+        records.append(rec)
+    elif name in existing_checked_same_sha:
+        rec = f"- [x] `${name}` {status_word} — {role} @ {sha}"
+        ev = existing_evidence.get(name, "")
         if ev:
             rec += f"\n  <!-- evidence: {ev} -->"
         records.append(rec)
@@ -188,6 +198,21 @@ BODY
   local count
   count="$(echo "$restamped" | grep -c "<!-- evidence: " || true)"
   [ "$count" -eq 2 ] || { echo "self-test failed: re-stamping duplicated evidence comments (count=$count)" >&2; exit 1; }
+
+  # Partial re-stamp on the SAME sha must preserve previously stamped gates; a NEW sha must reset unconfirmed gates
+  local incremental
+  incremental="$(apply_gate_stamps "$partial" "$sha" "project-review=review clean")"
+  status="$(gate_checkbox_status "$incremental" "skill-audit")"
+  [ "$status" = "checked $sha" ] || { echo "self-test failed: same-SHA incremental stamp dropped skill-audit: $status" >&2; exit 1; }
+  status="$(gate_checkbox_status "$incremental" "pr-hygiene")"
+  [ "$status" = "checked $sha" ] || { echo "self-test failed: same-SHA incremental stamp dropped pr-hygiene: $status" >&2; exit 1; }
+  status="$(gate_checkbox_status "$incremental" "project-review")"
+  [ "$status" = "checked $sha" ] || { echo "self-test failed: same-SHA incremental stamp missed project-review: $status" >&2; exit 1; }
+  local other_sha="1111111111111111111111111111111111111111"
+  local rotated
+  rotated="$(apply_gate_stamps "$incremental" "$other_sha" "project-review=review clean")"
+  status="$(gate_checkbox_status "$rotated" "skill-audit")"
+  [ "$status" = "absent" ] || { echo "self-test failed: new-SHA stamp preserved stale skill-audit: $status" >&2; exit 1; }
 
   # Preserve unrelated evidence and every quoted/fenced/indented/HTML example byte-for-byte.
   local protected_body protected_stamped protected_twice protected_prefix

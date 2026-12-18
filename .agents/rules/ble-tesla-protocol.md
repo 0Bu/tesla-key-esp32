@@ -1,6 +1,6 @@
 ---
 trigger: glob
-globs: "main/ble_client.*, main/vehicle_*, main/command_exec.cpp, main/logic/*ble*, main/logic/*vcsec*, main/logic/*session*, main/logic/*link_state*, main/logic/*wake*, main/logic/*active_window*, main/logic/*enrollment*, main/logic/*command*, docs/ARCHITECTURE.md, docs/adr/0005-tesla-ble-seam.md"
+globs: "main/ble_client.*, main/vehicle_*, main/command_exec.cpp, main/crypto_warmup.hpp, main/idf_component.yml, main/logic/*ble*, main/logic/*vcsec*, main/logic/*session*, main/logic/*link_state*, main/logic/*wake*, main/logic/*active_window*, main/logic/*enrollment*, main/logic/*command*, main/logic/rx_framing.hpp, main/logic/key_rotation.hpp, main/logic/connect_outcome.hpp, main/logic/charge_control.hpp, main/logic/vehicle_data.hpp, main/logic/telemetry_poll.hpp, main/logic/nimble_start_gate.hpp, main/logic/identity_recovery.hpp, main/logic/vin_transition.hpp, main/logic/status_completion.hpp, main/logic/crypto_warmup.hpp, patches/tesla-ble/**, test/test_tesla_ble_harness.cpp, docs/ARCHITECTURE.md, docs/adr/0005-tesla-ble-seam.md"
 description: Tesla BLE sleep/link state, VCSEC/Infotainment auth, session counters, and key privacy invariants.
 ---
 

@@ -236,9 +236,8 @@ probe_port() {
   echo "Connected: $detected on explicit $PORT (recovering as TARGET=$TARGET)"
 }
 
-check_bootloader() {
+read_bootloader() {
   resolve_target "${TARGET:-}"
-  : "${APP:?select and validate Option A or B first}"
   : "${PORT:?run the explicit-port probe first}"
   local -a reset_args=()
   case "${NO_AUTO_RESET:-0}" in
@@ -246,22 +245,30 @@ check_bootloader() {
     1) reset_args=(--before no-reset --after no-reset) ;;
     *) echo "REFUSING: NO_AUTO_RESET must be 0 or 1" >&2; exit 1 ;;
   esac
+  local installed_boot_offset=0x0 installed_boot_len=0x8000 boot_info
+  [ "$TARGET" != esp32 ] || { installed_boot_offset=0x1000; installed_boot_len=0x7000; }
+  BOOT_IMAGE="$(mktemp -d "${TMPDIR:-/tmp}/tesla-recovery-boot.XXXXXX")/installed-bootloader.bin"
+  esptool --chip "$TARGET" -p "$PORT" ${reset_args[@]+"${reset_args[@]}"} \
+    read_flash "$installed_boot_offset" "$installed_boot_len" "$BOOT_IMAGE"
+  boot_info=$(esptool image-info "$BOOT_IMAGE" 2>/dev/null) || boot_info=""
+  printf '%s\n' "$boot_info" | grep -qx "Detected image type: $FAMILY" || {
+    echo "REFUSING: the installed bootloader is not a readable $FAMILY image; seek separate step-2 approval" >&2
+    exit 1
+  }
+  printf 'BOOT_IMAGE=%s\n' "$BOOT_IMAGE"
+}
+
+check_bootloader() {
+  resolve_target "${TARGET:-}"
+  : "${APP:?select and validate Option A or B first}"
+  : "${PORT:?run the explicit-port probe first}"
   if [ -n "${BOOTLOADER:-}" ]; then
     BOOT_IMAGE="$BOOTLOADER"
+    printf 'BOOT_IMAGE=%s\n' "$BOOT_IMAGE"
   else
-    local installed_boot_offset=0x0 installed_boot_len=0x8000 boot_info
-    [ "$TARGET" != esp32 ] || { installed_boot_offset=0x1000; installed_boot_len=0x7000; }
-    BOOT_IMAGE="$(mktemp -d "${TMPDIR:-/tmp}/tesla-recovery-boot.XXXXXX")/installed-bootloader.bin"
-    esptool --chip "$TARGET" -p "$PORT" ${reset_args[@]+"${reset_args[@]}"} \
-      read_flash "$installed_boot_offset" "$installed_boot_len" "$BOOT_IMAGE"
-    boot_info=$(esptool image-info "$BOOT_IMAGE" 2>/dev/null) || boot_info=""
-    printf '%s\n' "$boot_info" | grep -qx "Detected image type: $FAMILY" || {
-      echo "REFUSING: the installed bootloader is not a readable $FAMILY image; seek separate step-2 approval" >&2
-      exit 1
-    }
+    read_bootloader
   fi
   python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "$BOOT_IMAGE" --app "$APP"
-  printf 'BOOT_IMAGE=%s\n' "$BOOT_IMAGE"
 }
 
 flash_recovery() {
@@ -327,11 +334,12 @@ if [ "${USB_RECOVERY_SOURCE_ONLY:-0}" != 1 ]; then
     fetch-main-artifact)  shift; fetch_main_artifact "$@" ;;
     fetch-support-images) shift; fetch_support_images "$@" ;;
     probe-port)           shift; probe_port "$@" ;;
+    read-bootloader)      shift; read_bootloader "$@" ;;
     check-bootloader)     shift; check_bootloader "$@" ;;
     flash)                shift; flash_recovery "$@" ;;
     verify-live)          shift; verify_live "$@" ;;
     *)
-      echo "Usage: $0 {fetch-release|fetch-main-artifact|fetch-support-images|probe-port|check-bootloader|flash|verify-live}" >&2
+      echo "Usage: $0 {fetch-release|fetch-main-artifact|fetch-support-images|probe-port|read-bootloader|check-bootloader|flash|verify-live}" >&2
       exit 2 ;;
   esac
 fi

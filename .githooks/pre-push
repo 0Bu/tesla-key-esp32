@@ -58,9 +58,11 @@ import shlex
 import sys
 
 print(json.dumps({
-    "tool_name": "exec_command",
     "cwd": sys.argv[1],
-    "tool_input": {"cmd": "git push origin " + shlex.quote(sys.argv[2])},
+    "toolCall": {
+        "name": "run_command",
+        "args": {"CommandLine": "git push origin " + shlex.quote(sys.argv[2]), "Cwd": sys.argv[1]},
+    },
 }))
 PY
 fi

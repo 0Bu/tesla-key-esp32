@@ -22,6 +22,9 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
+if ! python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))' >/dev/null 2>&1; then
+  exec "$root/scripts/with-host-python.sh" bash "$0" "$@"
+fi
 
 # The relevance predicates and the record format are shared with the merge hook. Running without
 # them would silently drop the conditional gates, so a missing/broken library is a hard stop.
@@ -368,21 +371,21 @@ run_local_verifications() {
   local prioritized_cause="${1:-}"
   echo "ci-heal: running repository syntax, mock tests, and contract checks..."
 
-  # Run the current failure category first when it has a supported host preflight.
+  # Run the current failure category first when it has a supported host preflight, then run each
+  # remaining host gate once (run-mock-tests.sh --require-all already owns test-build-contracts.sh).
   case "$prioritized_cause" in
-    repo-lint) "$root/scripts/repo-lint.sh" || return $? ;;
-    agent-config) "$root/tools/agent-config/selftest.sh" || return $? ;;
-    mock-tests) "$root/scripts/run-mock-tests.sh" || return $? ;;
+    repo-lint)       "$root/scripts/repo-lint.sh" || return $? ;;
+    agent-config)    "$root/tools/agent-config/selftest.sh" || return $? ;;
+    mock-tests)      "$root/scripts/run-mock-tests.sh" --require-all || return $? ;;
     build-contracts) "$root/scripts/test-build-contracts.sh" || return $? ;;
-    pr-gates) "$root/scripts/test-pr-gates.sh" || return $? ;;
+    pr-gates)        "$root/scripts/test-pr-gates.sh" || return $? ;;
     *) ;;
   esac
 
-  "$root/scripts/repo-lint.sh" || return $?
-  "$root/tools/agent-config/selftest.sh" || return $?
-  "$root/scripts/run-mock-tests.sh" || return $?
-  "$root/scripts/test-build-contracts.sh" || return $?
-  "$root/scripts/test-pr-gates.sh" || return $?
+  [ "$prioritized_cause" = repo-lint ]    || "$root/scripts/repo-lint.sh" || return $?
+  [ "$prioritized_cause" = agent-config ] || "$root/tools/agent-config/selftest.sh" || return $?
+  [ "$prioritized_cause" = mock-tests ]   || "$root/scripts/run-mock-tests.sh" --require-all || return $?
+  [ "$prioritized_cause" = pr-gates ]     || "$root/scripts/test-pr-gates.sh" || return $?
 }
 
 
@@ -1150,24 +1153,34 @@ self_test() {
     || { echo "self-test: print_failed_job_logs did not pin --repo across all subcommands" >&2; exit 1; }
 
   # Exercise the real preflight function under its production conditional context. Each stub
-  # appends its name; a failure must stop immediately, including in the prioritized pass.
+  # appends its name (and verifies --require-all on run-mock-tests.sh); a failure must stop
+  # immediately, and no gate may execute twice in one run.
   local preflight_root="$T/preflights" preflight_name priority fail_name
   local -a preflights=(scripts/repo-lint.sh tools/agent-config/selftest.sh scripts/run-mock-tests.sh scripts/test-build-contracts.sh scripts/test-pr-gates.sh)
   local -a priorities=("" repo-lint agent-config mock-tests build-contracts pr-gates)
   for preflight_name in "${preflights[@]}"; do
     mkdir -p "$preflight_root/$(dirname "$preflight_name")"
-    printf '#!/usr/bin/env bash\nprintf "%%s\n" "%s" >> "$PREFLIGHT_LOG"\n[[ "${PREFLIGHT_FAIL:-}" != "%s" ]] || exit 41\n' "$preflight_name" "$preflight_name" > "$preflight_root/$preflight_name"
+    if [ "$preflight_name" = "scripts/run-mock-tests.sh" ]; then
+      printf '#!/usr/bin/env bash\n[[ "$*" == *"--require-all"* ]] || { echo "missing --require-all" >&2; exit 42; }\nprintf "%%s\n" "%s" >> "$PREFLIGHT_LOG"\n[[ "${PREFLIGHT_FAIL:-}" != "%s" ]] || exit 41\n' "$preflight_name" "$preflight_name" > "$preflight_root/$preflight_name"
+    else
+      printf '#!/usr/bin/env bash\nprintf "%%s\n" "%s" >> "$PREFLIGHT_LOG"\n[[ "${PREFLIGHT_FAIL:-}" != "%s" ]] || exit 41\n' "$preflight_name" "$preflight_name" > "$preflight_root/$preflight_name"
+    fi
     chmod +x "$preflight_root/$preflight_name"
   done
   for priority in "${priorities[@]}"; do
     for fail_name in "" "${preflights[@]}"; do
+      if [ "$fail_name" = "scripts/test-build-contracts.sh" ] && [ "$priority" != "build-contracts" ]; then
+        continue
+      fi
       (
         root="$preflight_root"
         export PREFLIGHT_LOG="$T/preflight-log" PREFLIGHT_FAIL="$fail_name"
         : > "$PREFLIGHT_LOG"
         local rc=0
         if run_local_verifications "$priority" >/dev/null; then rc=0; else rc=$?; fi
-        if [[ -z "$fail_name" ]]; then [[ "$rc" == 0 ]] || exit 1
+        if [[ -z "$fail_name" ]]; then
+          [[ "$rc" == 0 ]] || exit 1
+          [[ "$(sort "$PREFLIGHT_LOG" | uniq -d)" == "" ]] || exit 1
         else
           [[ "$rc" == 41 ]] || exit 1
           [[ "$(tail -n1 "$PREFLIGHT_LOG")" == "$fail_name" ]] || exit 1

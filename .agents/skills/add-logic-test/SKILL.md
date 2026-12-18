@@ -3,8 +3,7 @@ name: add-logic-test
 description: Scaffold a new hardware-free pure-logic unit in main/logic/ and its CHECK cases in test/test_logic.cpp, so a decision/conversion the firmware makes is verified by the host-side mock build (the local "run it and see" loop that CI gates on). Use when extracting testable logic out of vehicle_ctrl/http_server/mqtt_ha/ota, adding a CHECK to the mock suite, or when asked to "add a logic test", "make this testable", "cover this in the mock build", or "add a pure-logic header".
 ---
 
-Invoke `$add-logic-test`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no
-additional authorization. Canonical skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$add-logic-test`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.
 
 # add-logic-test — extract pure logic + cover it in the host mock build
 
@@ -105,15 +104,13 @@ Every pure-logic header in `main/logic/` must be registered in
 evidence token (e.g. `"test": "test/test_logic.cpp", "evidence": "test_<name>("`).
 `scripts/repo-lint.sh` enforces this mapping in the local candidate checks and publication CI.
 
-### 4. Run the mock build — it must print `OK`
+### 4. Run the mock build
 
 ```bash
 scripts/run-mock-tests.sh
 ```
 
-CMake is required for the full suite; `scripts/run-fast-tests.sh --logic` runs the pure-logic
-binary directly. Both compile with `-Wall -Wextra -Werror` and do not replace parity or browser
-gates. Fix any failures before recording a candidate check.
+On CMake-equipped hosts, `scripts/run-mock-tests.sh` runs via CTest and prints `host-gate: PASS …` (`scripts/run-fast-tests.sh --logic` runs the pure-logic binary directly and prints `OK  <N> checks passed`). Both compile with `-Wall -Wextra -Werror` and do not replace parity or browser gates. Fix any failures before recording a candidate check.
 
 ### 5. (If the value mirrors a compile-time constant) lock it with a `static_assert`
 

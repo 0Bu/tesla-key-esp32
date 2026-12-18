@@ -3,8 +3,7 @@ name: mock-test
 description: Fast host-only mock and sanitizer test runner for IDF-free logic and boundaries.
 ---
 
-Invoke `$mock-test`. Read [AGENTS.md](../../../AGENTS.md) first; this workflow grants no
-additional authorization. Canonical skills live under `.agents/skills/`; hooks enforce local policy.
+Invoke `$mock-test`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.
 
 # mock-test — fast host-side logic, mock, and sanitizer execution
 

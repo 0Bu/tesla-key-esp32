@@ -61,13 +61,13 @@ accessibility audit. Optional local visual inspection can use an offline fixture
 
 ## Gate index
 
-The [runner](../scripts/run-mock-tests.sh) owns exact order, timeouts and profiles.
+The [candidate gate](../scripts/check-local.sh) orchestrates repository lint, agent configuration, PR gates, and the [host suite runner](../scripts/run-mock-tests.sh) (which owns exact mock-gate order, timeouts and profiles).
 
 | Gate | Coverage |
 |---|---|
-| `scripts/repo-lint.sh` | Repository syntax, links, workflow and host gate contracts, ESP-IDF inventory and logic ownership |
-| `test_agent_hooks_setup.py`, `tools/agent-config/selftest.sh` | Canonical policy, reviewer/hook configuration and hook boundaries, with controlled payloads |
-| `scripts/test-pr-gates.sh`, `test_change_scope.py`, `test_local_checks.py` | Head-bound records, local receipt invalidation and cleanup, selected profiles and failure propagation |
+| `scripts/repo-lint.sh` (via `check-local.sh`) | Repository syntax, links, workflow and host gate contracts, ESP-IDF inventory and logic ownership |
+| `test_agent_hooks_setup.py` (in `run-mock-tests.sh`), `tools/agent-config/selftest.sh` (via `check-local.sh`) | Canonical policy, reviewer/hook configuration and hook boundaries, with controlled payloads |
+| `scripts/test-pr-gates.sh` (via `check-local.sh`), `test_change_scope.py`, `test_local_checks.py` | Head-bound records, local receipt invalidation and cleanup, selected profiles and failure propagation |
 | `scripts/release-relevance.sh --self-test`, `scripts/test-build-contracts.sh` | Release/Dev/PR selectors, four-target layout and artifact contracts, real Pages assembler, disposable RSA fixtures |
 | `test_ci_checkout.py`, `test_deploy_candidate.py` | Filtered exact-source Git checkout and actual consumer steps with disposable fixtures |
 | `test_pages_publish.py`, `test_pages_publish_control.py`, `test_release_pages_recovery.py`, `test_pages_changelog.py` | Local Git publication, static marker, immutable recovery and change notes, with controlled Git/API/time |

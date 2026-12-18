@@ -3,8 +3,8 @@
 
 Enforces fail-closed secret/NVS/key guards, partitions.csv immutability,
 project invariants (-Os ban, main/logic IDF-free, main/www XSS ban,
-managed_components read-only), and delegates shell/MCP PR actions to
-require-pr-gates.sh.
+managed_components read-only), run_workflow safety, and delegates PR
+publish/merge actions to require-pr-gates.sh.
 """
 
 from __future__ import annotations
@@ -20,6 +20,11 @@ import stat
 import subprocess
 import sys
 from typing import Any
+
+_HOOK_DIR = Path(__file__).resolve().parent
+if str(_HOOK_DIR) not in sys.path:
+    sys.path.insert(0, str(_HOOK_DIR))
+import merge_payload  # noqa: E402
 
 HOOK_ROOT = Path(__file__).resolve().parents[2]
 MAX_PAYLOAD_BYTES = 1048576
@@ -38,6 +43,7 @@ FILE_MUTATING_TOOLS = {
 PATCH_TOOLS = {"apply_patch"}
 FILE_TOOLS = FILE_READ_TOOLS | FILE_MUTATING_TOOLS | PATCH_TOOLS
 SHELL_TOOLS = {"run_command", "bash", "exec_command", "shell", "shell_command"}
+WORKFLOW_TOOLS = {"run_workflow"}
 GITHUB_MCP_RE = re.compile(r"^mcp__.*(?:github|GitHub).*", re.IGNORECASE)
 
 SHELL_SPLIT_RE = re.compile(r"(?:&&|\|\||[;\r\n|&`]|(?<!\\)\$\()")
@@ -241,9 +247,10 @@ def patch_targets(patch: str) -> list[str]:
 
 
 def is_sensitive_path(raw: str) -> bool:
-    norm = raw.strip().strip("'\"`,;").replace("\\", "/")
-    if not norm or norm.startswith("\\."):
+    stripped = raw.strip().strip("'\"`,;")
+    if not stripped or stripped.startswith("\\."):
         return False
+    norm = stripped.replace("\\", "/")
     name = Path(norm).name.lower()
     if name in {".env.example", ".env.sample", ".env.template"}:
         return False
@@ -284,11 +291,20 @@ def _iter_sensitive_candidates(raw_tok: str, depth: int = 0) -> list[str]:
 
 def _is_env_dump_tokens(toks: list[str], depth: int = 0) -> bool:
     cur = list(toks)
+    while cur:
+        head = cur[0].lstrip("(")
+        if head != cur[0]:
+            if head:
+                cur[0] = head
+            else:
+                cur = cur[1:]
+                continue
+        break
     while cur and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", cur[0]):
         cur = cur[1:]
     if not cur:
         return False
-    exe = Path(cur[0]).name
+    exe = Path(cur[0].rstrip(")")).name
     if exe == "printenv":
         return True
     if exe == "env":
@@ -470,13 +486,17 @@ def _segment_is_read_only(toks: list[str]) -> bool:
             tok = toks[j]
             if tok == "-c" or tok.startswith("-c") or tok == "--config-env" or tok.startswith("--config-env="):
                 return False
+            if tok == "--output" or tok.startswith("--output="):
+                return False
             if tok in {"-C", "--git-dir", "--work-tree"}:
                 j += 2
                 continue
             if tok.startswith("-"):
                 j += 1
                 continue
-            return tok in SAFE_GIT_READS
+            if tok not in SAFE_GIT_READS:
+                return False
+            return not any(t == "--output" or t.startswith("--output=") for t in toks[j + 1 :])
     return False
 
 
@@ -505,9 +525,6 @@ def guard_secrets(payload: dict[str, Any] | None, error: str | None) -> bool:
     cmd = command_from(payload)
     if not cmd.strip():
         emit_permission("deny", "Blocked by repository secret guard: missing shell command.", payload=payload)
-        return True
-    if re.search(r"(?:^|[\s;|&(])(?:env|printenv)(?:\s*$|\s*[|;&)]|\s+-)", cmd):
-        emit_permission("deny", "Blocked by repository secret guard: environment dump is forbidden.", payload=payload)
         return True
     if re.search(r"\bgit\b[^\n;|&]*\bcredential(?:-store|\s+(?:fill|get))\b", cmd):
         emit_permission("deny", "Blocked by repository secret guard: git credential access is forbidden.", payload=payload)
@@ -608,7 +625,7 @@ def guard_invariants(payload: dict[str, Any]) -> bool:
             emit_permission("deny", "Blocked by project invariant guard: managed_components/ is read-only upstream code.", payload=payload)
             return True
     ti = tool_input(payload)
-    for key in ("ReplacementContent", "CodeContent", "content", "new_string", "Replacement", "Content", "patch", "command", "cmd", "CommandLine"):
+    for key in ("ReplacementContent", "CodeContent", "content", "new_string", "Replacement", "Content", "patch"):
         val = ti.get(key)
         if isinstance(val, str) and val:
             reason = _check_invariant_pair(targets, val)
@@ -631,9 +648,76 @@ def guard_invariants(payload: dict[str, Any]) -> bool:
                             return True
     if tool in SHELL_TOOLS:
         cmd = command_from(payload)
-        if re.search(r"CONFIG_COMPILER_OPTIMIZATION_SIZE\s*=\s*y", cmd) and "sdkconfig" in cmd:
-            emit_permission("deny", "Blocked by project invariant guard: CONFIG_COMPILER_OPTIMIZATION_SIZE (-Os) is banned.", payload=payload)
+        for seg in (s.strip() for s in SHELL_SPLIT_RE.split(cmd) if s.strip()):
+            try:
+                toks = shlex.split(seg, posix=True)
+            except ValueError:
+                toks = None
+            if toks is not None and _segment_is_read_only(toks):
+                continue
+            if "sdkconfig" in seg and (
+                re.search(r"CONFIG_COMPILER_OPTIMIZATION_SIZE\s*=\s*y", seg)
+                or re.search(r"(?:^|\s)-Os(?:\s|$)", seg)
+            ):
+                emit_permission("deny", "Blocked by project invariant guard: CONFIG_COMPILER_OPTIMIZATION_SIZE (-Os) is banned.", payload=payload)
+                return True
+    return False
+
+
+def guard_workflow(payload: dict[str, Any]) -> bool:
+    ti = tool_input(payload)
+    script = ti.get("Script")
+    script_path = ti.get("ScriptPath")
+    has_script = script not in (None, "")
+    has_path = script_path not in (None, "")
+    if has_script == has_path:
+        emit_permission("deny", "Blocked by repository workflow guard: set exactly one of Script or ScriptPath.", payload=payload)
+        return True
+    if has_script:
+        if not isinstance(script, str) or len(script) > MAX_PAYLOAD_BYTES:
+            emit_permission("deny", "Blocked by repository workflow guard: invalid or oversized Script.", payload=payload)
             return True
+        text = script
+    else:
+        if not isinstance(script_path, str) or not script_path.strip():
+            emit_permission("deny", "Blocked by repository workflow guard: invalid ScriptPath.", payload=payload)
+            return True
+        if is_sensitive_path(script_path):
+            emit_permission("deny", "Blocked by repository secret guard: sensitive key, credential, or NVS path.", payload=payload)
+            return True
+        p = Path(script_path)
+        if not p.is_absolute():
+            cwd = _effective_cwd(payload) or HOOK_ROOT
+            p = cwd / p
+        try:
+            st = p.lstat()
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_size > MAX_PAYLOAD_BYTES:
+                emit_permission("deny", "Blocked by repository workflow guard: ScriptPath must be a bounded regular non-symlink file.", payload=payload)
+                return True
+            text = p.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            emit_permission("deny", "Blocked by repository workflow guard: ScriptPath is unreadable.", payload=payload)
+            return True
+    if SECRET_ENV_RE.search(text):
+        emit_permission("deny", "Blocked by repository secret guard: referencing secret environment variables is forbidden.", payload=payload)
+        return True
+    for tok in re.findall(r"[^\s()\[\]{},;]+", text):
+        for cand in _iter_sensitive_candidates(tok):
+            if is_sensitive_path(cand):
+                emit_permission("deny", "Blocked by repository secret guard: sensitive key, credential, or NVS path.", payload=payload)
+                return True
+    if PARTITION_REF_RE.search(text):
+        emit_permission("deny", "Blocked by partitions.csv guard: partitions.csv is immutable without explicit migration.", payload=payload)
+        return True
+    if "managed_components/" in text.lower():
+        emit_permission("deny", "Blocked by project invariant guard: managed_components/ is read-only upstream code.", payload=payload)
+        return True
+    if (
+        re.search(r"\b(?:git\s+push|gh\b[^\n]*\bpr\s+(?:create|new|merge)|pulls/[0-9]+/merge|mergePullRequest)\b", text)
+        or merge_payload.MCP_NAME_BLOCKED_RE.search(text)
+    ):
+        emit_permission("deny", "Project PR policy refused the requested action: PR publish/merge actions are forbidden in workflow scripts.", payload=payload)
+        return True
     return False
 
 
@@ -660,21 +744,6 @@ def invoke_pr_gate(payload: dict[str, Any], timeout: int = 180) -> subprocess.Co
     )
 
 
-def run_pre_tool_guards(args: argparse.Namespace) -> int:
-    raw = sys.stdin.read(MAX_PAYLOAD_BYTES + 1)
-    if len(raw) > MAX_PAYLOAD_BYTES:
-        emit_permission("deny", "Project pre-tool hook rejected an oversized payload.")
-        return 0
-    payload, error = parse_payload_text(raw, fail_closed=True)
-    if guard_secrets(payload, error):
-        return 0
-    assert payload is not None
-    if guard_partitions(payload, shell_only=getattr(args, "partition_shell_only", False)):
-        return 0
-    guard_invariants(payload)
-    return 0
-
-
 def run_pre_tool(_: argparse.Namespace) -> int:
     payload: dict[str, Any] | None = None
     try:
@@ -691,16 +760,27 @@ def run_pre_tool(_: argparse.Namespace) -> int:
         is_github_mcp = isinstance(raw_tool, str) and bool(GITHUB_MCP_RE.match(raw_tool.strip()))
         is_mcp_call = is_github_mcp or tool == "call_mcp_tool"
         if not is_mcp_call:
+            if tool in WORKFLOW_TOOLS:
+                if guard_workflow(payload):
+                    return 0
+                print('{"decision":"allow"}')
+                return 0
             if tool not in FILE_TOOLS | SHELL_TOOLS:
                 emit_permission("deny", "Blocked by the repository hook: unsupported tool.", payload=payload)
                 return 0
             if guard_secrets(payload, None) or guard_partitions(payload, shell_only=False) or guard_invariants(payload):
                 return 0
         if tool in SHELL_TOOLS or is_mcp_call:
-            result = invoke_pr_gate(payload, timeout=180)
-            if result.returncode:
-                emit_permission("deny", sanitize_pr_gate_reason(result.stderr), payload=payload)
+            try:
+                needs_gate, _ = merge_payload.inspect_pre_tool_payload(payload)
+            except ValueError:
+                emit_permission("deny", "Project PR policy refused the requested action: malformed hook JSON or payload schema.", payload=payload)
                 return 0
+            if needs_gate:
+                result = invoke_pr_gate(payload, timeout=180)
+                if result.returncode:
+                    emit_permission("deny", sanitize_pr_gate_reason(result.stderr), payload=payload)
+                    return 0
         print('{"decision":"allow"}')
         return 0
     except Exception:
@@ -745,16 +825,29 @@ def run_self_test() -> int:
         "cat <.netrc",
         "cat <.dsh/.credentials.yaml",
         'python3 -c \'print(open(".env").read())\'',
+        "(env)",
+        "(printenv)",
+        "env",
+        "env -i PATH=/usr/bin",
         "espsecure.py sign_data --version 2 --keyfile /tmp/k.pem -o .env b.bin",
         'espsecure.py sign_data --version 2 --keyfile /tmp/k.pem -o "$GH_TOKEN" b.bin',
         'sed -n "w partitions.csv" /tmp/evil.csv',
         "cp /tmp/evil.csv partitions.*",
         "rg --pre 'tee partitions.csv' foo partitions.csv",
         "git -c alias.x='!sh' status partitions.csv",
+        "git diff --output=partitions.csv HEAD~1",
+        "git show --output partitions.csv HEAD",
+        "echo -Os >> sdkconfig.defaults",
+        r"cat \.env",
     ):
         assert invoke(ag("run_command", {"CommandLine": secret_cmd, "Cwd": str(HOOK_ROOT)}))["decision"] == "deny", secret_cmd
     for ok_cmd in (
         "rg -n foo *.md *.cpp *.py",
+        r"rg '\.env' docs/",
+        "git log --grep env --oneline",
+        "echo check env",
+        "env -u FOO git status --short",
+        "git grep CONFIG_COMPILER_OPTIMIZATION_SIZE=y sdkconfig.defaults",
         'test -n "$GH_TOKEN" && git status --short',
         'test -n "${GH_TOKEN:-}" && git status --short',
         "env FOO=bar git status --short",
@@ -770,6 +863,12 @@ def run_self_test() -> int:
     assert invoke(ag("write_file", {"Path": "managed_components/foo/x.c", "Content": "x"}))["decision"] == "deny"
     assert invoke(ag("call_mcp_tool", {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}}))["decision"] == "deny"
     assert invoke(ag("call_mcp_tool", {"ServerName": "github", "ToolName": "get_issue", "Arguments": {"issue_number": 1}})) == {"decision": "allow"}
+    assert invoke(ag("call_mcp_tool", {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}})) == {"decision": "allow"}
+    assert invoke(ag("call_mcp_tool", {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}})) == {"decision": "allow"}
+    assert invoke(ag("run_workflow", {"Script": "log('ok')"})) == {"decision": "allow"}
+    assert invoke(ag("run_workflow", {"Script": "open('.env').read()"}))["decision"] == "deny"
+    assert invoke(ag("run_workflow", {"Script": "call_tool('run_command', CommandLine='git push origin main')"}))["decision"] == "deny"
+    assert invoke(ag("run_workflow", {}))["decision"] == "deny"
     for bad in ("", "{bad", "[]", "{}"):
         assert invoke(bad)["decision"] == "deny"
     print("agent_hook self-test: PASS")
@@ -779,9 +878,6 @@ def run_self_test() -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
-    g = sub.add_parser("pre-tool-guards")
-    g.add_argument("--partition-shell-only", action="store_true")
-    g.set_defaults(func=run_pre_tool_guards)
     p = sub.add_parser("pre-tool")
     p.set_defaults(func=run_pre_tool)
     return parser

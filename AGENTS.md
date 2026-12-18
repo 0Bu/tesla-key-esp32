@@ -42,7 +42,7 @@ Follow [main/AGENTS.md](main/AGENTS.md), [main/logic/AGENTS.md](main/logic/AGENT
 ## PR and review
 
 - Complete applicable local checks and reviews on the committed candidate before pushing: `$skill-audit`, `$project-review` (focused review never certifies whole-project; material `DOC-QUALITY` findings block clean), `$pr-hygiene` (`$pr-hygiene` is required at PR creation, every push, and every merge), plus `$feature-docs` and `$vehicle-command-audit` whenever `tools/agent-hooks/pr-gate-lib.sh` classifies them relevant.
-- Strict Renovate maintenance (`gate_is_renovate_maintenance` / `gate_is_renovate_maintenance_pr`) requires no manual merge records; mixed changes and project dependency updates keep normal gates.
+- Strict Renovate maintenance and diff-verified digest-only `tools/browser/Dockerfile` bumps (`gate_is_renovate_maintenance` / `gate_is_renovate_maintenance_pr`) require no manual merge records; mixed changes and project dependency updates keep normal gates.
 - Records bind the exact 40-hex PR head SHA and expire on every push (enforced locally by hooks and server-side by `pr-policy / current-head-records`). Ordinary PRs skip GitHub build jobs unless `signed-preview` is requested; main/manual publication runs the full four-target producer + independent rebuild before protected signing.
 - Only accepted, separately authorized merge command (exact single-line CLI):
   ```text

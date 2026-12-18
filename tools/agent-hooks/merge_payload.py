@@ -28,6 +28,10 @@ READ_ONLY_CMDS = {"rg", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "
 SAFE_GIT_READS = {"diff", "show", "log", "status", "blame", "grep", "rev-parse", "ls-files"}
 GRAPHQL_MERGE_RE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
 MCP_BLOCKED_RE = re.compile(
+    r"^(?:merge_pull_request|enable_auto_merge|enable_pull_request_auto_merge|enqueue_pull_request|create_pull_request|push_files)$",
+    re.IGNORECASE,
+)
+MCP_NAME_BLOCKED_RE = re.compile(
     r"(?:merge_pull_request|enable_auto_merge|enable_pull_request_auto_merge|enqueue_pull_request|create_pull_request|push_files)",
     re.IGNORECASE,
 )
@@ -64,15 +68,29 @@ def extract_payload(payload: dict[str, Any]) -> tuple[str, dict[str, Any], str]:
             raise ValueError("tool_input must be an object")
     if not tool:
         raise ValueError("missing tool name")
-    cwd = payload.get("cwd") or args.get("Cwd") or args.get("cwd") or ""
-    if not cwd:
+    base = payload.get("cwd") or ""
+    if not base:
         ws = payload.get("workspacePaths")
         if isinstance(ws, list) and ws and isinstance(ws[0], str):
-            cwd = ws[0]
-    if not isinstance(cwd, str):
+            base = ws[0]
+    if not isinstance(base, str):
         raise ValueError("invalid cwd")
+    arg_cwds = [args[k] for k in ("Cwd", "cwd") if k in args and args[k] not in (None, "")]
+    if any(not isinstance(x, str) for x in arg_cwds) or len(dict.fromkeys(arg_cwds)) > 1:
+        raise ValueError("conflicting or non-string workdir/cwd fields")
+    cwd = base
+    if arg_cwds:
+        arg_cwd = arg_cwds[0]
+        if os.path.isabs(arg_cwd):
+            cwd = os.path.abspath(arg_cwd)
+        elif base:
+            cwd = os.path.abspath(os.path.join(base, arg_cwd))
+        else:
+            cwd = ""
     workdir = args.get("workdir")
-    if isinstance(workdir, str) and workdir:
+    if workdir not in (None, ""):
+        if not isinstance(workdir, str):
+            raise ValueError("conflicting or non-string workdir/cwd fields")
         cwd = os.path.abspath(os.path.join(cwd, workdir)) if (cwd or os.path.isabs(workdir)) else ""
     return tool, args, cwd
 
@@ -147,13 +165,17 @@ def _is_read_only_segment(seg: list[str]) -> bool:
             t = seg[j]
             if t == "-c" or t.startswith("-c") or t == "--config-env" or t.startswith("--config-env="):
                 return False
+            if t == "--output" or t.startswith("--output="):
+                return False
             if t in {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"}:
                 j += 2
                 continue
             if t.startswith("-"):
                 j += 1
                 continue
-            return t in SAFE_GIT_READS
+            if t not in SAFE_GIT_READS:
+                return False
+            return not any(x == "--output" or x.startswith("--output=") for x in seg[j + 1 :])
     return False
 
 
@@ -486,17 +508,25 @@ def classify(payload: dict[str, Any]) -> dict[str, str]:
     empty = {"action": "", "selector": "", "cwd": cwd, "repo": "", "host": "", "error": "", "expected_head": ""}
 
     mcp_name = ""
+    mcp_server = ""
+    mcp_tool = ""
     if tool == "call_mcp_tool":
-        srv = str(args.get("ServerName") or args.get("server_name") or "").strip().lower()
-        tname = str(args.get("ToolName") or args.get("tool_name") or "").strip().lower()
-        if not tname:
+        mcp_server = str(args.get("ServerName") or args.get("server_name") or args.get("server") or "").strip().lower()
+        mcp_tool = str(args.get("ToolName") or args.get("tool_name") or args.get("tool") or "").strip().lower()
+        if not mcp_tool:
             raise ValueError("missing MCP ToolName")
-        mcp_name = f"mcp__{srv}__{tname}"
+        mcp_name = f"mcp__{mcp_server}__{mcp_tool}"
     elif tool.startswith("mcp__"):
         mcp_name = tool
 
     if mcp_name:
-        if MCP_BLOCKED_RE.search(mcp_name) or ("graphql" in mcp_name and GRAPHQL_MERGE_RE.search(json.dumps(args))):
+        is_github = "github" in mcp_server or mcp_name.startswith("mcp__github")
+        blocked_github = is_github and (
+            MCP_NAME_BLOCKED_RE.search(mcp_name)
+            or ("graphql" in mcp_name and GRAPHQL_MERGE_RE.search(json.dumps(args)))
+        )
+        blocked_unscoped = tool == "call_mcp_tool" and not mcp_server and bool(MCP_BLOCKED_RE.fullmatch(mcp_tool))
+        if blocked_github or blocked_unscoped:
             return {**empty, "action": "mcp merge", "error": "MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path."}
         return empty
 
@@ -558,7 +588,7 @@ def bash_actions(cmd: str) -> list[str]:
                 else:
                     j += 1
             if j < len(seg) and seg[j] == "push":
-                spec = "__GATE_UNSAFE_SHELL_CONTEXT__" if unsafe else " ".join(seg[j + 1 :])
+                spec = "__GATE_UNSAFE_SHELL_CONTEXT__" if unsafe else shlex.join(seg[j + 1 :])
                 records.append(f"push\t{spec}")
         elif exe == "gh":
             sub_idx, had_global = _find_gh_subcommand(seg)
@@ -572,6 +602,30 @@ def bash_actions(cmd: str) -> list[str]:
             elif sub1 == "pr" and sub2 == "merge":
                 records.append("merge\t" + ("__GATE_UNSAFE_SHELL_CONTEXT__" if (unsafe or had_global) else shlex.join(seg[sub_idx + 2 :])))
     return records
+
+
+def inspect_pre_tool_payload(payload: dict[str, Any]) -> tuple[bool, str]:
+    """Return (needs_pr_gate, reason_tag) for shell or MCP tool payloads."""
+    tool, args, _ = extract_payload(payload)
+    if tool in SHELL_TOOLS:
+        commands = [args.get(k) for k in ("command", "cmd", "CommandLine", "commandline") if args.get(k) not in (None, "")]
+        if any(not isinstance(x, str) for x in commands) or len(dict.fromkeys(commands)) > 1:
+            raise ValueError("conflicting or non-string command/cmd fields")
+    res = classify(payload)
+    if res["action"] or res["error"]:
+        return True, "merge_or_mcp"
+    if tool in SHELL_TOOLS:
+        cmd = ""
+        for k in ("CommandLine", "command", "cmd", "commandline"):
+            v = args.get(k)
+            if isinstance(v, str) and v:
+                cmd = v
+                break
+        if not cmd.strip():
+            raise ValueError("shell hook payload has no command")
+        if bash_actions(cmd):
+            return True, "bash_action"
+    return False, ""
 
 
 def pr_create_body(spec: str, cwd: str) -> str:
@@ -691,6 +745,24 @@ def run_self_test() -> int:
     assert bash_actions("git --git-dir=/tmp/x push origin main") == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"]
     assert bash_actions('gh pr create --body "$BODY" --title t') == ["create\t__GATE_UNSAFE_SHELL_CONTEXT__"]
     assert pr_create_body("--body='hello world' --title t", ".") == "hello world"
+    # CWD precedence: args.Cwd must override top-level payload.cwd
+    override_payload = {
+        "cwd": "/repo",
+        "toolCall": {"name": "run_command", "args": {"CommandLine": f"gh --repo {CANONICAL_REPO} pr merge 42 --match-head-commit {sha} --squash", "Cwd": "/tmp"}},
+    }
+    assert classify(override_payload)["cwd"] == os.path.abspath("/tmp")
+    # Conflicting Cwd and cwd in args must fail closed
+    try:
+        extract_payload({"cwd": "/repo", "toolCall": {"name": "run_command", "args": {"CommandLine": "true", "Cwd": "/repo", "cwd": "/tmp"}}})
+        raise AssertionError("conflicting Cwd/cwd did not raise")
+    except ValueError:
+        pass
+    # Scoped MCP checks: non-GitHub merge_cells and read-only GitHub get_merge_queue allowed; GitHub merge_pull_request blocked
+    assert not classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}}}}).get("error")
+    assert not classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}}}}).get("error")
+    assert classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}}}}).get("error")
+    assert inspect_pre_tool_payload({"cwd": "/repo", "toolCall": {"name": "run_command", "args": {"CommandLine": "git status --short"}}}) == (False, "")
+    assert inspect_pre_tool_payload({"cwd": "/repo", "toolCall": {"name": "run_command", "args": {"CommandLine": "git push origin feat"}}}) == (True, "bash_action")
     print("merge_payload self-test: PASS")
     return 0
 
