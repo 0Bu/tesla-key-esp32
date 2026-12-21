@@ -126,17 +126,17 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or URI) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or `mqtt[s]://host[:port]`) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. Active `mqtts://` bridges also publish `offline` and pause briefly during OTA checks and updates so TLS memory stays available, then reconnect automatically if the device does not reboot. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
-Use `mqtts://` for credentials and check `mqtt.tls` and `mqtt.error` in `/status`.
+Use `host:8883` or `mqtts://host[:port]` for TLS (verified against bundled CA roots with SNI and no plaintext fallback; use explicit `mqtt://host:8883` only if you intentionally run plaintext on port `8883`), and check `mqtt.tls` and `mqtt.error` in `/status`.
 [Transport selection and trust](SECURITY.md#mqtt-transport)
 
 Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key Configuration*.
 
 | Option | Default | Purpose |
 |--------|---------|---------|
-| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host:port`; empty = disabled). Overridden by the broker saved through the web UI. |
+| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host[:port]`, `mqtts://host[:port]`, or `host:port`; `:8883` and credentials default to `mqtts://`; empty = disabled). Overridden by the broker saved through the web UI. |
 | `CONFIG_TESLA_MQTT_USERNAME` / `_PASSWORD` | `""` | Broker auth (optional). |
 | `CONFIG_TESLA_MQTT_DISCOVERY_PREFIX` | `homeassistant` | HA discovery prefix. |
 | `CONFIG_TESLA_MQTT_BASE_TOPIC` | `tesla-key` | State-topic prefix. |
@@ -148,7 +148,7 @@ The device forwards console logs over UDP (RFC 5424) in **cleartext and unredact
 in the **Syslog** row (default port 514; blank disables). It saves the value in persistent configuration storage,
 overriding `CONFIG_TESLA_SYSLOG_SERVER`, and reboots.
 
-`syslog.reachable` in `/status` is an ARP/ICMP hint; verify delivery on the collector.
+`syslog.reachable` in `/status` is an advisory TCP port connect hint (`800 ms` timeout, held `60 s` on success); verify delivery on the collector.
 [Diagnostic export](SECURITY.md#syslog-and-diagnostic-export)
 
 ## Troubleshooting
@@ -171,7 +171,7 @@ change state; distinguish them from reading an existing log or cached status.
 | evcc has no SOC/current | `port: 80`, VIN, cache freshness | Inspect `.response.response.charge_state` from `vehicle_data`; active stale telemetry returns `503`. |
 | Key needs attention | `/status.reauth`, stored session and BLE availability | Reconnection and same-key pairing run automatically. Place the NFC card on the reader and confirm a pairing prompt on the touchscreen. No firmware erase is required. |
 | MQTT save fails | HTTP status and reason returned by `/set_mqtt` | For `400`, check the broker URI and credentials. For `502`, check connectivity and TLS. For `503`, retry if the reason reports a busy MQTT connection or insufficient contiguous memory. A failed probe leaves the saved broker unchanged. |
-| Syslog says unreachable | Collector DNS and UDP delivery | ICMP is only advisory; a collector blocking ping may still receive logs. |
+| Syslog says unreachable | Collector DNS and UDP delivery | The TCP port connect check is only advisory; a UDP-only collector still receives logs. |
 | Restart or crash | `sys.reset_reason`, `last_crash`, `last_reboot`, heap trend | Retain evidence and match a dump to the same build's ELF before clearing it. |
 
 ### Web status and pairing recovery

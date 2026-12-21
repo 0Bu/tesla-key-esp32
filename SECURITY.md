@@ -29,7 +29,7 @@ Web Serial **Flash** checks the boot candidate's project and the name, type and 
 
 ## MQTT transport
 
-Broker URIs accept optional case-insensitive `mqtt://` or `mqtts://` schemes and reject all others. Schemeless entries pick TLS (`mqtts://`) when credentials/userinfo are present and plaintext (`mqtt://`) otherwise. Explicit schemes normalize to lowercase while preserving authority/userinfo case and honoring explicit direction (so `mqtt://` can send credentials in cleartext). TLS verifies bundled CA roots with no plaintext fallback. Status reports transport and connection error without credentials. See [User Guide](USER_GUIDE.md#home-assistant-mqtt) for setup and [Architecture](ARCHITECTURE.md#home-assistant-mqtt-bridge) for admission/retries.
+Broker URIs accept optional case-insensitive `mqtt://` or `mqtts://` schemes and reject all others. Schemeless entries pick TLS (`mqtts://`) when credentials/userinfo are present or port `8883` is specified, and plaintext (`mqtt://`) otherwise. Explicit schemes normalize to lowercase while preserving authority/userinfo case, default an omitted port to `8883` (`mqtts://`) or `1883` (`mqtt://`), and honor explicit direction (so `mqtt://` can send credentials or use port `8883` in cleartext). TLS verifies bundled CA roots with SNI and no plaintext fallback. Status reports transport and connection error without credentials. See [User Guide](USER_GUIDE.md#home-assistant-mqtt) for setup and [Architecture](ARCHITECTURE.md#home-assistant-mqtt-bridge) for admission/retries.
 
 ## HTTP API exposure
 
@@ -127,7 +127,7 @@ Use release-mode encryption, hardware Secure Boot v2 and NVS encryption with a r
 
 [AGENTS.md](../AGENTS.md) owns authorization; read-only reviewers and lexical hooks do not replace sandboxing, protected environments or human approval. GitHub Actions are full-SHA pinned with bounded permissions/timeouts; runner OS and orchestration remain trusted infrastructure. Bench ingest hashes the report without proving physical firmware/signature/NVS observations.
 
-`.agents/agents/*.md` and `.agents/hooks.json` are validated by `tools/agent-config/selftest.sh`. The synchronous `PreToolUse` hook guards secrets, partitions, invariants and protected GitHub actions (Antigravity reviewers declare read tools only and disable shell/MCP inheritance—verify in the running client before relying on a reviewer).
+`.agents/agents/*.md` and `.agents/hooks.json` are validated by `tools/agent-config/selftest.sh`. The synchronous `PreToolUse` hook guards file, shell, MCP, and `run_workflow` tool calls for secrets, partitions, invariants and protected GitHub actions (Antigravity reviewers declare read tools only and disable shell/MCP inheritance—verify in the running client before relying on a reviewer).
 
 ## Configuration-only physical maintenance
 
