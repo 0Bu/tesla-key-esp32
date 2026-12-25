@@ -11,6 +11,7 @@ gate="$root/tools/agent-hooks/require-pr-gates.sh"
 # 1. Unit self-tests
 python3 "$root/tools/agent-hooks/agent_hook.py" --self-test
 python3 "$root/tools/agent-hooks/merge_payload.py" --self-test
+python3 "$root/tools/agent-hooks/pr_gates.py" --self-test
 
 # 2. CI / --check mode PR gate tests
 tmp="$(mktemp -d)"
@@ -82,10 +83,10 @@ if printf '@@ -1,2 +1,2 @@\n-FROM python:3.12-slim@sha256:%s\n+FROM python:3.13-
   exit 1
 fi
 
-# Missing, truncated, or incomplete pr-gate-lib.sh fails require-pr-gates.sh closed
+# Missing, truncated, or incomplete pr-gate-lib.sh / pr_gates.py fails require-pr-gates.sh closed
 lib_fix="$tmp/gate-copy"
 mkdir -p "$lib_fix/tools/agent-hooks"
-cp "$gate" "$root/tools/agent-hooks/merge_payload.py" "$lib_fix/tools/agent-hooks/"
+cp "$gate" "$root/tools/agent-hooks/merge_payload.py" "$root/tools/agent-hooks/pr_gates.py" "$lib_fix/tools/agent-hooks/"
 if AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/body-ok.md" AGENT_PR_HEAD_SHA="$head_sha" \
   AGENT_CHANGED_FILES_FILE="$tmp/files-docs.txt" \
   "$lib_fix/tools/agent-hooks/require-pr-gates.sh" --project-dir "$lib_fix" --no-discovery >/dev/null 2>&1; then

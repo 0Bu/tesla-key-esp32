@@ -65,46 +65,12 @@ Options:
                             stamps a gate without it and never runs the review itself.
   --auto-merge              After every condition holds, run the canonical squash merge
   --dry-run                 Diagnose only: no local commit/push, no stamping, no merge
-  --stats                   Display historical self-evaluation statistics
   --self-test               Run offline self-test suite
   -h, --help                Show this help message
 
 Exit codes: 0 ready/diagnosed, 1 blocked or failed, 2 usage/configuration, 3 gate records withheld.
 EOF
 }
-
-show_stats() {
-  if [ ! -f "$CACHE_FILE" ]; then
-    echo "ci-heal: no historical run statistics found at .tmp/ci-heal-cache.json"
-    return 0
-  fi
-  python3 - "$CACHE_FILE" <<'PY'
-import json, sys
-
-try:
-    with open(sys.argv[1], "r") as f:
-        data = json.load(f)
-    print("================================================================================")
-    print("ci-heal: HISTORICAL RUN STATISTICS")
-    print("================================================================================")
-    print(f"Total Recorded Runs:    {data.get('total_runs', 0)}")
-    print(f"Successful Runs:        {data.get('success_runs', 0)}")
-    freqs = data.get("failure_frequencies", {})
-    if freqs:
-        print("\nFailure Root Causes & Frequencies:")
-        for cause, count in sorted(freqs.items(), key=lambda x: x[1], reverse=True):
-            print(f"  - {cause}: {count}")
-    runs = data.get("recent_runs", [])
-    if runs:
-        print(f"\nRecent Runs ({len(runs)}):")
-        for r in runs[-5:]:
-            print(f"  PR #{r.get('pr')} | {r.get('status')} | {r.get('iterations')} iters | score {r.get('score')} | cause: {r.get('root_cause')}")
-    print("================================================================================")
-except Exception as e:
-    sys.stderr.write(f"ci-heal: error reading stats: {e}\n")
-PY
-}
-
 
 # ─── thin wrappers around git/gh so the flow can be tested offline ────────────────────────────
 git_local_head()      { git rev-parse HEAD; }
@@ -228,13 +194,14 @@ records_check_runs() {
 print_failed_job_logs() {
   local pr="$1"
   echo "ci-heal: fetching failure details for PR #$pr..."
-  local head_sha
+  local head_sha head_ref
   head_sha="$(get_pr_head_sha "$pr")"
+  head_ref="$(get_pr_head_ref "$pr" 2>/dev/null || true)"
 
   local failed_runs
   failed_runs="$(gh run list --repo "$REPO_TARGET" --commit "$head_sha" --json databaseId,conclusion,name,workflowName -q '.[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.databaseId) \(.name)"' 2>/dev/null || true)"
-  if [ -z "$failed_runs" ]; then
-    failed_runs="$(gh run list --repo "$REPO_TARGET" --limit 5 --json databaseId,conclusion,name -q '.[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.databaseId) \(.name)"' 2>/dev/null || true)"
+  if [ -z "$failed_runs" ] && [ -n "$head_ref" ]; then
+    failed_runs="$(gh run list --repo "$REPO_TARGET" --branch "$head_ref" --limit 5 --json databaseId,conclusion,name -q '.[] | select(.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure") | "\(.databaseId) \(.name)"' 2>/dev/null || true)"
   fi
 
   if [ -n "$failed_runs" ]; then
@@ -272,99 +239,9 @@ classify_failure() {
   fi
 }
 
-CACHE_FILE="$root/.tmp/ci-heal-cache.json"
-
-evaluate_and_optimize() {
-  local pr="$1" status="$2" iters="$3" max_iters="$4" duration_secs="$5" root_cause="$6" files_changed="$7" lines_changed="$8"
-
-  local score=100
-  if [ "$status" != "SUCCESS" ]; then
-    score=0
-  else
-    # Score formula: 100 for iteration 1, -15 for each additional iteration, floor 40
-    score=$((100 - (iters - 1) * 15))
-    if (( score < 40 )); then score=40; fi
-  fi
-
-  echo "================================================================================"
-  echo "ci-heal: RUN EVALUATION SCORECARD"
-  echo "================================================================================"
-  echo "  Outcome:             $status"
-  echo "  PR:                  #$pr"
-  echo "  Iterations:          $iters / $max_iters"
-  echo "  Duration:            ${duration_secs}s"
-  echo "  Identified Cause:    ${root_cause:-None / Clean}"
-  echo "  Fix Footprint:       not measured (placeholder counters: $files_changed files, $lines_changed lines)"
-  echo "  Efficiency Score:    $score / 100"
-  echo "--------------------------------------------------------------------------------"
-
-  if [ "${dry_run:-0}" -eq 1 ]; then
-    echo "ci-heal: [dry-run] skipping cache update (.tmp/ci-heal-cache.json)"
-    echo "================================================================================"
-    return 0
-  fi
-
-  mkdir -p "$root/.tmp"
-
-  python3 - "$CACHE_FILE" "$pr" "$status" "$iters" "$duration_secs" "${root_cause:-None}" "$score" <<'PY'
-import json, os, sys, time
-
-cache_file = sys.argv[1]
-pr = sys.argv[2]
-status = sys.argv[3]
-iters = int(sys.argv[4])
-duration = int(sys.argv[5])
-root_cause = sys.argv[6]
-score = int(sys.argv[7])
-
-data = {
-    "version": 1,
-    "last_updated": int(time.time()),
-    "total_runs": 0,
-    "success_runs": 0,
-    "failure_frequencies": {},
-    "recent_runs": []
-}
-
-if os.path.exists(cache_file):
-    try:
-        with open(cache_file, "r") as f:
-            data = json.load(f)
-    except Exception:
-        pass
-
-data["total_runs"] = data.get("total_runs", 0) + 1
-if status == "SUCCESS":
-    data["success_runs"] = data.get("success_runs", 0) + 1
-
-if root_cause and root_cause not in ("None", "None / Clean"):
-    freqs = data.setdefault("failure_frequencies", {})
-    freqs[root_cause] = freqs.get(root_cause, 0) + 1
-
-runs = data.setdefault("recent_runs", [])
-runs.append({
-    "pr": pr,
-    "status": status,
-    "iterations": iters,
-    "duration_secs": duration,
-    "root_cause": root_cause,
-    "score": score,
-    "timestamp": int(time.time())
-})
-data["recent_runs"] = runs[-20:]
-
-try:
-    with open(cache_file, "w") as f:
-        json.dump(data, f, indent=2)
-except Exception as e:
-    sys.stderr.write(f"ci-heal: warning: could not update cache: {e}\n")
-PY
-
-  echo "ci-heal: knowledge updated in .tmp/ci-heal-cache.json"
-  if [ -n "$root_cause" ] && [ "$root_cause" != "None" ] && [ "$root_cause" != "None / Clean" ]; then
-    echo "ci-heal: failure category '$root_cause' recorded in run statistics."
-  fi
-  echo "================================================================================"
+print_summary() {
+  local pr="$1" status="$2" iters="$3" max_iters="$4" duration_secs="$5" root_cause="$6"
+  echo "ci-heal: summary outcome=$status pr=#$pr iterations=$iters/$max_iters duration=${duration_secs}s cause=${root_cause:-None}"
 }
 
 run_local_verifications() {
@@ -623,8 +500,6 @@ run_heal() {
   local green=0 records_pending=0 review_fix gates rc g
   start_time="$(date +%s)"
   root_cause_detected="None"
-  files_changed_count=0
-  lines_changed_count=0
 
   branch="$(git_current_branch)"
   echo "================================================================================"
@@ -680,7 +555,7 @@ run_heal() {
         echo "ci-heal: no failed check could be identified (pending, cancelled or API error)." >&2
         echo "ci-heal: not treating this as a fixable failure — inspect 'gh pr checks $target_pr'." >&2
         duration=$(( $(date +%s) - start_time ))
-        evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "unidentified" 0 0
+        print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "unidentified"
         return 1
       fi
       root_cause_detected="$(classify_failure "$failed_info")"
@@ -689,7 +564,7 @@ run_heal() {
     if [ "$dry_run" -eq 1 ]; then
       echo "ci-heal: [dry-run] Stop without reproducing or pushing."
       duration=$(( $(date +%s) - start_time ))
-      evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected" 0 0
+      print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
       return 1
     fi
 
@@ -697,7 +572,7 @@ run_heal() {
     if ! run_local_verifications "$root_cause_detected"; then
       echo "ci-heal: local reproduction failed. Agent / developer remediation needed."
       duration=$(( $(date +%s) - start_time ))
-      evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected" "$files_changed_count" "$lines_changed_count"
+      print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
       return 1
     fi
 
@@ -706,14 +581,14 @@ run_heal() {
       echo "ci-heal: the working tree has uncommitted changes. ci-heal does not stage or commit;" >&2
       echo "ci-heal: commit the fix yourself (English message, no private identifiers), then re-run." >&2
       duration=$(( $(date +%s) - start_time ))
-      evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected" 0 0
+      print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
       return 1
     fi
     if [ "$local_sha" = "$head_sha" ]; then
       echo "ci-heal: nothing to push — local HEAD equals the failing PR head. Inspect the logs above," >&2
       echo "ci-heal: commit a fix, then re-run." >&2
       duration=$(( $(date +%s) - start_time ))
-      evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected" 0 0
+      print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
       return 1
     fi
     if ! git_is_ancestor "$head_sha" "$local_sha"; then
@@ -739,7 +614,7 @@ run_heal() {
     require_attestations "pre-push gate records" "$local_sha" "${prepush_gates[@]}" || rc=$?
     if [ "$rc" -ne 0 ]; then
       duration=$(( $(date +%s) - start_time ))
-      evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected" 0 0
+      print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
       return "$rc"
     fi
 
@@ -776,7 +651,7 @@ run_heal() {
   if [ "$green" -ne 1 ]; then
     echo "ci-heal: error: reached maximum retry limit ($max_retries). Manual intervention required." >&2
     duration=$(( $(date +%s) - start_time ))
-    evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected" "$files_changed_count" "$lines_changed_count"
+    print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
     return 1
   fi
 
@@ -825,7 +700,7 @@ run_heal() {
     fi
     echo "ci-heal: [dry-run] No gate was stamped and nothing was merged."
     duration=$(( $(date +%s) - start_time ))
-    evaluate_and_optimize "$target_pr" "SUCCESS" "$iteration" "$max_retries" "$duration" "$root_cause_detected" "$files_changed_count" "$lines_changed_count"
+    print_summary "$target_pr" "SUCCESS" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
     return 0
   fi
 
@@ -834,7 +709,7 @@ run_heal() {
     require_attestations "merge gate records" "$final_head" "${gate_list[@]}" || rc=$?
     if [ "$rc" -ne 0 ]; then
       duration=$(( $(date +%s) - start_time ))
-      evaluate_and_optimize "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected" 0 0
+      print_summary "$target_pr" "FAILED" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
       return "$rc"
     fi
     # Re-read the head immediately before the body edit so a stamp can never name a stale commit.
@@ -912,7 +787,7 @@ run_heal() {
   echo "================================================================================"
 
   duration=$(( $(date +%s) - start_time ))
-  evaluate_and_optimize "$target_pr" "SUCCESS" "$iteration" "$max_retries" "$duration" "$root_cause_detected" "$files_changed_count" "$lines_changed_count"
+  print_summary "$target_pr" "SUCCESS" "$iteration" "$max_retries" "$duration" "$root_cause_detected"
 
   if [ "$auto_merge" -eq 1 ]; then
     echo "ci-heal: --auto-merge enabled. Executing canonical squash merge..."
@@ -949,14 +824,11 @@ self_test() {
   [ -f "$root/.agents/skills/ci-heal/SKILL.md" ] \
     || { echo "self-test: .agents/skills/ci-heal/SKILL.md is missing" >&2; exit 1; }
 
-  # Test 3: scorecard and cache persistence
-  local orig_cache="$CACHE_FILE"
-  CACHE_FILE="$T/test-cache.json"
-  evaluate_and_optimize 42 "SUCCESS" 1 3 10 "repo-lint" 2 15 >/dev/null
-  [ -f "$CACHE_FILE" ] || { echo "self-test: cache file not written" >&2; exit 1; }
-  python3 -c "import json; d=json.load(open('$CACHE_FILE')); assert d['total_runs']==1; assert d['success_runs']==1; assert d['failure_frequencies']['repo-lint']==1; assert d['recent_runs'][0]['score']==100" \
-    || { echo "self-test: cache content invalid" >&2; exit 1; }
-  CACHE_FILE="$orig_cache"
+  # Test 3: compact run summary formatting (no hidden .tmp cache writes)
+  local summary_out
+  summary_out="$(print_summary 42 "SUCCESS" 1 3 10 "repo-lint")"
+  [[ "$summary_out" == *"outcome=SUCCESS"* && "$summary_out" == *"pr=#42"* && "$summary_out" == *"cause=repo-lint"* ]] \
+    || { echo "self-test: unexpected summary output: $summary_out" >&2; exit 1; }
 
   # Test 4: attestation parsing rejects everything that is not <known gate>=<one-line evidence>
   local bad
@@ -1142,10 +1014,10 @@ self_test() {
   [ ! -s "$gh_missing" ] \
     || { echo "self-test: gh invoked without --repo github.com/0Bu/tesla-key-esp32: $(cat "$gh_missing")" >&2; exit 1; }
   gh_call_count="$(wc -l < "$gh_calls" | tr -d ' ')"
-  [ "$gh_call_count" -eq 17 ] \
-    || { echo "self-test: expected 17 gh wrapper calls, got $gh_call_count" >&2; exit 1; }
+  [ "$gh_call_count" -eq 19 ] \
+    || { echo "self-test: expected 19 gh wrapper calls, got $gh_call_count" >&2; exit 1; }
   grep -Fq "run list --repo github.com/0Bu/tesla-key-esp32 --commit" "$gh_calls" \
-    && grep -Fq "run list --repo github.com/0Bu/tesla-key-esp32 --limit 5" "$gh_calls" \
+    && grep -Fq "run list --repo github.com/0Bu/tesla-key-esp32 --branch feature-xyz --limit 5" "$gh_calls" \
     && grep -Fq "timed_out" "$gh_calls" \
     && grep -Fq "startup_failure" "$gh_calls" \
     && grep -Fq "run view --repo github.com/0Bu/tesla-key-esp32 901 --log-failed" "$gh_calls" \
@@ -1194,7 +1066,6 @@ self_test() {
   local last_out last_rc
 
   scenario_defaults() {
-    [[ "${CACHE_FILE:-}" == "$T/"* ]] || CACHE_FILE="$T/cache.json"
     target_pr=42; max_retries=2; auto_merge=0; dry_run=0
     attest_names=(); attest_evidence=()
     STUB_HEAD="$SHA_A"; STUB_LOCAL="$SHA_A"; STUB_BRANCH=feature; STUB_REF=feature
@@ -1350,14 +1221,11 @@ self_test() {
   run_case sc_red_diverged 1
   expect_out red_diverged "diverged or behind"; expect_lines red_diverged "$LOG_PUSH" 0
 
-  CACHE_FILE="$T/dry-run-red-cache.json"
   sc_red_dry_run() { STUB_SEQ="red"; STUB_FAILED="build | COMPLETED | FAILURE | u"; dry_run=1; root="$T/dry-run-red-root"; }
   run_case sc_red_dry_run 1
   expect_lines red_dry_run "$LOG_VERIFY" 0; expect_lines red_dry_run "$LOG_PUSH" 0
-  expect_out red_dry_run "skipping cache update (.tmp/ci-heal-cache.json)"
-  [ ! -e "$CACHE_FILE" ] && [ ! -e "$T/dry-run-red-root/.tmp" ] \
-    || { echo "self-test: red_dry_run wrote cache or .tmp directory" >&2; fail=1; }
-  CACHE_FILE="$orig_cache"
+  [ ! -e "$T/dry-run-red-root/.tmp" ] \
+    || { echo "self-test: red_dry_run wrote .tmp directory" >&2; fail=1; }
 
   sc_wrong_branch() { STUB_REF=other; }
   run_case sc_wrong_branch 1
@@ -1630,19 +1498,15 @@ self_test() {
   run_case sc_green_files_unreadable 1
   expect_out green_files_unreadable "could not establish which gates"; expect_lines green_files_unreadable "$LOG_STAMPS" 0
 
-  CACHE_FILE="$T/dry-run-cache.json"
   sc_green_dry_run() { dry_run=1; root="$T/dry-run-root"; }
   run_case sc_green_dry_run 0
   expect_no_out green_dry_run "READY FOR MERGE"; expect_lines green_dry_run "$LOG_STAMPS" 0
-  expect_out green_dry_run "skipping cache update (.tmp/ci-heal-cache.json)"
-  [ ! -e "$CACHE_FILE" ] && [ ! -e "$T/dry-run-root/.tmp" ] \
-    || { echo "self-test: green_dry_run wrote cache or .tmp directory" >&2; fail=1; }
+  [ ! -e "$T/dry-run-root/.tmp" ] \
+    || { echo "self-test: green_dry_run wrote .tmp directory" >&2; fail=1; }
   sc_unidentified_dry_run() { STUB_SEQ="red"; STUB_FAILED=""; STUB_ROLLUP_EXTRA="logic-harness|IN_PROGRESS|"; dry_run=1; root="$T/dry-run-root"; }
   run_case sc_unidentified_dry_run 1
-  expect_out unidentified_dry_run "skipping cache update (.tmp/ci-heal-cache.json)"
-  [ ! -e "$CACHE_FILE" ] && [ ! -e "$T/dry-run-root/.tmp" ] \
-    || { echo "self-test: unidentified_dry_run wrote cache or .tmp directory" >&2; fail=1; }
-  CACHE_FILE="$orig_cache"
+  [ ! -e "$T/dry-run-root/.tmp" ] \
+    || { echo "self-test: unidentified_dry_run wrote .tmp directory" >&2; fail=1; }
 
   # Conditional gates follow the same predicates as the merge hook (stdin, GitHub file list)
   sc_feature_relevant() { base_attest; STUB_FILES="main/foo.cpp"; }
@@ -1814,7 +1678,6 @@ main() {
       --attest) [ "$#" -ge 2 ] || { echo "ci-heal: missing argument for --attest" >&2; exit 2; }; parse_attest_arg "$2"; shift 2 ;;
       --auto-merge) auto_merge=1; shift ;;
       --dry-run) dry_run=1; shift ;;
-      --stats) show_stats; exit 0 ;;
       --self-test) self_test; exit 0 ;;
       -h|--help) usage; exit 0 ;;
       *) echo "ci-heal: unknown option: $1" >&2; usage; exit 2 ;;

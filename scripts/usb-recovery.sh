@@ -3,23 +3,8 @@
 # Source with USB_RECOVERY_SOURCE_ONLY=1 to test functions directly.
 set -euo pipefail
 
-resolve_target() {
-  local target="${1:-${TARGET:-}}"
-  : "${target:?set TARGET to esp32, esp32s3, esp32c3 or esp32c6}"
-  case "$target" in
-    esp32)   SFX="";   FAMILY=ESP32 ;;
-    esp32s3) SFX=-s3;  FAMILY=ESP32-S3 ;;
-    esp32c3) SFX=-c3;  FAMILY=ESP32-C3 ;;
-    esp32c6) SFX=-c6;  FAMILY=ESP32-C6 ;;
-    *) echo "REFUSING: unsupported TARGET=$target" >&2; exit 1 ;;
-  esac
-  TARGET="$target"
-}
-
-file_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
-  else shasum -a 256 "$1" | awk '{print $1}'; fi
-}
+# shellcheck source=/dev/null
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-usb-flash.sh"
 
 verify_app_descriptor() {
   local app="${1:-${APP:?set APP}}"
@@ -33,6 +18,7 @@ verify_app_descriptor() {
 }
 
 fetch_release() {
+  guard_github_env
   resolve_target "${TARGET:-}"
   : "${RELEASE_TAG:?set RELEASE_TAG explicitly to the stable vX.Y.Z release to recover}"
   [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
@@ -121,6 +107,7 @@ fetch_release() {
 }
 
 fetch_main_artifact() {
+  guard_github_env
   resolve_target "${TARGET:-}"
   : "${RUNID:?set RUNID to a specific successful main build run}"
   [[ "$RUNID" =~ ^[1-9][0-9]*$ ]] || { echo "REFUSING: RUNID must be numeric" >&2; exit 1; }
@@ -167,6 +154,7 @@ fetch_main_artifact() {
 }
 
 fetch_support_images() {
+  guard_github_env
   resolve_target "${TARGET:-}"
   : "${RUNID:?select and validate Option A or B first}"
   : "${RUN_SHA:?select and validate Option A or B first}"
@@ -209,47 +197,25 @@ fetch_support_images() {
 probe_port() {
   resolve_target "${TARGET:-}"
   : "${PORT:?set PORT to the explicitly identified /dev device; never auto-select}"
-  [ -c "$PORT" ] || { echo "REFUSING: PORT is not a character device: $PORT" >&2; exit 1; }
-  local chip_cmd chip_raw detected
-  esptool chip-id --help >/dev/null 2>&1 && chip_cmd=chip-id || chip_cmd=chip_id
-  chip_raw=$(esptool -p "$PORT" "$chip_cmd" 2>&1 \
-    | grep -m1 -oE '(Chip is|Chip type:)[[:space:]]*[A-Za-z0-9()+/. -]+' \
-    | sed -E 's/^(Chip is|Chip type:)[[:space:]]*//' || true)
-  if [ -z "$chip_raw" ]; then
-    chip_raw=$(esptool -p "$PORT" --before no-reset "$chip_cmd" 2>&1 \
-      | grep -m1 -oE '(Chip is|Chip type:)[[:space:]]*[A-Za-z0-9()+/. -]+' \
-      | sed -E 's/^(Chip is|Chip type:)[[:space:]]*//' || true)
-  fi
-  [ -n "$chip_raw" ] || {
-    echo "REFUSING: no board answered on explicit PORT=$PORT; check cable or hold BOOT" >&2; exit 1;
-  }
-  case "$chip_raw" in
-    ESP32-S3*) detected=esp32s3 ;;
-    ESP32-C3*) detected=esp32c3 ;;
-    ESP32-C6*) detected=esp32c6 ;;
-    ESP32-D0WD*|ESP32-D2WD*|ESP32-S0WD*|ESP32-U4WDH*|ESP32-PICO-*|ESP32|"ESP32 "*) detected=esp32 ;;
-    *) echo "REFUSING: could not identify connected chip (esptool said: '$chip_raw')" >&2; exit 1 ;;
-  esac
-  [ "$detected" = "$TARGET" ] || {
-    echo "REFUSING: connected board is $detected but TARGET=$TARGET" >&2; exit 1;
-  }
-  echo "Connected: $detected on explicit $PORT (recovering as TARGET=$TARGET)"
+  detect_and_match_chip --fallback-no-reset
+  echo "Connected: $TARGET on explicit $PORT (recovering as TARGET=$TARGET)"
 }
 
 read_bootloader() {
   resolve_target "${TARGET:-}"
   : "${PORT:?run the explicit-port probe first}"
+  [ -c "$PORT" ] || { echo "REFUSING: PORT is not a character device: $PORT" >&2; exit 1; }
   local -a reset_args=()
   case "${NO_AUTO_RESET:-0}" in
     0) reset_args=() ;;
     1) reset_args=(--before no-reset --after no-reset) ;;
     *) echo "REFUSING: NO_AUTO_RESET must be 0 or 1" >&2; exit 1 ;;
   esac
-  local installed_boot_offset=0x0 installed_boot_len=0x8000 boot_info
-  [ "$TARGET" != esp32 ] || { installed_boot_offset=0x1000; installed_boot_len=0x7000; }
-  BOOT_IMAGE="$(mktemp -d "${TMPDIR:-/tmp}/tesla-recovery-boot.XXXXXX")/installed-bootloader.bin"
+  local boot_info
+  _BOOT_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/tesla-recovery-boot.XXXXXX")"
+  BOOT_IMAGE="$_BOOT_TMPDIR/installed-bootloader.bin"
   esptool --chip "$TARGET" -p "$PORT" ${reset_args[@]+"${reset_args[@]}"} \
-    read_flash "$installed_boot_offset" "$installed_boot_len" "$BOOT_IMAGE"
+    read_flash "$EXPECTED_BOOT_OFFSET" "$EXPECTED_BOOT_MAX" "$BOOT_IMAGE"
   boot_info=$(esptool image-info "$BOOT_IMAGE" 2>/dev/null) || boot_info=""
   printf '%s\n' "$boot_info" | grep -qx "Detected image type: $FAMILY" || {
     echo "REFUSING: the installed bootloader is not a readable $FAMILY image; seek separate step-2 approval" >&2
@@ -262,19 +228,27 @@ check_bootloader() {
   resolve_target "${TARGET:-}"
   : "${APP:?select and validate Option A or B first}"
   : "${PORT:?run the explicit-port probe first}"
+  _BOOT_TMPDIR=""
   if [ -n "${BOOTLOADER:-}" ]; then
     BOOT_IMAGE="$BOOTLOADER"
     printf 'BOOT_IMAGE=%s\n' "$BOOT_IMAGE"
   else
     read_bootloader
   fi
-  python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "$BOOT_IMAGE" --app "$APP"
+  local rc=0
+  python3 scripts/check-bootloader-compat.py --target "$TARGET" --bootloader "$BOOT_IMAGE" --app "$APP" || rc=$?
+  if [ -n "$_BOOT_TMPDIR" ]; then
+    rm -rf -- "$_BOOT_TMPDIR"
+  fi
+  return "$rc"
 }
 
 flash_recovery() {
   resolve_target "${TARGET:-}"
   : "${APP:?set APP}"
   : "${PORT:?set PORT}"
+  [ -c "$PORT" ] || { echo "REFUSING: PORT is not a character device: $PORT" >&2; exit 1; }
+  validate_regular_file_size "$APP" $((0x1e8000)) "signed recovery app"
   local -a extra_flash_args=() write_args=() activate_args=()
   case "${NO_AUTO_RESET:-0}" in
     0) write_args=(--after no-reset)
@@ -283,10 +257,15 @@ flash_recovery() {
        activate_args=(--before no-reset --after no-reset) ;;
     *) echo "REFUSING: NO_AUTO_RESET must be 0 or 1" >&2; exit 1 ;;
   esac
-  if [ -n "${BOOTLOADER:-}" ] || [ -n "${PARTITION_TABLE:-}" ]; then
+  if [ -n "${BOOTLOADER:-}" ] || [ -n "${PARTITION_TABLE:-}" ] || [ -n "${BOOT_OFFSET:-}" ]; then
     [ -n "${BOOTLOADER:-}" ] && [ -n "${PARTITION_TABLE:-}" ] && [ -n "${BOOT_OFFSET:-}" ] || {
       echo "REFUSING: partial bootloader/partition recovery selection" >&2; exit 1;
     }
+    [ "$BOOT_OFFSET" = "$EXPECTED_BOOT_OFFSET" ] || {
+      echo "REFUSING: BOOT_OFFSET=$BOOT_OFFSET does not match $TARGET expected offset $EXPECTED_BOOT_OFFSET" >&2; exit 1;
+    }
+    validate_regular_file_size "$BOOTLOADER" "$EXPECTED_BOOT_MAX" "recovery bootloader"
+    validate_regular_file_size "$PARTITION_TABLE" $((0x1000)) "recovery partition table"
     extra_flash_args=("$BOOT_OFFSET" "$BOOTLOADER" 0x8000 "$PARTITION_TABLE")
   fi
   if ! esptool --chip "$TARGET" -p "$PORT" "${write_args[@]}" write_flash \
@@ -322,9 +301,9 @@ verify_live() {
     echo "RECOVERY INCOMPLETE: exact version/platform/paired state not reachable within 60 seconds" >&2
     exit 1
   }
-  curl -fsS -X POST "http://$DEVICE_IP/ota/check" >/dev/null
+  curl --connect-timeout 5 --max-time 10 -fsS -X POST "http://$DEVICE_IP/ota/check" >/dev/null
   sleep 2
-  curl -fsS "http://$DEVICE_IP/ota/status" | jq .
+  curl --connect-timeout 5 --max-time 10 -fsS "http://$DEVICE_IP/ota/status" | jq .
 }
 
 if [ "${USB_RECOVERY_SOURCE_ONLY:-0}" != 1 ]; then

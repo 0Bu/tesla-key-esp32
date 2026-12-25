@@ -81,11 +81,17 @@ with tempfile.TemporaryDirectory(prefix="agent-source-canary-", dir=ROOT) as dir
         "CommandLine": f'gh pr create --body-file {body} --title "chore(agent): ok" && git push',
         "Cwd": str(ordinary),
     })))
-    title_first = run_pre_tool(ag_tool("run_command", {
+    assert allowed(run_pre_tool(ag_tool("run_command", {
         "CommandLine": f'gh pr create --title "chore(agent): ok" --body-file {body}',
         "Cwd": str(ordinary),
-    }))
-    assert denied(title_first) and "gh pr create needs one literal first --body/--body-file source." in title_first.get("reason", "")
+    })))
+    for bad_create in (
+        f'gh pr create --title "chore(agent): ok" --fill',
+        f'gh pr create --body-file {body} --web',
+        f'gh pr create --body-file {body} --body "extra"',
+    ):
+        bad_res = run_pre_tool(ag_tool("run_command", {"CommandLine": bad_create, "Cwd": str(ordinary)}))
+        assert denied(bad_res) and "gh pr create needs one literal --body/--body-file source." in bad_res.get("reason", ""), bad_create
     missing_hygiene = fixture / "missing_hygiene.md"
     missing_hygiene.write_text(f"- [x] $skill-audit clean — PR create/push gate @ {head}\n")
     no_hygiene_res = run_pre_tool(ag_tool("run_command", {
@@ -212,6 +218,9 @@ assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "T
 assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}})))
 assert allowed(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "chrome-devtools", "ToolName": "list_pages", "Arguments": {}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "gh-prod", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "gh-prod", "ToolName": "create_pull_request", "Arguments": {"title": "x"}})))
+assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "gh-prod", "ToolName": "push_files", "Arguments": {"files": []}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "create_pull_request", "Arguments": {"title": "x"}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "push_files", "Arguments": {"files": []}})))
 assert denied(run_pre_tool(ag_tool("call_mcp_tool", {"ServerName": "github", "ToolName": "graphql", "Arguments": {"query": "mutation { mergePullRequest(input:{}) { clientMutationId } }"}})))
@@ -295,13 +304,9 @@ with tempfile.TemporaryDirectory(prefix="agent-bootstrap-canary-") as directory:
     reject_python = tmp / "python3"
     reject_python.write_text("#!/bin/sh\nexit 1\n")
     reject_python.chmod(0o755)
-    fallback = tmp / "python3.14"
-    fallback.write_text('#!/bin/sh\n[ "$1" = "-c" ] && exit 0\nexit 1\n')
-    fallback.chmod(0o755)
     command = registered[0]["hooks"][0]["command"]
     payload = ag_tool("run_command", {"CommandLine": "git status --short", "Cwd": str(ROOT)})
     for source, env, run_cwd in [
-        (command, {**os.environ, "PATH": str(tmp) + ":/usr/bin:/bin", "TMPDIR": str(tmp / "missing")}, ROOT),
         (command, {**os.environ, "PATH": str(tmp) + ":/usr/bin:/bin"}, ROOT),
         (command, os.environ, ROOT / ".agents"),
         (command.replace("/tools/agent-hooks/agent_hook.py", "/tools/agent-hooks/missing-canary.py"), os.environ, ROOT),

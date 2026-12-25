@@ -1,6 +1,6 @@
 ---
 name: ota-release-verify
-description: Read-only verification that the published tesla-key-esp32 GitHub Pages OTA channel matches the latest immutable GitHub Release across all four targets (manifest, all 16 part bytes, RSA-PSS production pin, and ESP descriptors), with an optional explicitly approved live-device check.
+description: Read-only check that published GitHub Pages OTA files match the latest immutable GitHub Release across all four targets, with optional approved live check.
 ---
 
 Invoke `$ota-release-verify`. Read [AGENTS.md](../../../AGENTS.md) first; strictly read-only (never edits files, publishes Pages, modifies Releases, flashes hardware, or triggers `POST /ota/update`).

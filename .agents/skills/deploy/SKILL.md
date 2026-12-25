@@ -1,6 +1,6 @@
 ---
 name: deploy
-description: Verify and independently review a committed tesla-key-esp32 change locally before pushing, record the results in the PR, and squash merge the verified head. Follow the Dev build, passively detect an unambiguous USB tesla-key-esp32 bench for acceptance via deploy-bench, and skip bench acceptance without asking when none is unambiguously attached.
+description: Verify and review a committed change locally, push, update PR records, squash merge the exact head, watch main Dev build, and run automatic bench acceptance.
 ---
 
 Invoke `$deploy`. Read [AGENTS.md](../../../AGENTS.md) first; explicit user invocation authorizes the workflow below (automatic selection does not).

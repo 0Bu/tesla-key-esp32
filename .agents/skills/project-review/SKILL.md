@@ -1,6 +1,6 @@
 ---
 name: project-review
-description: "Read-only whole-project coherence review of tesla-key-esp32 for bugs, security risks, doc/code drift, documentation quality, config/build mismatches, and cross-cutting inconsistencies. A review request authorizes inspection and reporting only: do not edit files, stamp or edit PRs, commit, push, merge, release, flash, OTA, contact a live vehicle/device, or fix findings unless the user separately authorizes implementation."
+description: Read-only whole-project review of tesla-key-esp32 for bugs, security risks, doc/code drift, doc quality, and build/config mismatches.
 ---
 
 # Project review

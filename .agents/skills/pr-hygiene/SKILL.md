@@ -1,6 +1,6 @@
 ---
 name: pr-hygiene
-description: Read-only screen of this PR's commits, title/body and touched documentation for personal or private information (LAN IP addresses, MAC addresses, vehicle VINs, WiFi network names, hostnames, phone numbers, emails, private session/transcript links) and for content not written in English. Reports findings and the exact gate record only; never edits a commit, a file or a PR body, and never commits, pushes, merges, releases, flashes, OTAs, or contacts a live device/vehicle unless the user separately authorizes implementation.
+description: Read-only check of PR commits, title, body, and touched docs for private info (IPs, MACs, VINs, SSIDs, emails) and English-only text.
 ---
 
 Invoke `$pr-hygiene`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.

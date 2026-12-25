@@ -1,6 +1,6 @@
 ---
 name: add-logic-test
-description: Scaffold a new hardware-free pure-logic unit in main/logic/ and its CHECK cases in test/test_logic.cpp, so a decision/conversion the firmware makes is verified by the host-side mock build (the local "run it and see" loop that CI gates on). Use when extracting testable logic out of vehicle_ctrl/http_server/mqtt_ha/ota, adding a CHECK to the mock suite, or when asked to "add a logic test", "make this testable", "cover this in the mock build", or "add a pure-logic header".
+description: Scaffold a hardware-free unit in main/logic/ and CHECK cases in test/test_logic.cpp for host mock testing.
 ---
 
 Invoke `$add-logic-test`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.

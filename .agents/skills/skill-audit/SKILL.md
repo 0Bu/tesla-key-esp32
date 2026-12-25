@@ -1,6 +1,6 @@
 ---
 name: skill-audit
-description: Read-only drift audit of every canonical skill under .agents/skills and read-only reviewer under .agents/agents/ against tesla-key-esp32. Report contradictions and gate readiness only; never correct files, edit or stamp a PR body, commit, push, merge, release, flash, OTA, or contact a live device/vehicle unless the user separately authorizes implementation.
+description: Read-only drift audit of canonical skills under .agents/skills/ and read-only reviewers under .agents/agents/ against tesla-key-esp32.
 ---
 
 # Skill audit

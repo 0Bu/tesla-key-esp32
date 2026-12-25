@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "top=\"$(git rev-parse --show-toplevel)\" && bash \"$top/scripts/with-host-python.sh\" python3 \"$top/tools/agent-hooks/agent_hook.py\" pre-tool || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Project hook bootstrap failed\"}'",
+            "command": "top=\"$(git rev-parse --show-toplevel)\" && env -u OTA_SIGNING_KEY -u OTA_SIGNING_KEY_FILE python3 \"$top/tools/agent-hooks/agent_hook.py\" pre-tool || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"Project hook bootstrap failed\"}'",
             "timeout": 200
           }
         ]
