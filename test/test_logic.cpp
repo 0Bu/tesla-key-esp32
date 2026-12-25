@@ -8929,6 +8929,7 @@ static void test_rx_framing() {
         CHECK(frames.empty());
         CHECK(last_reason == tk::RxFramerDropReason::CorruptLength);
         CHECK(last_dropped == 4);
+        CHECK(framer.last_corrupt_length() == 0x1000);
         CHECK(framer.buffered_bytes() == 0);
         CHECK(framer.stats().corrupt_length_drops == 1);
 
@@ -8940,6 +8941,7 @@ static void test_rx_framing() {
         CHECK(nv == 1);
         CHECK(frames.size() == 1);
         CHECK(frames[0].size() == 2);
+        CHECK(framer.last_corrupt_length() == 0x1000);
         CHECK(framer.buffered_bytes() == 0);
     }
 
@@ -8947,11 +8949,20 @@ static void test_rx_framing() {
     {
         tk::RxFramer framer;
         tk::RxFramerDropReason last_reason = tk::RxFramerDropReason::None;
+        const uint8_t nonzero_corrupt[] = {0x09, 0x00, 0xAA};
+        framer.push_chunk(nonzero_corrupt, sizeof(nonzero_corrupt), 50,
+            [](const uint8_t*, size_t) {},
+            [&](tk::RxFramerDropReason r, size_t) { last_reason = r; });
+        CHECK(last_reason == tk::RxFramerDropReason::CorruptLength);
+        CHECK(framer.last_corrupt_length() == 0x0900);
+
+        last_reason = tk::RxFramerDropReason::None;
         const uint8_t zero_len[] = {0x00, 0x00, 0x01, 0x02};
         framer.push_chunk(zero_len, sizeof(zero_len), 100,
             [](const uint8_t*, size_t) {},
             [&](tk::RxFramerDropReason r, size_t) { last_reason = r; });
         CHECK(last_reason == tk::RxFramerDropReason::CorruptLength);
+        CHECK(framer.last_corrupt_length() == 0x0000);
         CHECK(framer.buffered_bytes() == 0);
     }
 
@@ -8971,6 +8982,7 @@ static void test_rx_framing() {
             [](const uint8_t*, size_t) {},
             [&](tk::RxFramerDropReason r, size_t) { last_reason = r; });
         CHECK(last_reason == tk::RxFramerDropReason::CorruptLength);
+        CHECK(framer.last_corrupt_length() == 0x0801);
         CHECK(framer.buffered_bytes() == 0);
     }
 
