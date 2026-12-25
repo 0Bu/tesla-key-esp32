@@ -43,7 +43,7 @@ case "${1:-}" in
     command -v openssl >/dev/null 2>&1 || { echo "openssl required for --source" >&2; exit 1; }
     temp="$(mktemp -d)"
     trap 'rm -rf "$temp"' EXIT
-    curl -fsSL --connect-timeout 10 --max-time 45 "$tarball_url" -o "$temp/package.tgz"
+    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 45 "$tarball_url" -o "$temp/package.tgz"
     actual_sri="sha512-$(openssl dgst -sha512 -binary "$temp/package.tgz" | openssl base64 -A)"
     [[ "$actual_sri" == "$expected_sri" ]] || {
       echo "npm tarball SRI mismatch: expected $expected_sri, got $actual_sri" >&2; exit 1;
@@ -52,8 +52,8 @@ case "${1:-}" in
     tar -xOf "$temp/package.tgz" package/LICENSE > "$temp/LICENSE"
     cmp "$temp/bundle.js" "$bundle" || { echo "vendored bundle differs from npm tarball" >&2; exit 1; }
     cmp "$temp/LICENSE" "$license" || { echo "vendored license differs from npm tarball" >&2; exit 1; }
-    curl -fsSL --connect-timeout 10 --max-time 20 https://raw.githubusercontent.com/nodeca/pako/2.1.0/LICENSE -o "$temp/pako.LICENSE"
-    curl -fsSL --connect-timeout 10 --max-time 20 https://raw.githubusercontent.com/nodeca/pako/2.1.0/lib/zlib/README -o "$temp/pako.zlib.README"
+    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 20 https://raw.githubusercontent.com/nodeca/pako/2.1.0/LICENSE -o "$temp/pako.LICENSE"
+    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 20 https://raw.githubusercontent.com/nodeca/pako/2.1.0/lib/zlib/README -o "$temp/pako.zlib.README"
     cmp "$temp/pako.LICENSE" "$pako_license" || { echo "vendored pako license differs from upstream" >&2; exit 1; }
     cmp "$temp/pako.zlib.README" "$pako_zlib" || { echo "vendored pako zlib notice differs from upstream" >&2; exit 1; }
     ;;
