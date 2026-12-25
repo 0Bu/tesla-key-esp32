@@ -1,6 +1,6 @@
 ---
 name: ship
-description: Coordinate an explicitly authorized PR merge, the resulting main build run (Dev channel, or a separately authorized manual stable-Release run), and one explicitly chosen delivery path (USB flash or OTA) for tesla-key-esp32. Never infer merge, release, flash, OTA, push, or PR-edit authority from a review, approval, or another step; confirm each mutation scope separately and use only provenance-bound signed artifacts while preserving NVS.
+description: Coordinate an explicitly authorized PR merge, resulting main build, and one approved delivery path (USB flash or OTA) using verified signed artifacts while preserving NVS.
 ---
 
 Invoke `$ship`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.

@@ -5,6 +5,10 @@ set -euo pipefail
 ROOT=$(git rev-parse --show-toplevel)
 cd "$ROOT"
 
+# shellcheck source=/dev/null
+. "$ROOT/scripts/lib-usb-flash.sh"
+guard_github_env
+
 for tool in git gh curl jq python3 esptool; do
   command -v "$tool" >/dev/null || { echo "REFUSING: missing required tool: $tool" >&2; exit 1; }
 done
@@ -46,11 +50,6 @@ release_asset_set() {
   '
 }
 
-file_sha256() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
-  else shasum -a 256 "$1" | awk '{print $1}'; fi
-}
-
 select_latest_immutable_release
 printf 'Release %s -> %s\n' "$RELEASE_TAG" "$SOURCE_SHA"
 
@@ -64,7 +63,7 @@ PAGES_JSON="$SNAPSHOT/pages-api.json"
 gh api repos/:owner/:repo/pages > "$PAGES_JSON"
 BASE=$(python3 scripts/check-pages-source.py "$PAGES_JSON" --print-url)
 BASE=${BASE%/}
-curl -fsSL --retry 2 --retry-all-errors "$BASE/manifest.json" -o "$SITE/manifest.json"
+curl --connect-timeout 10 --max-time 60 -fsSL --retry 2 --retry-all-errors "$BASE/manifest.json" -o "$SITE/manifest.json"
 
 FILES=(
   bootloader-esp32.bin partition-table-esp32.bin tesla-key-esp32.bin ota_data_initial-esp32.bin
@@ -73,7 +72,7 @@ FILES=(
   bootloader-esp32c6.bin partition-table-esp32c6.bin tesla-key-esp32-c6.bin ota_data_initial-esp32c6.bin
 )
 for file in "${FILES[@]}"; do
-  curl -fsSL --retry 2 --retry-all-errors "$BASE/$file" -o "$SITE/$file"
+  curl --connect-timeout 10 --max-time 60 -fsSL --retry 2 --retry-all-errors "$BASE/$file" -o "$SITE/$file"
 done
 
 START_ASSET_SET=$(printf '%s' "$RELEASE_JSON" | release_asset_set) || {

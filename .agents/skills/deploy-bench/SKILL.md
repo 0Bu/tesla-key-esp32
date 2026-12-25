@@ -1,6 +1,6 @@
 ---
 name: deploy-bench
-description: Identify the intended physical ESP32 bench among multiple USB boards (including automatic passive detection of a single attached tesla-key-esp32 USB bench for $deploy without overwriting foreign firmware, or direct interactive identification including Daikin benches), delegate signed app-only USB flashing to flash-esp32 (or usb-recovery's steps for a published image), then test the implementation on that same board. Does not publish or merge repository changes.
+description: Identify an explicit physical ESP32 bench over USB (auto-detecting one unambiguous tesla-key-esp32 board for $deploy without overwriting foreign firmware), flash signed app-only, and verify.
 ---
 
 Invoke `$deploy-bench` directly or delegate from an explicit user invocation of `$deploy`. Read

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,7 @@ EXPECTED_HOOK_CORE = {
     "merge_payload.py",
     "parallel-checks.sh",
     "pr-gate-lib.sh",
+    "pr_gates.py",
     "require-pr-gates.sh",
     "run_with_timeout.py",
     "selftest.sh",
@@ -70,7 +72,7 @@ FOREIGN_RESIDUE_RE = re.compile(
     r"daikin|x10a|heat.?pump|hp_modbus|victorialogs|schematic|absence|ui-use-case", re.IGNORECASE
 )
 HOOK_MATCHER = r"^(?:run_command|read_file|edit_file|write_file|view_file|replace_file_content|multi_replace_file_content|write_to_file|call_mcp_tool|run_workflow)$"
-HOOK_DISPATCH = 'top="$(git rev-parse --show-toplevel)" && bash "$top/scripts/with-host-python.sh" python3 "$top/tools/agent-hooks/agent_hook.py" pre-tool'
+HOOK_DISPATCH = 'top="$(git rev-parse --show-toplevel)" && env -u OTA_SIGNING_KEY -u OTA_SIGNING_KEY_FILE python3 "$top/tools/agent-hooks/agent_hook.py" pre-tool'
 HOOK_FALLBACK = """printf '%s\\n' '{"decision":"deny","reason":"Project hook bootstrap failed"}'"""
 
 
@@ -178,6 +180,14 @@ def check_hooks(root: Path) -> None:
         regular_file(root, f"tools/agent-hooks/{name}", "hook core file")
         if FOREIGN_RESIDUE_RE.search((core_dir / name).read_text(encoding="utf-8")):
             raise ConfigError(f"foreign-project policy residue found in tools/agent-hooks/{name}")
+    # Verify _CANONICAL_PARTITION_SHA256 in agent_hook.py matches scripts/check-partition-contract.py.
+    part_script = root / "scripts/check-partition-contract.py"
+    if part_script.is_file():
+        hook_text = (core_dir / "agent_hook.py").read_text(encoding="utf-8")
+        m_sha = re.search(r'^_CANONICAL_PARTITION_SHA256\s*=\s*"([0-9a-f]{64})"', hook_text, re.M)
+        actual_sha = hashlib.sha256(part_script.read_bytes()).hexdigest()
+        if not m_sha or m_sha.group(1) != actual_sha:
+            raise ConfigError("agent_hook.py _CANONICAL_PARTITION_SHA256 drifted from scripts/check-partition-contract.py")
 
 
 def check_repo(root: Path, *, budget: int = 24000) -> tuple[int, int]:
@@ -211,14 +221,13 @@ def check_repo(root: Path, *, budget: int = 24000) -> tuple[int, int]:
             if needle not in text:
                 raise ConfigError(f"{rel} is missing PR-policy contract: {needle}")
 
-    # Pin from main/idf_component.yml (fail closed if file exists without expected pin)
-    pin = None
+    # Pin from main/idf_component.yml (fail closed if missing or missing expected pin)
+    regular_file(root, "main/idf_component.yml", "IDF component manifest")
     idf_yml = root / "main/idf_component.yml"
-    if idf_yml.is_file():
-        m = re.search(r'git:\s*"https://github\.com/yoziru/tesla-ble\.git"\s+version:\s*"([^"]+)"', idf_yml.read_text(encoding="utf-8"))
-        if not m:
-            raise ConfigError("main/idf_component.yml is missing expected yoziru/tesla-ble pin")
-        pin = m.group(1)
+    m = re.search(r'git:\s*"https://github\.com/yoziru/tesla-ble\.git"\s+version:\s*"([^"]+)"', idf_yml.read_text(encoding="utf-8"))
+    if not m:
+        raise ConfigError("main/idf_component.yml is missing expected yoziru/tesla-ble pin")
+    pin = m.group(1)
 
     # Skills
     skills_dir = root / ".agents/skills"
@@ -247,12 +256,16 @@ def check_repo(root: Path, *, budget: int = 24000) -> tuple[int, int]:
         if pin and name in {"vehicle-command-audit", "skill-audit", "project-review"} and pin not in text:
             raise ConfigError(f"skill {name} pin assertion does not match idf_component.yml ({pin})")
 
-    # Extracted workflow scripts retain prod public-key digest pin and 31-char display version guard
+    # Extracted workflow scripts retain prod public-key digest pin and executable 31-char display version guard
+    regular_file(root, "scripts/lib-usb-flash.sh", "shared USB flash helper")
+    if FOREIGN_RESIDUE_RE.search((root / "scripts/lib-usb-flash.sh").read_text(encoding="utf-8")):
+        raise ConfigError("foreign-project policy residue found in scripts/lib-usb-flash.sh")
     prod_pin = "--expected-public-key-digest scripts/ota-signing-public-key.sha256"
+    len31_re = re.compile(r"^\s*(?!#).*(?:\(\(.*<= 31\s*\)\)|-le\s+31)", re.M)
     for rel in SKILL_SCRIPT_LINKS.values():
         regular_file(root, rel, "extracted workflow script")
         stext = (root / rel).read_text(encoding="utf-8")
-        if prod_pin not in stext or "<= 31" not in stext:
+        if prod_pin not in stext or not len31_re.search(stext):
             raise ConfigError(f"{rel} is missing signing-key digest pin or 31-char version guard")
 
     # Reviewers
@@ -290,8 +303,17 @@ def check_repo(root: Path, *, budget: int = 24000) -> tuple[int, int]:
         trig = unquote(fm.get("trigger", ""), rel)
         if trig not in {"always_on", "model_decision", "glob", "manual"}:
             raise ConfigError(f"rule {fname} has invalid trigger")
-        if trig == "glob" and set(fm) != {"trigger", "globs", "description"}:
-            raise ConfigError(f"glob rule {fname} frontmatter drifted")
+        if trig == "glob":
+            if set(fm) != {"trigger", "globs", "description"}:
+                raise ConfigError(f"glob rule {fname} frontmatter drifted")
+            raw_globs = unquote(fm["globs"], rel)
+            patterns = [p.strip() for p in raw_globs.split(",") if p.strip()]
+            if not patterns:
+                raise ConfigError(f"rule {fname} has empty globs")
+            if (root / "main/app_main.cpp").is_file():
+                for pat in patterns:
+                    if not any(root.glob(pat)):
+                        raise ConfigError(f"rule {fname} glob matches no files: {pat}")
 
     check_hooks(root)
     return len(skills), agents_size
@@ -313,6 +335,8 @@ def run_self_test(repo_root: Path) -> int:
         (fix / "scripts").mkdir()
         for rel in SKILL_SCRIPT_LINKS.values():
             shutil.copy2(repo_root / rel, fix / rel)
+        shutil.copy2(repo_root / "scripts/lib-usb-flash.sh", fix / "scripts/lib-usb-flash.sh")
+        shutil.copy2(repo_root / "scripts/check-partition-contract.py", fix / "scripts/check-partition-contract.py")
         shutil.copytree(repo_root / "tools/agent-hooks", fix / "tools/agent-hooks", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy2(repo_root / "AGENTS.md", fix / "AGENTS.md")
         check_repo(fix)

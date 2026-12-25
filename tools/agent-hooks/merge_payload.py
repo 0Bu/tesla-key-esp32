@@ -21,10 +21,13 @@ from typing import Any
 
 CANONICAL_REPO = "github.com/0Bu/tesla-key-esp32"
 REPO_SLUG = "0Bu/tesla-key-esp32"
-SHELL_TOOLS = {"run_command", "bash", "exec_command", "shell", "shell_command"}
+SHELL_TOOLS = {"run_command"}
 CHAIN_SEPS = {";", "&&", "||", "|", "|&", "&", "\n"}
 SUBSHELL_SEPS = {"(", ")", "{", "}"}
-READ_ONLY_CMDS = {"rg", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "less", "more"}
+READ_ONLY_CMDS = {
+    "rg", "grep", "egrep", "fgrep", "cat", "head", "tail", "wc", "less", "more",
+    "sha256sum", "shasum", "md5", "md5sum", "stat", "ls", "file", "diff", "cmp",
+}
 SAFE_GIT_READS = {"diff", "show", "log", "status", "blame", "grep", "rev-parse", "ls-files"}
 GRAPHQL_MERGE_RE = re.compile(r"\b(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest)\b")
 MCP_BLOCKED_RE = re.compile(
@@ -149,9 +152,42 @@ def split_segments(cmd: str) -> list[list[str]] | None:
     return segments
 
 
-def _is_read_only_segment(seg: list[str]) -> bool:
+def has_unquoted_output_redirect(seg: str) -> bool:
+    """Return True if seg contains an unquoted shell output redirection other than 2>/dev/null."""
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(seg)
+    while i < n:
+        ch = seg[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif not in_single and not in_double and ch == ">":
+            # Allow harmless stderr discard (`2>/dev/null` or `2> /dev/null`).
+            if i >= 1 and seg[i - 1] == "2" and (i == 1 or seg[i - 2].isspace()):
+                rest = seg[i + 1 :].lstrip(" ")
+                if rest.startswith("/dev/null") and (
+                    len(rest) == len("/dev/null") or rest[len("/dev/null")].isspace() or rest[len("/dev/null")] in ";|&)"
+                ):
+                    i += 1
+                    continue
+            return True
+        i += 1
+    return False
+
+
+def _is_read_only_segment(seg: list[str], raw_seg: str | None = None) -> bool:
+    if raw_seg is not None and has_unquoted_output_redirect(raw_seg):
+        return False
     if not seg:
         return True
+    if any(t in {">", ">>", ">|", "&>", "&>>", "<>"} for t in seg):
+        return False
     exe = Path(seg[0]).name
     if exe == "rg":
         if any(t in {"--pre", "--hostname-bin"} or t.startswith(("--pre=", "--hostname-bin=")) for t in seg[1:]):
@@ -521,13 +557,15 @@ def classify(payload: dict[str, Any]) -> dict[str, str]:
 
     if mcp_name:
         parts = mcp_name.split("__", 2)
+        direct_tool = mcp_tool if tool == "call_mcp_tool" else (parts[2] if len(parts) >= 3 else "")
         is_github = "github" in mcp_server or (len(parts) >= 2 and "github" in parts[1])
         blocked_github = is_github and (
             MCP_NAME_BLOCKED_RE.search(mcp_name)
             or ("graphql" in mcp_name and GRAPHQL_MERGE_RE.search(json.dumps(args)))
         )
-        blocked_unscoped = tool == "call_mcp_tool" and not mcp_server and bool(MCP_BLOCKED_RE.fullmatch(mcp_tool))
-        if blocked_github or blocked_unscoped:
+        # Block exact GitHub PR mutation tool names regardless of custom MCP server name.
+        blocked_exact_pr_tool = bool(direct_tool and MCP_BLOCKED_RE.fullmatch(direct_tool))
+        if blocked_github or blocked_exact_pr_tool:
             return {**empty, "action": "mcp merge", "error": "MCP PR publication/merge cannot bind the local audited bytes; use the guarded CLI path."}
         return empty
 
@@ -535,7 +573,7 @@ def classify(payload: dict[str, Any]) -> dict[str, str]:
         return empty
 
     cmd = ""
-    for k in ("CommandLine", "command", "cmd"):
+    for k in ("CommandLine", "command", "cmd", "commandline"):
         v = args.get(k)
         if isinstance(v, str) and v:
             cmd = v
@@ -630,49 +668,63 @@ def inspect_pre_tool_payload(payload: dict[str, Any]) -> tuple[bool, str]:
 
 
 def pr_create_body(spec: str, cwd: str) -> str:
-    """Extract literal PR body from first --body/--body-file option after `gh pr create`."""
+    """Extract the single literal --body/--body-file source from `gh pr create` flags in any order."""
     if not spec or spec.startswith("__GATE_UNSAFE_"):
         raise ValueError("unsafe create spec")
     words = shlex.split(spec, posix=True)
     if not words:
         raise ValueError("missing body option")
-    first = words[0]
-    if first in {"-b", "--body"}:
-        if len(words) < 2:
-            raise ValueError("missing body value")
-        body = words[1]
-        rest = words[2:]
-    elif first.startswith("--body="):
-        body = first.split("=", 1)[1]
-        rest = words[1:]
-    elif first in {"-F", "--body-file"} or first.startswith("--body-file="):
-        if first.startswith("--body-file="):
-            raw_path = first.split("=", 1)[1]
-            rest = words[1:]
-        else:
-            if len(words) < 2:
-                raise ValueError("missing body-file path")
-            raw_path = words[1]
-            rest = words[2:]
-        if not raw_path or raw_path == "-" or "\x00" in raw_path or "\n" in raw_path:
-            raise ValueError("invalid body-file path")
-        p = Path(raw_path)
-        if not p.is_absolute():
-            p = Path(cwd) / p
-        if p.is_symlink() or not p.is_file():
-            raise ValueError("body-file must be a regular non-symlink file")
-        body = p.read_text(encoding="utf-8")
-    else:
-        raise ValueError("first option must be --body or --body-file")
+    forbidden_flags = {
+        "-R", "--repo", "-H", "--head", "-w", "--web", "-T", "--template",
+        "--fill", "--fill-first", "--fill-verbose", "--recover",
+    }
+    forbidden_prefixes = ("--repo=", "--head=", "--template=", "--recover=")
+    body: str | None = None
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w == "--":
+            break
+        if w in forbidden_flags or w.startswith(forbidden_prefixes):
+            raise ValueError("repo/head/template/fill/web override not allowed")
+        if re.fullmatch(r"-[A-Za-z]{2,}", w) and any(c in w[1:] for c in "RHFbwT"):
+            raise ValueError("combined short flags with R/H/F/b/w/T not allowed")
+        if w in {"-b", "--body"} or w.startswith("--body="):
+            if body is not None:
+                raise ValueError("duplicate body option not allowed")
+            if w.startswith("--body="):
+                val = w.split("=", 1)[1]
+                i += 1
+            else:
+                if i + 1 >= len(words):
+                    raise ValueError("missing body value")
+                val = words[i + 1]
+                i += 2
+            body = val
+            continue
+        if w in {"-F", "--body-file"} or w.startswith("--body-file="):
+            if body is not None:
+                raise ValueError("duplicate body option not allowed")
+            if w.startswith("--body-file="):
+                raw_path = w.split("=", 1)[1]
+                i += 1
+            else:
+                if i + 1 >= len(words):
+                    raise ValueError("missing body-file path")
+                raw_path = words[i + 1]
+                i += 2
+            if not raw_path or raw_path == "-" or "\x00" in raw_path or "\n" in raw_path:
+                raise ValueError("invalid body-file path")
+            p = Path(raw_path)
+            if not p.is_absolute():
+                p = Path(cwd) / p
+            if p.is_symlink() or not p.is_file():
+                raise ValueError("body-file must be a regular non-symlink file")
+            body = p.read_text(encoding="utf-8")
+            continue
+        i += 1
     if not body or "\x00" in body:
-        raise ValueError("empty or invalid body")
-    for w in rest:
-        if w in {"-R", "--repo", "-H", "--head", "-b", "--body", "-F", "--body-file"} or w.startswith(
-            ("--repo=", "--head=", "--body=", "--body-file=")
-        ):
-            raise ValueError("repo/head override or duplicate body option not allowed")
-        if re.fullmatch(r"-[A-Za-z]{2,}", w) and any(c in w[1:] for c in "RHFb"):
-            raise ValueError("combined short flags with R/H/F/b not allowed")
+        raise ValueError("missing, empty, or invalid body")
     return body
 
 
@@ -746,6 +798,24 @@ def run_self_test() -> int:
     assert bash_actions("git --git-dir=/tmp/x push origin main") == ["push\t__GATE_UNSAFE_SHELL_CONTEXT__"]
     assert bash_actions('gh pr create --body "$BODY" --title t') == ["create\t__GATE_UNSAFE_SHELL_CONTEXT__"]
     assert pr_create_body("--body='hello world' --title t", ".") == "hello world"
+    assert pr_create_body("--title t --body='hello world'", ".") == "hello world"
+    for bad_create in (
+        "--title t --fill",
+        "--body x --web",
+        "--body x --body y",
+        "--body x --template pr.md",
+    ):
+        try:
+            pr_create_body(bad_create, ".")
+            raise AssertionError(f"bad pr_create_body accepted: {bad_create}")
+        except ValueError:
+            pass
+    # Redirect detection on read-only segments
+    assert has_unquoted_output_redirect('cat /dev/null > ./"partitions.csv"')
+    assert has_unquoted_output_redirect("cat <<< 'x' > sdkconfig.defaults")
+    assert not has_unquoted_output_redirect("rg 'a > b' docs/DEVELOPMENT.md")
+    assert not has_unquoted_output_redirect("cat partitions.csv 2>/dev/null")
+    assert not _is_read_only_segment(["cat", "a"], "cat a > b")
     # CWD precedence: args.Cwd must override top-level payload.cwd
     override_payload = {
         "cwd": "/repo",
@@ -758,10 +828,14 @@ def run_self_test() -> int:
         raise AssertionError("conflicting Cwd/cwd did not raise")
     except ValueError:
         pass
-    # Scoped MCP checks: non-GitHub merge_cells and read-only GitHub get_merge_queue allowed; GitHub merge_pull_request blocked
+    # Scoped MCP checks: non-GitHub merge_cells and read-only GitHub get_merge_queue allowed;
+    # GitHub and custom-named MCP PR mutation tools blocked
     assert not classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "gsheets", "ToolName": "merge_cells", "Arguments": {}}}}).get("error")
     assert not classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "github", "ToolName": "get_merge_queue", "Arguments": {}}}}).get("error")
     assert classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "github", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}}}}).get("error")
+    assert classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "gh-prod", "ToolName": "merge_pull_request", "Arguments": {"pullNumber": 1}}}}).get("error")
+    assert classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "gh-prod", "ToolName": "create_pull_request", "Arguments": {"title": "x"}}}}).get("error")
+    assert classify({"toolCall": {"name": "call_mcp_tool", "args": {"ServerName": "gh-prod", "ToolName": "push_files", "Arguments": {"files": []}}}}).get("error")
     assert classify({"toolCall": {"name": "mcp__corp_github__merge_pull_request", "args": {"pullNumber": 1}}}).get("error")
     assert classify({"toolCall": {"name": "mcp__github__auto_merge", "args": {"pullNumber": 1}}}).get("error")
     assert inspect_pre_tool_payload({"cwd": "/repo", "toolCall": {"name": "run_command", "args": {"CommandLine": "git status --short"}}}) == (False, "")

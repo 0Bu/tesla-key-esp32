@@ -1,6 +1,6 @@
 ---
 name: vehicle-command-audit
-description: Read-only three-way conformance audit of tesla-key-esp32 against teslamotors/vehicle-command and the capabilities of the pinned yoziru/tesla-ble. Report upstream/local/feasibility findings; do not edit code/docs/dependencies, publish, or contact a vehicle unless the user separately authorizes implementation.
+description: Read-only three-way conformance audit of tesla-key-esp32 against teslamotors/vehicle-command and pinned yoziru/tesla-ble.
 ---
 
 Invoke `$vehicle-command-audit`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.

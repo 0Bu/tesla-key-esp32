@@ -43,17 +43,17 @@ if echo "$staged_files" | grep -q '^managed_components/'; then
     exit 1
 fi
 
-# 4. Guard against ESP-IDF/FreeRTOS includes in main/logic/
+# 4. Guard against ESP-IDF/FreeRTOS/NVS/cJSON/NimBLE includes in main/logic/
 if echo "$staged_files" | grep -q '^main/logic/'; then
-    if git diff --cached -- 'main/logic/' | grep -Eq '^\+[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](esp_|freertos/|nvs)'; then
-        echo "BLOCKED by pre-commit: main/logic/ must remain completely free of ESP-IDF, FreeRTOS, and NVS headers for host testability" >&2
+    if git diff --cached -- 'main/logic/' | grep -Eq '^\+[[:space:]]*#[[:space:]]*include[[:space:]]*[<"](esp_|freertos/|nvs(\.h|_flash\.h|_handle\.hpp)|cJSON\.h|nimble/|host/ble_|soc/|driver/|lwip/|mbedtls/|psa/)'; then
+        echo "BLOCKED by pre-commit: main/logic/ must remain free of ESP-IDF, FreeRTOS, NVS, cJSON, and NimBLE headers for host testability" >&2
         exit 1
     fi
 fi
 
-# 5. Guard against eval / document.write in main/www/
-if echo "$staged_files" | grep -q '^main/www/.*\.js$'; then
-    if git diff --cached -- 'main/www/*.js' | grep -E '^\+' | grep -Ev '^\+\+\+ ' | grep -Eq '(^|[^A-Za-z0-9_$])(eval|document\.write)[[:space:]]*\('; then
+# 5. Guard against eval / document.write in main/www/ (.js/.mjs/.html/.htm)
+if echo "$staged_files" | grep -Eq '^main/www/.*\.(js|mjs|html?)$'; then
+    if git diff --cached -- 'main/www/*.js' 'main/www/*.mjs' 'main/www/*.html' 'main/www/*.htm' | grep -E '^\+' | grep -Ev '^\+\+\+ ' | grep -Eq '(^|[^A-Za-z0-9_$])(eval|document\.write)[[:space:]]*\('; then
         echo "BLOCKED by pre-commit: eval() and document.write() are strictly banned in main/www/ to prevent DOM XSS" >&2
         exit 1
     fi

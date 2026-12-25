@@ -73,59 +73,79 @@ def check(health: str, e2e: str, snapshot: str) -> None:
 
 def check_recovery_scope(scrub: str) -> None:
     recovery_script = shlex.quote(str(ROOT / "scripts/usb-recovery.sh"))
-    prefix = """
-export BOOTLOADER=boot.bin PARTITION_TABLE=table.bin BOOT_OFFSET=0x0
-TARGET=esp32s3 PORT=/dev/cu.EXPLICIT_TEST APP=app.bin
-esptool() { printf '%s\\n' "$*"; }
+    with tempfile.TemporaryDirectory() as td:
+        app_path = Path(td) / "app.bin"
+        boot_path = Path(td) / "boot.bin"
+        table_path = Path(td) / "table.bin"
+        app_path.write_bytes(b"\x00" * 16)
+        boot_path.write_bytes(b"\x00" * 16)
+        table_path.write_bytes(b"\x00" * 16)
+        prefix = f"""
+export BOOTLOADER={shlex.quote(str(boot_path))} PARTITION_TABLE={shlex.quote(str(table_path))} BOOT_OFFSET=0x0
+TARGET=esp32s3 PORT=/dev/null APP={shlex.quote(str(app_path))}
+esptool() {{ printf '%s\\n' "$*"; }}
 """
-    manual = "--before no-reset --after no-reset"
-    modes = [(0, "--after no-reset", "--before no-reset --after hard-reset"), (1, manual, manual)]
-    for no_auto_reset, write, activate in modes:
-        body = (
-            prefix
-            + scrub
-            + f"\nUSB_RECOVERY_SOURCE_ONLY=1 . {recovery_script}\n"
-            + f"NO_AUTO_RESET={no_auto_reset} flash_recovery\n"
+        manual = "--before no-reset --after no-reset"
+        modes = [(0, "--after no-reset", "--before no-reset --after hard-reset"), (1, manual, manual)]
+        for no_auto_reset, write, activate in modes:
+            body = (
+                prefix
+                + scrub
+                + f"\nUSB_RECOVERY_SOURCE_ONLY=1 . {recovery_script}\n"
+                + f"NO_AUTO_RESET={no_auto_reset} flash_recovery\n"
+            )
+            result = subprocess.run(["bash", "-c", body], capture_output=True, text=True, timeout=10)
+            port_args = "--chip esp32s3 -p /dev/null"
+            expected = [f"{port_args} {write} write_flash 0x20000 {app_path}",
+                        f"{port_args} {activate} erase_region 0xf000 0x2000"]
+            assert result.returncode == 0 and result.stdout.splitlines() == expected, result
+        # Negative control: mismatched BOOT_OFFSET (e.g. 0x9000 NVS!) must be refused.
+        bad_offset = (
+            f"TARGET=esp32s3 PORT=/dev/null APP={shlex.quote(str(app_path))} "
+            f"BOOTLOADER={shlex.quote(str(boot_path))} PARTITION_TABLE={shlex.quote(str(table_path))} BOOT_OFFSET=0x9000\n"
+            "esptool() { printf '%s\\n' \"$*\"; }\n"
+            f"USB_RECOVERY_SOURCE_ONLY=1 . {recovery_script}\n"
+            "flash_recovery\n"
         )
-        result = subprocess.run(["bash", "-c", body], capture_output=True, text=True, timeout=10)
-        port_args = "--chip esp32s3 -p /dev/cu.EXPLICIT_TEST"
-        expected = [f"{port_args} {write} write_flash 0x20000 app.bin",
-                    f"{port_args} {activate} erase_region 0xf000 0x2000"]
-        assert result.returncode == 0 and result.stdout.splitlines() == expected, result
+        bad_res = subprocess.run(["bash", "-c", bad_offset], capture_output=True, text=True, timeout=10)
+        assert bad_res.returncode != 0 and not bad_res.stdout.strip(), bad_res
 
 
 def check_ship_reset() -> None:
     ship_script = shlex.quote(str(ROOT / "scripts/ship-deliver.sh"))
-    prefix = r"""
-PORT=/dev/null TARGET=esp32s3 FAMILY=ESP32-S3 VERSION=1.2.3 APP=app.bin BOOT_IMAGE=boot.bin
-python3() { return 0; }
-esptool() {
+    with tempfile.TemporaryDirectory() as td:
+        app_path = Path(td) / "app.bin"
+        app_path.write_bytes(b"\x00" * 16)
+        prefix = f"""
+PORT=/dev/null TARGET=esp32s3 FAMILY=ESP32-S3 VERSION=1.2.3 APP={shlex.quote(str(app_path))} BOOT_IMAGE=boot.bin
+python3() {{ return 0; }}
+esptool() {{
   case "$*" in
-    image-info*) printf 'Detected image type: ESP32-S3\nApp version: 1.2.3\n' ;;
+    image-info*) printf 'Detected image type: ESP32-S3\\nApp version: 1.2.3\\n' ;;
     *chip-id*) echo 'Chip type: ESP32-S3' ;;
     *write_flash*) echo "$*"; [ "$FAIL_WRITE" = 0 ] ;;
     *erase_region*) echo "$*" ;;
     *) return 1 ;;
   esac
-}
+}}
 """
-    for manual in (0, 1):
-        for fail in (0, 1):
-            script = (
-                f"NO_AUTO_RESET={manual} FAIL_WRITE={fail}\n"
-                + prefix
-                + f"SHIP_DELIVER_SOURCE_ONLY=1 . {ship_script}\n"
-                + "usb_flash\n"
-            )
-            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
-            write = "--before no-reset --after no-reset" if manual else "--after no-reset"
-            reset = "no-reset" if manual else "hard-reset"
-            port = "--chip esp32s3 -p /dev/null"
-            expected = [f"{port} {write} write_flash 0x20000 app.bin"]
-            if not fail:
-                expected.append(f"{port} --before no-reset --after {reset} erase_region 0xf000 0x2000")
-            assert (result.returncode != 0) == bool(fail), result
-            assert result.stdout.splitlines()[2:] == expected, result
+        for manual in (0, 1):
+            for fail in (0, 1):
+                script = (
+                    f"NO_AUTO_RESET={manual} FAIL_WRITE={fail}\n"
+                    + prefix
+                    + f"SHIP_DELIVER_SOURCE_ONLY=1 . {ship_script}\n"
+                    + "usb_flash\n"
+                )
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+                write = "--before no-reset --after no-reset" if manual else "--after no-reset"
+                reset = "no-reset" if manual else "hard-reset"
+                port = "--chip esp32s3 -p /dev/null"
+                expected = [f"{port} {write} write_flash 0x20000 {app_path}"]
+                if not fail:
+                    expected.append(f"{port} --before no-reset --after {reset} erase_region 0xf000 0x2000")
+                assert (result.returncode != 0) == bool(fail), result
+                assert result.stdout.splitlines()[2:] == expected, result
 
 
 def check_local_port(block: str) -> None:

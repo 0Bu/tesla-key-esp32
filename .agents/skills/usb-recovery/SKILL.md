@@ -1,6 +1,6 @@
 ---
 name: usb-recovery
-description: Recover a tesla-key-esp32 board that is boot-looping, refusing OTA with a confirmed signing-authority mismatch, or otherwise unreachable over WiFi by USB-flashing a published, provenance-verified CI-signed image to ota_0 and erasing otadata while preserving NVS (WiFi, VIN, pairing, sessions). Requires explicit user authorization for the target board, port, and write ranges, and separate explicit approval before any live HTTP/OTA verification.
+description: Recover a boot-looping or unreachable board by USB-flashing a provenance-verified CI-signed image to ota_0 and erasing otadata while preserving NVS (explicit approval required).
 ---
 
 Invoke `$usb-recovery`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.

@@ -1,6 +1,6 @@
 ---
 name: flash-esp32
-description: Build local tesla-key-esp32 firmware with pinned Docker ESP-IDF or download a provenance-bound signed-pr-preview artifact, verify signing and bootloader compatibility, and perform an explicitly authorized app-only USB flash (preserving bootloader, partition table, and NVS).
+description: Build with pinned Docker ESP-IDF or fetch a signed PR preview, verify signing and bootloader compatibility, and run an explicitly approved app-only USB flash.
 ---
 
 Invoke `$flash-esp32`. Read [AGENTS.md](../../../AGENTS.md) first; no extra authorization is implied.

@@ -1,6 +1,6 @@
 ---
 name: ci-heal
-description: Monitors GitHub Actions CI after push, runs host preflights, pushes an operator-authored fix commit with attested pre-push records, and reports merge readiness only from green CI on the exact head plus explicitly attested gate records. Protocol, sanitizer and compiler reproduction are separate operator steps. Never authors commits, never runs the reviews it records, and never merges without separate authorization.
+description: Monitor post-push PR CI, run host preflights, push operator-committed fixes with attested records, and verify exact-head merge readiness.
 ---
 
 Invoke `$ci-heal`. Read [AGENTS.md](../../../AGENTS.md) first; its one standing exception is the
@@ -160,14 +160,6 @@ pushing or merging and is incompatible with `--auto-merge`.
 
 ---
 
-## Phase 6: Evaluation, Scorecard & Run Statistics
+## Phase 6: Run Summary
 
-Paths that reach `evaluate_and_optimize()` report the following; some early refusals return
-before evaluation:
-
-1. **Report Run Metrics**: iterations vs limit, duration, and failure category (`repo-lint`,
-   `agent-config`, `mock-tests`, `pr-gates`, `build-contracts`, `sanitizers`, `compiler`,
-   `general-ci-failure`, or `unidentified`). Fix-footprint counters are unmeasured placeholders.
-2. **Present Scorecard** summarizing the outcome and root cause.
-3. **Persist Statistics (`.tmp/ci-heal-cache.json`)**: untracked local reporting cache; cache data
-   does not select or prioritize checks (preflight priority comes from the current failure category).
+Paths that complete or stop in `run_heal()` emit a single-line summary (`outcome`, PR, iterations vs limit, duration, and failure category: `repo-lint`, `agent-config`, `mock-tests`, `pr-gates`, `build-contracts`, `sanitizers`, `compiler`, `general-ci-failure`, or `unidentified`) with no hidden cache writes.
