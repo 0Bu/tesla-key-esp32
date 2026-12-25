@@ -622,9 +622,16 @@ void VehicleController::process_ble_host_events_() {
                         case tk::RxFramerDropReason::InterChunkTimeout:
                             ESP_LOGW(TAG, "RX framer: inter-chunk timeout, dropped %zu stale bytes", dropped);
                             break;
-                        case tk::RxFramerDropReason::CorruptLength:
-                            ESP_LOGW(TAG, "RX framer: corrupt length prefix, dropped %zu bytes", dropped);
+                        case tk::RxFramerDropReason::CorruptLength: {
+                            const uint16_t declared = command_runner_.rx_framer().last_corrupt_length();
+                            ESP_LOGW(TAG,
+                                     "RX framer: corrupt length prefix 0x%04x (declared=%u, chunk=%zu), dropped %zu bytes",
+                                     static_cast<unsigned>(declared),
+                                     static_cast<unsigned>(declared),
+                                     static_cast<size_t>(event.size),
+                                     dropped);
                             break;
+                        }
                         case tk::RxFramerDropReason::BufferOverflow:
                             ESP_LOGE(TAG, "RX framer: buffer overflow, dropped %zu bytes", dropped);
                             break;

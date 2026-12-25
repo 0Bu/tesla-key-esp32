@@ -55,6 +55,8 @@ public:
     size_t buffered_bytes() const noexcept { return buffer_.size(); }
     const RxFramerStats& stats() const noexcept { return stats_; }
     uint32_t timeout_ms() const noexcept { return timeout_ms_; }
+    // Rejected 2-byte big-endian length prefix from the latest CorruptLength drop (diagnostics only).
+    uint16_t last_corrupt_length() const noexcept { return last_corrupt_length_; }
 
     // Standalone timeout check. Drops stale incomplete buffer if elapsed time exceeds timeout_ms_.
     // Useful for periodic task ticks without requiring incoming data.
@@ -134,6 +136,7 @@ public:
                 buffer_.clear();
                 has_chunk_time_ = false;
                 stats_.corrupt_length_drops++;
+                last_corrupt_length_ = expected_payload_len;
                 drop_cb(RxFramerDropReason::CorruptLength, dropped);
                 break;
             }
@@ -177,6 +180,7 @@ private:
     size_t max_payload_;
     uint32_t last_chunk_time_ms_{0};
     bool has_chunk_time_{false};
+    uint16_t last_corrupt_length_{0};
     uint32_t reset_generation_{0};
     std::vector<uint8_t> buffer_;
     RxFramerStats stats_{};
