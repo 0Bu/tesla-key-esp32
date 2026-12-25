@@ -40,6 +40,8 @@ scripts/check-local.sh --candidate      # select checks for the clean committed 
 scripts/check-local.sh --verify-receipt # confirm the push receipt without retesting
 ```
 
+For day-to-day local iteration, the root [`Makefile`](../Makefile) provides a thin GNU-Make facade (`make help`, `make test`, `make test-agent`, `make test-pr-gates`, `make lint`, `make check`, `make build TARGET=esp32s3`, `make build-all`, `make hooks`, `make clean`). Security-sensitive operations (signing, PR create/push/merge, USB flash, OTA, NVS, live E2E) intentionally remain on their explicit CLI/script entrypoints so hooks and approvals stay transparent.
+
 Start with focused [host/runtime/browser checks](../test/README.md#run-it). `--candidate` requires `origin/main` as an ancestor, selects link checks for prose-only diffs (`check-change-scope.py`) and four-target verification for publication inputs, and writes a receipt binding commit, base, profile and `esp-idf-toolchain.txt` (on macOS, sanitizers run in pinned Docker). See [PR review policy](../AGENTS.md#pr-and-review) and [protected publication](SECURITY.md#release-pipeline-and-trust-boundaries).
 
 - **CI scheduling & Dev concurrency:** On `main`, GitHub requires `current-head-records` and an up-to-date branch; ordinary PRs skip `build` (optional for merge alongside CodeQL). Release-relevant merges run parallel Dev host jobs (`logic-harness`, `logic-test`) alongside producer and independent four-target builds before signing/Pages deploy. On `main` pushes, unprivileged `prepare`, host checks and IDF builds recheck the public Git ref after 20 s of long work and abort when superseded (`Superseded Dev work` in job logs; missing ref reads defer to publication head checks). Unprivileged `prepare` accepts an empty `latest`-stable base only when no eligible immutable latest Release exists (max 3 API retries; malformed/denied responses fail; signed previews still require an eligible base).
@@ -101,11 +103,11 @@ Compatible historical tables need not match today's byte-for-byte outside those 
 
 ### Local OTA test before merge
 
-Global maintainer skill `$ota` tests local source on an explicitly selected production board before merge/feed publication using [`scripts/dev-ota-upload.py`](../scripts/dev-ota-upload.py) (read `--help` and project rules; skill edits grant no live/signing/upload authority, and CI/PR stamps are not local prerequisites though still required at merge).
+Global maintainer skill `$esp32-ota` tests local source on an explicitly selected board before merge/feed publication using [`scripts/dev-ota-upload.py`](../scripts/dev-ota-upload.py) (read `--help` and project rules; skill edits grant no live/signing/upload authority, and CI/PR stamps are not local prerequisites though still required at merge).
 
 1. `prepare --evidence <abs-private-dir> --inventory <abs-private-json> --board <approved-id> --version <intended-version>` snapshots the tree (including untracked non-ignored files). The `0600` private inventory outside Git binds one board's project, target, literal IP and hardware MAC (no discovery, default board, S3 default, or auto channel change).
 2. `tests` and `build` (with the same `--evidence` dir) run host/contract/format checks and pinned Docker build; version must satisfy the running version-core floor. Sign those exact bytes via a separately authorized standalone signer (helper never reads private keys), then run `bind-image --image <abs-signed-app.bin> --sha256 <signed-sha256>` to verify the pin, project/chip/version/size and build correspondence.
-3. `check` is offline. `preflight` performs live passive HTTP reads and requires explicit `$ota` live-read approval for the target (distinct from `$deploy-bench`'s USB preflight). `execute --execute --case-id <case-id>` requires explicit board-test authorization, saved `dev`, stable verification and adequate memory; it rechecks all evidence and consumes an exclusive attempt marker before its sole POST (timeouts/refusals/lost replies never authorize retry, channel change or alternate delivery).
+3. `check` is offline. `preflight` performs live passive HTTP reads and requires explicit `$esp32-ota` live-read approval for the target (distinct from `$deploy-bench`'s USB preflight). `execute --execute --case-id <case-id>` requires explicit board-test authorization, saved `dev`, stable verification and adequate memory; it rechecks all evidence and consumes an exclusive attempt marker before its sole POST (timeouts/refusals/lost replies never authorize retry, channel change or alternate delivery).
 
 Acceptance requires a distinct boot nonce, expected ELF/version/project/chip, unchanged identity/retention and stable runtime; mark unexercised vehicle/evcc behavior **not run** until explicitly tested ([API](API.md#direct-signed-firmware-upload), [security](SECURITY.md#ota-self-update)).
 
@@ -136,7 +138,7 @@ Adding/updating a reference requires independently verifying CI source + toolcha
 
 ## Running workflow shell blocks
 
-Multi-step delivery, recovery, and flash procedures live in [`scripts/`](../scripts/) (`ship-deliver.sh`, `usb-recovery.sh`, `ota-release-verify.sh`, `flash-esp32.sh`). The `PreToolUse` hook guards secrets, `partitions.csv`, project invariants, `run_workflow` scripts, and protected PR create/push/merge actions. When combining multiple skill steps in a scratch/`$TMPDIR` script:
+Multi-step delivery, recovery, and flash procedures live in [`scripts/`](../scripts/) (`ship-deliver.sh`, `usb-recovery.sh`, `ota-release-verify.sh`, `flash-esp32.sh`, sharing `lib-usb-flash.sh`). The `PreToolUse` hook runs `tools/agent-hooks/agent_hook.py` directly on host `python3` (unsetting `OTA_SIGNING_KEY*`) to guard secrets, `partitions.csv`, project invariants, `run_workflow` scripts, and delegates protected PR create/push/merge actions to the unified `tools/agent-hooks/pr_gates.py` engine. When combining multiple skill steps in a scratch/`$TMPDIR` script:
 
 1. Write approved blocks unchanged in document order to one script in scratch/`$TMPDIR` via the file tool (no shell redirect).
 2. Execute `bash <script-path>` with required inputs (`PR`, `TARGET`, `PORT`, `RUNID`, `DEVICE_IP`, …) prefixed as literal `NAME=value` assignments so hooks see them.
@@ -146,7 +148,7 @@ Never place `git push`, `gh pr create`, `gh pr merge`, or key/NVS/credential pat
 
 ### Standalone read checks
 
-The hook classifier permits static read-only inspection commands (`rg` without `--pre`/`--hostname-bin`, `grep`/`egrep`/`fgrep`, `cat`, `head`, `tail`, `wc`, `less`, `more`, and read-only `git` subcommands `diff`/`show`/`log`/`status`/`blame`/`grep`/`rev-parse`/`ls-files` without `-c`/`--config-env`, `--output`, or dynamic shell expansion), `gh pr`/`run` reads, and `gh api --method GET` queries (secret, credential, and partition guards still apply; `awk` and `sed` are excluded from the read-only exemption).
+The hook classifier permits static read-only inspection commands without unquoted output redirections (`rg` without `--pre`/`--hostname-bin`, `grep`/`egrep`/`fgrep`, `cat`, `head`, `tail`, `wc`, `less`, `more`, `sha256sum`, `shasum`, `md5`, `md5sum`, `stat`, `ls`, `file`, `diff`, `cmp`, and read-only `git` subcommands `diff`/`show`/`log`/`status`/`blame`/`grep`/`rev-parse`/`ls-files` without `-c`/`--config-env`, `--output`, or dynamic shell expansion; tracked `git grep` search-pattern tokens are exempt from secret-path matching, while `--no-index`/`--untracked` and path arguments stay guarded), `gh pr`/`run` reads, and `gh api --method GET` queries (secret, credential, and partition guards still apply; `awk` and `sed` are excluded from the read-only exemption).
 
 The partition guard permits only `python3 -I -S scripts/check-partition-contract.py --csv partitions.csv` from repo root (optional final `--binary <file>` regular in-worktree file, no symlinks/external paths; validator SHA-256 is hook-pinned and `-I -S` blocks repo/env imports; no bare `python3`, extra flags, redirects or chains). None of these grant device, publication or vehicle authority.
 
