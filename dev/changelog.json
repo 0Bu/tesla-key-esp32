@@ -1,1 +1,1 @@
-{"version":"1.6.17-dev.8","changelog":"v1.6.17-dev.1 — Support port-8883 MQTTS default, default ports, and 8 KiB TLS stack\nv1.6.17-dev.2 — Add TCP connect reachability fallback\nv1.6.17-dev.3 — Check reachability via TCP connect only\nv1.6.17-dev.5 — Pause MQTTS TLS bridge during OTA and defer boot MQTT start\nv1.6.17-dev.7 — Maintenance and reliability improvements.\nv1.6.17-dev.8 — Maintenance and reliability improvements."}
+{"version":"1.6.18-dev.2","changelog":"v1.6.18-dev.2 — Log rejected length prefix on RxFramer CorruptLength drops"}
