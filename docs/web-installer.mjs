@@ -116,11 +116,18 @@ export function sharedPortTransport(Base) {
       // Ends esptool-js's read loop and waits until both streams are unlocked; the port stays open.
       async release() {
         const port = this.sharedPort;
+        this.reading = false;
         if (port?.readable?.locked) await this.reader?.cancel();
         const deadline = Date.now() + TRANSPORT_CLEANUP_TIMEOUT_MS;
         while (port?.readable?.locked || port?.writable?.locked) {
           if (Date.now() >= deadline) throw errorWithName("SerialCleanupError", "The flasher did not release the serial port.");
           await sleep(10);
+        }
+        if (this.readLoopPromise) {
+          const remaining = deadline - Date.now();
+          if (remaining <= 0) throw errorWithName("SerialCleanupError", "The flasher did not release the serial port.");
+          await withTimeout(this.readLoopPromise, remaining,
+            errorWithName("SerialCleanupError", "The flasher did not release the serial port."));
         }
         this.reader = undefined;
       }
@@ -224,6 +231,7 @@ function makeAbortableTransport(transport, signal) {
       const writer = activeWriter;
       writerAbort = Promise.resolve().then(() => writer.abort(reason)).catch(() => {});
     }
+    transport.reading = false;
     const reader = transport.reader;
     if (reader && typeof reader.cancel === "function") {
       readerCancel = Promise.resolve().then(() => reader.cancel(reason)).catch(() => {});

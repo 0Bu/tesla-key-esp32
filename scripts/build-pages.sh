@@ -113,8 +113,10 @@ cp "$docs/index.html" "$docs/installer-bootstrap.mjs" \
   "$docs/serial-port-release.mjs" "$docs/web-installer.mjs" "$out/"
 cp "$repo_root/LICENSE" "$out/LICENSE"
 mkdir -p "$out/vendor"
-cp "$docs/vendor/esptool-js-0.7.1.bundle.js" \
-  "$docs/vendor/esptool-js-0.7.1.LICENSE" \
+cp "$docs/vendor/esptool-js-0.8.0.bundle.js" \
+  "$docs/vendor/esptool-js-0.8.0.LICENSE" \
+  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE" \
+  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT" \
   "$docs/vendor/pako-2.1.0.LICENSE" "$docs/vendor/pako-2.1.0.zlib.README" "$out/vendor/"
 for md in "$docs"/*.md; do
   [[ -e "$md" ]] && cp "$md" "$out/"

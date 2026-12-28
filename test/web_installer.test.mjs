@@ -826,7 +826,7 @@ test("device probing times out without closing or releasing a still-running nati
   assert.equal(serialPortLease(port).phase, "probe", "the pending startup keeps the port reserved");
 });
 
-// esptool-js 0.7.1's connect loop: up to seven attempts, each pulsing the reset lines through the
+// esptool-js 0.8.0's connect loop: up to seven attempts, each pulsing the reset lines through the
 // transport (IO0 low: download mode) and then waiting for a sync answer whose failure it swallows.
 function connectLoopEsptool() {
   const calls = [];
@@ -880,6 +880,32 @@ test("a cancelled check stops esptool's reset pulses and leaves the chip in its 
     "the only line change afterwards is the firmware-mode reset");
   assert.equal(port.readable, null);
   assert.equal(serialPortLease(port), undefined);
+});
+
+test("a cancelled check stops esptool's retrying read loop before releasing the port", async () => {
+  const fake = connectLoopEsptool();
+  const seenReading = [];
+  const started = deferred();
+  const port = openPort();
+  fake.Loader.prototype.main = async function main() {
+    const transport = this.options.transport;
+    transport.reading = true;
+    transport.reader = {
+      cancel() { seenReading.push(transport.reading); return Promise.resolve(); }
+    };
+    started.resolve();
+    await transport.read(100);
+  };
+  let operation;
+  const probing = probeDevice({
+    port, manifest: firmwareFixture().document, TransportCtor: fake.Transport, ESPLoaderCtor: fake.Loader,
+    delay: noDelay, onOwnership: (state) => { operation = state; }
+  });
+  await started.promise;
+  operation.cancel(Object.assign(new Error("USB disconnected"), { name: "DeviceProbeAbortedError" }));
+  await assert.rejects(probing, { name: "DeviceProbeAbortedError" });
+  await operation.settled;
+  assert.deepEqual(seenReading, [false], "reading is cleared before reader.cancel() so runReadLoop exits");
 });
 
 test("a check that never synchronises still resets the chip out of download mode", async () => {
@@ -1352,12 +1378,30 @@ test("the shared transport uses an open port and ends esptool-js's read loop wit
   await transport.connect(115200, { bufferSize: 0x10000 });
   await transport.connect(115200, { bufferSize: 0x10000 });
   assert.deepEqual([port.opens, opened, transport.baudrate], [1, 2, 115200], "an open port is not opened again");
-  // esptool-js's readLoop holds a reader and releases it once its read ends.
-  transport.reader = port.readable.getReader();
-  const loop = transport.reader.read().finally(() => transport.reader.releaseLock());
-  await transport.release();
+  // esptool-js's readLoop holds a reader and releases it once its read ends; release() clears
+  // reading first and waits for readLoopPromise so a retrying loop cannot re-lock readable.
+  const order = [];
+  transport.reading = true;
+  const origReader = port.readable.getReader();
+  transport.reader = {
+    read: () => origReader.read(),
+    releaseLock: () => origReader.releaseLock(),
+    cancel: (...args) => { order.push(["cancel", transport.reading]); return origReader.cancel(...args); }
+  };
+  const loopDone = deferred();
+  transport.readLoopPromise = loopDone.promise;
+  const loop = transport.reader.read().finally(() => { transport.reader.releaseLock(); order.push("unlocked"); });
+  let released = false;
+  const releasing = transport.release().then(() => { released = true; });
+  await loop;
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(released, false, "release waits until readLoopPromise settles after unlock");
+  loopDone.resolve();
+  await releasing;
+  assert.deepEqual(order, [["cancel", false], "unlocked"]);
   assert.deepEqual(await loop, { value: undefined, done: true });
-  assert.deepEqual([port.isOpen, port.closes, port.readable.locked, transport.reader], [true, 0, false, undefined]);
+  assert.deepEqual([port.isOpen, port.closes, port.readable.locked, transport.reader, transport.reading],
+    [true, 0, false, undefined, false]);
 });
 
 function installerDom() {
@@ -2476,18 +2520,27 @@ test("the published page shows one always visible log above the after-flashing c
 
 test("the bootstrap loads the vendored esptool-js, honours ?trace and reconnects a paired port", () => {
   const bootstrap = fs.readFileSync(new URL("../docs/installer-bootstrap.mjs", import.meta.url), "utf8");
-  assert.match(bootstrap, /from "\.\/vendor\/esptool-js-0\.7\.1\.bundle\.js"/);
+  assert.match(bootstrap, /from "\.\/vendor\/esptool-js-0\.8\.0\.bundle\.js"/);
   assert.match(bootstrap, /trace: new URLSearchParams\(locationImpl\.search\)\.has\("trace"\)/);
   assert.match(bootstrap, /controller\.ready\.then\(\(\) => controller\.reconnectPaired\(\)\);/);
-  for (const name of ["esptool-js-0.7.1.bundle.js", "esptool-js-0.7.1.LICENSE"]) {
+  for (const name of [
+    "esptool-js-0.8.0.bundle.js", "esptool-js-0.8.0.LICENSE",
+    "esp-flasher-stub-1.5.0.LICENSE-APACHE", "esp-flasher-stub-1.5.0.LICENSE-MIT"
+  ]) {
     assert.ok(fs.existsSync(new URL(`../docs/vendor/${name}`, import.meta.url)), name);
   }
   assert.deepEqual(fs.readdirSync(new URL("../docs/vendor/", import.meta.url)).sort(),
-    ["esptool-js-0.7.1.LICENSE", "esptool-js-0.7.1.bundle.js", "pako-2.1.0.LICENSE", "pako-2.1.0.zlib.README"],
+    [
+      "esp-flasher-stub-1.5.0.LICENSE-APACHE", "esp-flasher-stub-1.5.0.LICENSE-MIT",
+      "esptool-js-0.8.0.LICENSE", "esptool-js-0.8.0.bundle.js",
+      "pako-2.1.0.LICENSE", "pako-2.1.0.zlib.README"
+    ],
     "only the pinned runtime and its notices are served");
   const notices = fs.readFileSync(new URL("../docs/THIRD_PARTY.md", import.meta.url), "utf8");
-  assert.match(notices, /\[Apache-2\.0\]\(vendor\/esptool-js-0\.7\.1\.LICENSE\)/);
-  assert.doesNotMatch(notices, /0\.6\.1/);
+  assert.match(notices, /\[Apache-2\.0\]\(vendor\/esptool-js-0\.8\.0\.LICENSE\)/);
+  assert.match(notices, /\[Apache-2\.0\]\(vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-APACHE\)/);
+  assert.match(notices, /\[MIT\]\(vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-MIT\)/);
+  assert.doesNotMatch(notices, /0\.7\.1/);
 });
 
 test("the bootstrap module loads the vendored bundle and stays inert without the installer root", () => {
