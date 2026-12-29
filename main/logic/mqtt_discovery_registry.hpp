@@ -78,8 +78,11 @@ inline constexpr std::array<DiscoveryEntry, kDiscoveryEntryCount> kSourceEntries
      "volts", JsonValueKind::Number, "voltage", "V", "measurement", "", false},
     {StateDomain::Charge, DiscoveryComponent::Sensor, "phases", "Charger phases", "phases",
      JsonValueKind::Number, "", "", "measurement", "", false},
+    // Omit state_class: Tesla revises session charge_energy_added downward and resets it to 0
+    // per session. HA forbids measurement with device_class=energy, and total without the removed
+    // MQTT last_reset attribute would record session resets as negative deltas.
     {StateDomain::Charge, DiscoveryComponent::Sensor, "energy_added", "Energy added",
-     "energy_added", JsonValueKind::Number, "energy", "kWh", "total_increasing", "", false},
+     "energy_added", JsonValueKind::Number, "energy", "kWh", "", "", false},
     {StateDomain::Charge, DiscoveryComponent::Sensor, "minutes_to_full", "Time to full",
      "minutes_to_full", JsonValueKind::Number, "duration", "min", "measurement", "", false},
     {StateDomain::Charge, DiscoveryComponent::Sensor, "limit_reason", "Charge limit reason",

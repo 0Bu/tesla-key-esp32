@@ -567,6 +567,13 @@ void test_discovery_registry() {
     const auto& reconnects = discovery_entry("wifi_reconn");
     CHECK(reconnects.name == "Network reconnects");
     CHECK(reconnects.field == "wifi_reconnects");
+    CHECK(reconnects.state_class == "total_increasing");
+    CHECK(discovery_entry("mqtt_reconn").state_class == "total_increasing");
+    CHECK(discovery_entry("odometer").state_class == "total_increasing");
+    const auto& energy_added = discovery_entry("energy_added");
+    CHECK(energy_added.device_class == "energy");
+    CHECK(energy_added.unit == "kWh");
+    CHECK(energy_added.state_class.empty());
     CHECK(tk::mqtt::discovery_unique_id("teslakey_fixture", reconnects) == "teslakey_fixture_wifi_reconn");
     CHECK(tk::mqtt::discovery_registry_shape_valid(tk::mqtt::kDiscoveryEntries));
     CHECK(registry_matches_full_payloads(tk::mqtt::kDiscoveryEntries, payloads));
@@ -694,7 +701,7 @@ void test_discovery_registry() {
     // state classes and entity categories for all 54 production rows.
     const uint64_t fingerprint = discovery_registry_fingerprint(tk::mqtt::kDiscoveryEntries);
     std::cout << "  MQTT discovery registry fingerprint: " << fingerprint << '\n';
-    CHECK(fingerprint == UINT64_C(83409745715512796));
+    CHECK(fingerprint == UINT64_C(2041023379312022300));
 
     // Mutation canaries: an add/remove, duplicate identifier, domain miswire, field drift,
     // domain-topic swap, boolean/string mismatch or metadata change must make the gate red.
