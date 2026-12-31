@@ -1441,10 +1441,14 @@ void VehicleController::process_rx_frame_(const uint8_t* frame, size_t len) {
 
     UniversalMessage_RoutableMessage msg = UniversalMessage_RoutableMessage_init_default;
     if (client_->parse_universal_message(const_cast<uint8_t*>(frame), len, &msg) != 0) {
-        const size_t frame_bytes = len + tk::RxFramer::kHeaderSize;
-        const size_t buffered = command_runner_.rx_framer().buffered_bytes();
-        const size_t trailing = buffered >= frame_bytes ? buffered - frame_bytes : 0;
-        ESP_LOGW(TAG, "Failed to parse universal message (%zu bytes, trailing=%zu)", len, trailing);
+        struct ParseFailLog {
+            [[gnu::noinline]] static void emit(size_t len, size_t buffered) {
+                const size_t frame_bytes = len + tk::RxFramer::kHeaderSize;
+                const size_t trailing = buffered >= frame_bytes ? buffered - frame_bytes : 0;
+                ESP_LOGW(TAG, "Failed to parse universal message (%zu bytes, trailing=%zu)", len, trailing);
+            }
+        };
+        ParseFailLog::emit(len, command_runner_.rx_framer().buffered_bytes());
         return;
     }
 
