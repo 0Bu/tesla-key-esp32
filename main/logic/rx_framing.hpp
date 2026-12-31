@@ -32,6 +32,44 @@ struct RxFramerStats {
     uint32_t overflow_drops{0};
 };
 
+// Coalesces consecutive CorruptLength drops during one deferred-RX drain without changing
+// RxFramer's deterministic discard behavior or sizeof(RxFramer).
+struct RxCorruptBurst {
+    uint32_t count{0};
+    uint32_t dropped_bytes{0};
+    uint16_t first_declared{0};
+    uint16_t last_declared{0};
+    uint16_t first_slice{0};
+    uint16_t last_slice{0};
+
+    void record(uint16_t declared, size_t slice, size_t dropped) noexcept {
+        const uint16_t clamped_slice =
+            slice > std::numeric_limits<uint16_t>::max()
+                ? std::numeric_limits<uint16_t>::max()
+                : static_cast<uint16_t>(slice);
+        if (count == 0) {
+            first_declared = declared;
+            first_slice = clamped_slice;
+        }
+        if (count != std::numeric_limits<uint32_t>::max()) {
+            ++count;
+        }
+        const uint32_t clamped_dropped =
+            dropped > std::numeric_limits<uint32_t>::max()
+                ? std::numeric_limits<uint32_t>::max()
+                : static_cast<uint32_t>(dropped);
+        dropped_bytes = (std::numeric_limits<uint32_t>::max() - dropped_bytes < clamped_dropped)
+                            ? std::numeric_limits<uint32_t>::max()
+                            : dropped_bytes + clamped_dropped;
+        last_declared = declared;
+        last_slice = clamped_slice;
+    }
+
+    bool empty() const noexcept { return count == 0; }
+    void clear() noexcept { *this = {}; }
+};
+static_assert(sizeof(RxCorruptBurst) == 16);
+
 class RxFramer {
 public:
     static constexpr size_t kHeaderSize = 2;
