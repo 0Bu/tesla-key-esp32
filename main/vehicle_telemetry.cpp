@@ -565,6 +565,31 @@ void VehicleController::process_ble_host_events_() {
     BleHostEvent event{};
     static_assert(tk::BleDeferredQueue::kRxWindowMs == tk::CommandRunner::kDefaultRxInterChunkTimeoutMs);
     uint32_t empty_ms = 0;
+    tk::RxCorruptBurst corrupt_burst{};
+    const auto flush_corrupt_burst = [&]() {
+        if (corrupt_burst.empty()) return;
+        const tk::RxCorruptBurst snapshot = corrupt_burst;
+        corrupt_burst.clear();
+        if (snapshot.count == 1) {
+            ESP_LOGW(TAG,
+                     "RX framer: corrupt length prefix 0x%04x (declared=%u, slice=%u), dropped %lu bytes",
+                     static_cast<unsigned>(snapshot.first_declared),
+                     static_cast<unsigned>(snapshot.first_declared),
+                     static_cast<unsigned>(snapshot.first_slice),
+                     static_cast<unsigned long>(snapshot.dropped_bytes));
+        } else {
+            ESP_LOGW(TAG,
+                     "RX framer: corrupt length prefix burst (%lu drops, %lu bytes dropped; first=0x%04x/%u slice=%u, last=0x%04x/%u slice=%u)",
+                     static_cast<unsigned long>(snapshot.count),
+                     static_cast<unsigned long>(snapshot.dropped_bytes),
+                     static_cast<unsigned>(snapshot.first_declared),
+                     static_cast<unsigned>(snapshot.first_declared),
+                     static_cast<unsigned>(snapshot.first_slice),
+                     static_cast<unsigned>(snapshot.last_declared),
+                     static_cast<unsigned>(snapshot.last_declared),
+                     static_cast<unsigned>(snapshot.last_slice));
+        }
+    };
     for (;;) {
         // Empty observation and its clock sample share the producer's short mux.
         // Anything enqueued later has an arrival time no earlier than this sample.
@@ -576,11 +601,13 @@ void VehicleController::process_ble_host_events_() {
         }
 
         if (event.kind == tk::BleDeferredEventKind::LinkDown) {
+            flush_corrupt_burst();
             if (!apply_ble_link_state_(false)) ble_fault_.store(true);
             continue;
         }
 
         if (event.kind == tk::BleDeferredEventKind::LinkUp) {
+            flush_corrupt_burst();
             const bool applied = apply_ble_link_state_(true);
             if (!applied || !ble_->complete_ready(event.conn_handle, event.generation)) {
                 // apply_ble_link_state_(true) may have succeeded just before cancellation won the ready
@@ -599,6 +626,7 @@ void VehicleController::process_ble_host_events_() {
             command_runner_.rx_framer().push_chunk(
                 event.data.data(), event.size, event.received_ms,
                 [&](const uint8_t* payload, size_t len) {
+                    flush_corrupt_burst();
                     tk::SemGuard g(vehicle_mutex_);
                     if (!g) {
                         command_runner_.rx_framer().reset();
@@ -620,19 +648,16 @@ void VehicleController::process_ble_host_events_() {
                 [&](tk::RxFramerDropReason reason, size_t dropped) {
                     switch (reason) {
                         case tk::RxFramerDropReason::InterChunkTimeout:
+                            flush_corrupt_burst();
                             ESP_LOGW(TAG, "RX framer: inter-chunk timeout, dropped %zu stale bytes", dropped);
                             break;
-                        case tk::RxFramerDropReason::CorruptLength: {
-                            const uint16_t declared = command_runner_.rx_framer().last_corrupt_length();
-                            ESP_LOGW(TAG,
-                                     "RX framer: corrupt length prefix 0x%04x (declared=%u, chunk=%zu), dropped %zu bytes",
-                                     static_cast<unsigned>(declared),
-                                     static_cast<unsigned>(declared),
-                                     static_cast<size_t>(event.size),
-                                     dropped);
+                        case tk::RxFramerDropReason::CorruptLength:
+                            corrupt_burst.record(
+                                command_runner_.rx_framer().last_corrupt_length(),
+                                static_cast<size_t>(event.size), dropped);
                             break;
-                        }
                         case tk::RxFramerDropReason::BufferOverflow:
+                            flush_corrupt_burst();
                             ESP_LOGE(TAG, "RX framer: buffer overflow, dropped %zu bytes", dropped);
                             break;
                         default:
@@ -655,6 +680,7 @@ void VehicleController::process_ble_host_events_() {
             break;
         }
     }
+    flush_corrupt_burst();
     if (!ble_fault_.load()) {
         try {
             command_runner_.rx_framer().check_timeout(empty_ms, [&](tk::RxFramerDropReason reason, size_t dropped) {
@@ -1415,7 +1441,14 @@ void VehicleController::process_rx_frame_(const uint8_t* frame, size_t len) {
 
     UniversalMessage_RoutableMessage msg = UniversalMessage_RoutableMessage_init_default;
     if (client_->parse_universal_message(const_cast<uint8_t*>(frame), len, &msg) != 0) {
-        ESP_LOGW(TAG, "Failed to parse universal message (%zu bytes)", len);
+        struct ParseFailLog {
+            [[gnu::noinline]] static void emit(size_t len, size_t buffered) {
+                const size_t frame_bytes = len + tk::RxFramer::kHeaderSize;
+                const size_t trailing = buffered >= frame_bytes ? buffered - frame_bytes : 0;
+                ESP_LOGW(TAG, "Failed to parse universal message (%zu bytes, trailing=%zu)", len, trailing);
+            }
+        };
+        ParseFailLog::emit(len, command_runner_.rx_framer().buffered_bytes());
         return;
     }
 

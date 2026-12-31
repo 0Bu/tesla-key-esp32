@@ -9194,6 +9194,52 @@ static void test_rx_framing() {
         CHECK(frames[0] == frames[1]);
         CHECK(framer.buffered_bytes() == 0);
     }
+
+    // 15. RxCorruptBurst coalesces per-slice CorruptLength drops without overflow
+    {
+        tk::RxCorruptBurst burst{};
+        CHECK(burst.empty());
+
+        burst.record(0x106a, 20, 15);
+        CHECK(!burst.empty());
+        CHECK(burst.count == 1);
+        CHECK(burst.dropped_bytes == 15);
+        CHECK(burst.first_declared == 0x106a);
+        CHECK(burst.last_declared == 0x106a);
+        CHECK(burst.first_slice == 20);
+        CHECK(burst.last_slice == 20);
+
+        for (int i = 0; i < 11; ++i) {
+            burst.record(0x41ce, 20, 20);
+        }
+        burst.record(0x337f, 4, 4);
+        for (int i = 0; i < 6; ++i) {
+            burst.record(0xdf6a, 20, 20);
+        }
+        CHECK(burst.count == 19);
+        CHECK(burst.dropped_bytes == 359);
+        CHECK(burst.first_declared == 0x106a);
+        CHECK(burst.last_declared == 0xdf6a);
+        CHECK(burst.first_slice == 20);
+        CHECK(burst.last_slice == 20);
+
+        burst.clear();
+        CHECK(burst.empty());
+        CHECK(burst.count == 0);
+        CHECK(burst.dropped_bytes == 0);
+        CHECK(burst.first_declared == 0);
+        CHECK(burst.last_declared == 0);
+        CHECK(burst.first_slice == 0);
+        CHECK(burst.last_slice == 0);
+
+        burst.count = std::numeric_limits<uint32_t>::max();
+        burst.dropped_bytes = std::numeric_limits<uint32_t>::max() - 5;
+        burst.record(0x0900, static_cast<size_t>(std::numeric_limits<uint16_t>::max()) + 1, 20);
+        CHECK(burst.count == std::numeric_limits<uint32_t>::max());
+        CHECK(burst.dropped_bytes == std::numeric_limits<uint32_t>::max());
+        CHECK(burst.last_slice == std::numeric_limits<uint16_t>::max());
+        CHECK(burst.last_declared == 0x0900);
+    }
 }
 
 static void test_vcsec_response() {
