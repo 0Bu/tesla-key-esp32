@@ -206,8 +206,8 @@ function terminalAdapter(onLog) {
 }
 
 // Cancellation must stop the active Web Serial write or read, not only the next loader command:
-// esptool-js keeps writing a block until its writer resolves, polls its read buffer until its own
-// command timeout, and its connect loop keeps pulsing the reset lines through up to seven
+// esptool-js keeps writing a block until its writer resolves, waits on its read buffer until data,
+// disconnect, or its own command timeout, and its connect loop keeps pulsing the reset lines through up to seven
 // attempts. After an abort the transport rejects every further write, read and line change, so a
 // late loader step can neither reach the device nor leave it in download mode.
 function makeAbortableTransport(transport, signal) {
@@ -293,7 +293,7 @@ function makeAbortableTransport(transport, signal) {
     transport.read = async (...args) => {
       throwIfAborted(signal, "The serial operation was cancelled.");
       if (stopped) throw errorWithName("AbortError", "Further serial reads were stopped.");
-      // esptool-js's read polls its own buffer until its timeout; the abort ends the wait at once.
+      // esptool-js's read waits until data, disconnect, or its timeout; the abort ends the wait at once.
       const result = await Promise.race([originalRead(...args), aborted]);
       throwIfAborted(signal, "The serial operation was cancelled.");
       return result;

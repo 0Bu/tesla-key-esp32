@@ -5,8 +5,8 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 version=0.8.1
 tarball_url="https://registry.npmjs.org/esptool-js/-/esptool-js-${version}.tgz"
-expected_sri='sha512-y6hEAzwBgL4rdIoo1/SNQ08t9PrgjsziDkiPLZyKUK9cJHs6PUct8VHupNBt+mAaRk7DE49C7lyNORS91od4aQ=='
-expected_bundle_sha256=63ad69922748e250fda9b1949609a96179c5bf6ede150988cfd5e6c3230bb852
+expected_sri='sha512-pr+CruYIBWisdrM+BkmG7RY67Torfp3dXzjUvmFdbg1Wga5n8KkH062JoFf/YOO/Gx4MRPHYyG5uejMXwSunrQ=='
+expected_bundle_sha256=a19b9baeb7a29aeb497f60aa547c207a975d60d0f6360a3f1d5644d9beec14df
 expected_license_sha256=1c25f29242785d63e9adb0be7fdc137551dfbbc0756b622fcd26d9cd7de3a4f3
 stub_version=1.5.0
 stub_tarball_url="https://registry.npmjs.org/esp-flasher-stub/-/esp-flasher-stub-${stub_version}.tgz"
