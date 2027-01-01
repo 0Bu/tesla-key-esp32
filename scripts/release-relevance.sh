@@ -9,7 +9,7 @@ set -euo pipefail
 contract_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 VERSION_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 SELF_TEST_PYTHON=""  # Set only by this script's isolated --self-test fixture.
-RELEVANT_RE='^(cmake/admit-dependency-sources\.cmake$|scripts/dependency_source\.py$|scripts/nanopb-source\.json$|main/|patches/tesla-ble/|docs/(index\.html|installer-bootstrap\.mjs|serial-port-release\.mjs|web-installer\.mjs|vendor/|[^./][^/]*\.md$)|CMakeLists\.txt$|sdkconfig\.defaults(\.[a-z0-9]+)?$|dependencies\.lock\.[a-z0-9]+$|esp-idf-toolchain\.txt$|partitions\.csv$|version\.txt$|LICENSE$|\.github/workflows/(build|signed-pr-preview|pr-preview-cleanup)\.yml$|scripts/firmware-(size|stack)-baseline\.json$|scripts/ota-signing-public-key\.sha256$|scripts/tesla-ble-patch-state\.json$|scripts/(ci-build-all|ci-build-verify|ci-sign-artifacts|next-version|select-release-version|release-relevance|test-release-contract|check-reproducible-build|idf-docker|idf-version|prefetch-idf-image|build-pages|publish-pages-branch|apply-tesla-ble-patches|verify-vendored-esptool-js|reconcile-pr-previews)\.sh$|scripts/(check-idf-container-mounts|apply-tesla-ble-patches|check-build-artifact-inventory|check-build-gate-contract|check-pages-manifest|check-pages-source|pages_publish_control|wait-pages-build|check-dev-pages|check-release-pages-bytes|check-release-assets|check-signed-root-inventory|prepare-reused-release|recover-release-pages|check-published-release|check-firmware-artifacts|check-partition-contract|check-dependency-contract|check-otadata-contract|check-build-semantics|check-stack-usage|check-sdkconfig-defaults|report-firmware-size|generate-ota-changelog|check-config-repair-contract|config_repair_contract|check-reproducible-artifacts|check-pr-preview-served)\.py$)'
+RELEVANT_RE='^(cmake/admit-dependency-sources\.cmake$|scripts/dependency_source\.py$|scripts/nanopb-source\.json$|main/|patches/tesla-ble/|docs/(index\.html|installer-bootstrap\.mjs|esp-serial-flasher\.mjs|serial-port-release\.mjs|web-installer\.mjs|vendor/|[^./][^/]*\.md$)|CMakeLists\.txt$|sdkconfig\.defaults(\.[a-z0-9]+)?$|dependencies\.lock\.[a-z0-9]+$|esp-idf-toolchain\.txt$|partitions\.csv$|version\.txt$|LICENSE$|\.github/workflows/(build|signed-pr-preview|pr-preview-cleanup)\.yml$|scripts/firmware-(size|stack)-baseline\.json$|scripts/ota-signing-public-key\.sha256$|scripts/tesla-ble-patch-state\.json$|scripts/(ci-build-all|ci-build-verify|ci-sign-artifacts|next-version|select-release-version|release-relevance|test-release-contract|check-reproducible-build|idf-docker|idf-version|prefetch-idf-image|build-pages|publish-pages-branch|apply-tesla-ble-patches|verify-vendored-stub|reconcile-pr-previews)\.sh$|scripts/(check-idf-container-mounts|apply-tesla-ble-patches|check-build-artifact-inventory|check-build-gate-contract|check-pages-manifest|check-pages-source|pages_publish_control|wait-pages-build|check-dev-pages|check-release-pages-bytes|check-release-assets|check-signed-root-inventory|prepare-reused-release|recover-release-pages|check-published-release|check-firmware-artifacts|check-partition-contract|check-dependency-contract|check-otadata-contract|check-build-semantics|check-stack-usage|check-sdkconfig-defaults|report-firmware-size|generate-ota-changelog|check-config-repair-contract|config_repair_contract|check-reproducible-artifacts|check-pr-preview-served)\.py$)'
 
 validate_sha() {
   local repo_root="$1" sha="$2"
@@ -953,7 +953,7 @@ with open(p, "r+", encoding="utf-8") as f:
       && "$(git -C "$builder_repo" rev-parse --verify "${sha_c}^{commit}")" == "$sha_c" ]] || return 1
   rm -rf -- "$builder_repo/scripts" "$builder_repo/docs"
   mkdir -p "$builder_repo/scripts"
-  for builder_input in build-pages.sh pages_publish_control.py verify-vendored-esptool-js.sh check-pages-manifest.py check-otadata-contract.py generate-ota-changelog.py; do
+  for builder_input in build-pages.sh pages_publish_control.py verify-vendored-stub.sh check-pages-manifest.py check-otadata-contract.py generate-ota-changelog.py; do
     cp -p "$contract_root/scripts/$builder_input" "$builder_repo/scripts/$builder_input"
   done
   cp -pR "$contract_root/docs" "$builder_repo/docs"
@@ -1016,7 +1016,7 @@ with open(p, "r+", encoding="utf-8") as f:
   # Each classifier sees one actual operation against its immediate published baseline.
   # Re-publish only inside this owned inert fixture; no old image is relabeled in production.
   local markdown_counter=2 markdown_case markdown_base markdown_head markdown_version markdown_expected
-  for markdown_case in add edit rename delete unicode-name newline-name dependency-helper dependency-manifest dependency-cmake shipped-license vendor-esptool preview-reconcile config-repair-contract config-repair-module repro-artifacts preview-served unshipped-root unshipped-nested unshipped-hidden unshipped-newline; do
+  for markdown_case in add edit rename delete unicode-name newline-name dependency-helper dependency-manifest dependency-cmake shipped-license vendor-stub preview-reconcile config-repair-contract config-repair-module repro-artifacts preview-served unshipped-root unshipped-nested unshipped-hidden unshipped-newline; do
     markdown_base="$(git -C "$tmp" rev-parse HEAD)"
     markdown_version="1.0.$markdown_counter"
     markdown_counter=$((markdown_counter + 1))
@@ -1069,14 +1069,14 @@ with open(p, "r+", encoding="utf-8") as f:
         printf 'shipped newline path\n' > "$tmp/docs/"$'API\nguide.md'
         git -C "$tmp" add "docs/"$'API\nguide.md'
         ;;
-      dependency-helper|dependency-manifest|dependency-cmake|shipped-license|vendor-esptool|preview-reconcile|config-repair-contract|config-repair-module|repro-artifacts|preview-served)
+      dependency-helper|dependency-manifest|dependency-cmake|shipped-license|vendor-stub|preview-reconcile|config-repair-contract|config-repair-module|repro-artifacts|preview-served)
         # Each production dependency or shipped/gate owner must independently trigger all three selectors.
         case "$markdown_case" in
           dependency-helper) contract_path=scripts/dependency_source.py ;;
           dependency-manifest) contract_path=scripts/nanopb-source.json ;;
           dependency-cmake) contract_path=cmake/admit-dependency-sources.cmake ;;
           shipped-license) contract_path=LICENSE ;;
-          vendor-esptool) contract_path=scripts/verify-vendored-esptool-js.sh ;;
+          vendor-stub) contract_path=scripts/verify-vendored-stub.sh ;;
           preview-reconcile) contract_path=scripts/reconcile-pr-previews.sh ;;
           config-repair-contract) contract_path=scripts/check-config-repair-contract.py ;;
           config-repair-module) contract_path=scripts/config_repair_contract.py ;;

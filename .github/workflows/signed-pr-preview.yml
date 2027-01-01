@@ -114,7 +114,7 @@ jobs:
         run: |
           ./tools/agent-config/selftest.sh
           ./scripts/repo-lint.sh
-          ./scripts/verify-vendored-esptool-js.sh --source
+          ./scripts/verify-vendored-stub.sh --source
           ./scripts/run-mock-tests.sh --require-all
       - name: Complete protocol and sanitizer acceptance before signing
         if: matrix.suite == 'protocol'

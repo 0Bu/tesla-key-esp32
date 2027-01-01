@@ -181,7 +181,7 @@ if [ "$REQUIRE_ALL" = 1 ]; then
         scripts/reconcile-pr-previews.sh \
         scripts/check-pr-preview-served.py \
         test/test_pr_preview_served.py \
-        scripts/verify-vendored-esptool-js.sh \
+        scripts/verify-vendored-stub.sh \
         scripts/check-bench-acceptance.py \
         scripts/check-release-assets.py \
         scripts/prepare-reused-release.py \
@@ -191,6 +191,7 @@ if [ "$REQUIRE_ALL" = 1 ]; then
         scripts/check-nvs-contract.py \
         test/logic_test_ownership.json \
         scripts/run-fuzz-smoke.sh \
+        test/esp_serial_flasher.test.mjs \
         test/serial_port_release.test.mjs \
         test/web_installer.test.mjs \
         test/web_ui_http.test.mjs \
@@ -370,7 +371,7 @@ if command -v python3 >/dev/null 2>&1; then
     run_gate "preview reconciliation contract" 120 scripts/reconcile-pr-previews.sh --self-test
     run_gate "served PR preview and removal acceptance" 120 python3 test/test_pr_preview_served.py
     gate_group=browser
-    run_gate "vendored esptool-js contract" 120 scripts/verify-vendored-esptool-js.sh
+    run_gate "vendored stub contract" 120 scripts/verify-vendored-stub.sh
     gate_group=policy
     run_gate "bench acceptance validator contract" 120 \
         python3 scripts/check-bench-acceptance.py --self-test
@@ -398,7 +399,7 @@ fi
 if command -v node >/dev/null 2>&1; then
     gate_group=browser
     run_gate "Node web UI contracts" 120 node --test \
-        test/serial_port_release.test.mjs test/web_installer.test.mjs test/web_ui_http.test.mjs
+        test/esp_serial_flasher.test.mjs test/serial_port_release.test.mjs test/web_installer.test.mjs test/web_ui_http.test.mjs
     gate_group=shared
     run_gate "Tesla protocol vectors" 120 node --test test/tesla_protocol_vectors.test.mjs
     gate_group=shared

@@ -74,7 +74,7 @@ check_strict_host() {
 check_protocol_and_policy() {
   tools/agent-config/selftest.sh
   scripts/repo-lint.sh
-  scripts/verify-vendored-esptool-js.sh --source
+  scripts/verify-vendored-stub.sh --source
   scripts/test-tesla-ble-harness.sh --require-all
   scripts/ci-build-all.sh --self-test
   python3 scripts/check-sdkconfig-defaults.py --self-test

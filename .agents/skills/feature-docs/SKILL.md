@@ -17,7 +17,7 @@ PR's diff reaches `main/`, `test/`, `sdkconfig.defaults*`, `partitions.csv`, run
 agent policy (`AGENTS.md`, `.agents/`, `.github/PULL_REQUEST_TEMPLATE.md`,
 `tools/agent-hooks/`, `tools/agent-config/`, `scripts/with-host-python.sh`) or
 the shipped Pages runtime (`docs/index.html`, `installer-bootstrap.mjs`,
-`serial-port-release.mjs`, `web-installer.mjs`, `docs/vendor/`) or
+`esp-serial-flasher.mjs`, `serial-port-release.mjs`, `web-installer.mjs`, `docs/vendor/`) or
 `.github/workflows/{build,signed-pr-preview,pr-preview-cleanup,pr-policy,bench-acceptance}.yml`, or the cumulative
 Release/Pages-baseline classifier `scripts/release-relevance.sh`. Other docs-only or unrelated
 script/workflow PRs clear without ceremony. The shared gate library and every function this hook

@@ -52,7 +52,7 @@ Fixed HTTPS URLs, bundled CA verification, channel rules and app-descriptor vers
 
 Saved `dev` opts into direct signed app upload without feed publication; any LAN peer can enable `dev`, and HTTP does not attest source SHA, review or PR gates. Verify exact image/target first and never retry an uncertain upload ([Upload API](API.md#direct-signed-firmware-upload), [Local OTA](DEVELOPMENT.md#local-ota-test-before-merge)).
 
-The Web Serial installer validates schema-v2 `sourceSha`, roles and offsets for all four targets, bounds each target's four downloads to declared sizes and 60 s, rejects redirects, verifies lengths/hashes before writing, and activates `otadata` last. Unsigned manifests do not authenticate source/bodies; trust the Pages origin. `script-src 'self'` restricts execution to the site and its [vendored bundle](THIRD_PARTY.md).
+The Web Serial installer validates schema-v2 `sourceSha`, roles and offsets for all four targets, bounds each target's four downloads to declared sizes and 60 s, rejects redirects, verifies lengths/hashes before writing, and activates `otadata` last. Unsigned manifests do not authenticate source/bodies; trust the Pages origin. `script-src 'self'` restricts execution to the site and its [standalone flasher and vendored stubs](THIRD_PARTY.md).
 
 ## Signed OTA images
 

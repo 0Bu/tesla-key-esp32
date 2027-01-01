@@ -540,7 +540,7 @@ def validate(root: Path) -> None:
                 require("continue-on-error" not in structured_job,
                         "build.yml:build must not be continue-on-error")
             if key == ("build.yml", "logic-test"):
-                vendor_steps = [step for step in steps if step.get("run") == "./scripts/verify-vendored-esptool-js.sh --source"]
+                vendor_steps = [step for step in steps if step.get("run") == "./scripts/verify-vendored-stub.sh --source"]
                 require(len(vendor_steps) == 1 and set(vendor_steps[0]) == {"name", "run"},
                         "build.yml:logic-test must run the unconditional checked vendored source gate")
             actual_actions = tuple(step["uses"] for step in steps if "uses" in step)
@@ -1880,8 +1880,8 @@ def self_test(root: Path) -> None:
          "    needs: build\n", "must need both build and successful immutable Release"),
         ("strict-host", "build.yml", "./scripts/run-mock-tests.sh --require-all",
          "./scripts/run-mock-tests.sh", "fail-closed host gate"),
-        ("vendor-source-omitted", "build.yml", "./scripts/verify-vendored-esptool-js.sh --source",
-         "./scripts/verify-vendored-esptool-js.sh", "vendored source gate"),
+        ("vendor-source-omitted", "build.yml", "./scripts/verify-vendored-stub.sh --source",
+         "./scripts/verify-vendored-stub.sh", "vendored source gate"),
         ("vendor-source-skipped", "build.yml", "      - name: Verify vendored installer source and notices\n",
          "      - name: Verify vendored installer source and notices\n        if: false\n", "vendored source gate"),
         ("vendor-source-ignored", "build.yml", "      - name: Verify vendored installer source and notices\n",

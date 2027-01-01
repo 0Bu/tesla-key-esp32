@@ -54,7 +54,7 @@ esac
 
 # A direct Pages invocation is itself a release boundary: never rely on a broader test job having
 # verified the browser runtime beforehand.  This local check is offline, exact-hash and fail-closed.
-"$repo_root/scripts/verify-vendored-esptool-js.sh"
+"$repo_root/scripts/verify-vendored-stub.sh"
 
 file_size() {
   stat -c %s "$1" 2>/dev/null || stat -f %z "$1"
@@ -110,14 +110,15 @@ mkdir -p "$out"
 python3 "$repo_root/scripts/pages_publish_control.py" "$out"
 
 cp "$docs/index.html" "$docs/installer-bootstrap.mjs" \
-  "$docs/serial-port-release.mjs" "$docs/web-installer.mjs" "$out/"
+  "$docs/esp-serial-flasher.mjs" "$docs/serial-port-release.mjs" "$docs/web-installer.mjs" "$out/"
 cp "$repo_root/LICENSE" "$out/LICENSE"
 mkdir -p "$out/vendor"
-cp "$docs/vendor/esptool-js-0.8.1.bundle.js" \
-  "$docs/vendor/esptool-js-0.8.1.LICENSE" \
+cp "$docs/vendor/esp-flasher-stub-1.5.0-esp32.json" \
+  "$docs/vendor/esp-flasher-stub-1.5.0-esp32c3.json" \
+  "$docs/vendor/esp-flasher-stub-1.5.0-esp32c6.json" \
+  "$docs/vendor/esp-flasher-stub-1.5.0-esp32s3.json" \
   "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE" \
-  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT" \
-  "$docs/vendor/pako-2.1.0.LICENSE" "$docs/vendor/pako-2.1.0.zlib.README" "$out/vendor/"
+  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT" "$out/vendor/"
 for md in "$docs"/*.md; do
   [[ -e "$md" ]] && cp "$md" "$out/"
 done

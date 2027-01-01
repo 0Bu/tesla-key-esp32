@@ -19,7 +19,7 @@ def check(shell: str) -> None:
         scripts = fixture / "scripts"
         scripts.mkdir(parents=True)
         for name in (
-            "build-pages.sh", "verify-vendored-esptool-js.sh",
+            "build-pages.sh", "verify-vendored-stub.sh",
             "check-pages-manifest.py", "check-otadata-contract.py",
             "generate-ota-changelog.py", "pages_publish_control.py",
         ):
@@ -74,11 +74,13 @@ def check(shell: str) -> None:
             for relative, source in (
                 ("LICENSE", root / "LICENSE"),
                 ("THIRD_PARTY.md", root / "docs/THIRD_PARTY.md"),
-                ("vendor/esptool-js-0.8.1.LICENSE", root / "docs/vendor/esptool-js-0.8.1.LICENSE"),
+                ("esp-serial-flasher.mjs", root / "docs/esp-serial-flasher.mjs"),
+                ("vendor/esp-flasher-stub-1.5.0-esp32.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32.json"),
+                ("vendor/esp-flasher-stub-1.5.0-esp32c3.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32c3.json"),
+                ("vendor/esp-flasher-stub-1.5.0-esp32c6.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32c6.json"),
+                ("vendor/esp-flasher-stub-1.5.0-esp32s3.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32s3.json"),
                 ("vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE", root / "docs/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE"),
                 ("vendor/esp-flasher-stub-1.5.0.LICENSE-MIT", root / "docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT"),
-                ("vendor/pako-2.1.0.LICENSE", root / "docs/vendor/pako-2.1.0.LICENSE"),
-                ("vendor/pako-2.1.0.zlib.README", root / "docs/vendor/pako-2.1.0.zlib.README"),
             ):
                 assert (output / relative).read_bytes() == source.read_bytes(), relative
             footer = (output / "index.html").read_text().split('<footer class="installer-footer">', 1)[1].split("</footer>", 1)[0]
