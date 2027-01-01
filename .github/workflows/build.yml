@@ -168,7 +168,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Verify vendored installer source and notices
-        run: ./scripts/verify-vendored-esptool-js.sh --source
+        run: ./scripts/verify-vendored-stub.sh --source
       - name: Run host-side logic tests
         env:
           HOST_SHARD: ${{ matrix.shard }}

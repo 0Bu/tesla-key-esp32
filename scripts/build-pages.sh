@@ -54,7 +54,7 @@ esac
 
 # A direct Pages invocation is itself a release boundary: never rely on a broader test job having
 # verified the browser runtime beforehand.  This local check is offline, exact-hash and fail-closed.
-"$repo_root/scripts/verify-vendored-esptool-js.sh"
+"$repo_root/scripts/verify-vendored-stub.sh"
 
 file_size() {
   stat -c %s "$1" 2>/dev/null || stat -f %z "$1"
@@ -109,17 +109,29 @@ rm -rf -- "$out"
 mkdir -p "$out"
 python3 "$repo_root/scripts/pages_publish_control.py" "$out"
 
-cp "$docs/index.html" "$docs/installer-bootstrap.mjs" \
-  "$docs/serial-port-release.mjs" "$docs/web-installer.mjs" "$out/"
-cp "$repo_root/LICENSE" "$out/LICENSE"
+copy_regular() {
+  local src="$1" dst="$2"
+  [[ -f "$src" && ! -L "$src" ]] || { echo "missing/unsafe Pages asset: $src" >&2; exit 1; }
+  cp "$src" "$dst"
+}
+
+for asset in index.html installer-bootstrap.mjs esp-serial-flasher.mjs serial-port-release.mjs web-installer.mjs; do
+  copy_regular "$docs/$asset" "$out/$asset"
+done
+copy_regular "$repo_root/LICENSE" "$out/LICENSE"
+[[ -d "$docs/vendor" && ! -L "$docs/vendor" ]] || { echo "missing/unsafe Pages vendor dir: $docs/vendor" >&2; exit 1; }
 mkdir -p "$out/vendor"
-cp "$docs/vendor/esptool-js-0.8.1.bundle.js" \
-  "$docs/vendor/esptool-js-0.8.1.LICENSE" \
-  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE" \
-  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT" \
-  "$docs/vendor/pako-2.1.0.LICENSE" "$docs/vendor/pako-2.1.0.zlib.README" "$out/vendor/"
+for asset in \
+  esp-flasher-stub-1.5.0-esp32.json \
+  esp-flasher-stub-1.5.0-esp32c3.json \
+  esp-flasher-stub-1.5.0-esp32c6.json \
+  esp-flasher-stub-1.5.0-esp32s3.json \
+  esp-flasher-stub-1.5.0.LICENSE-APACHE \
+  esp-flasher-stub-1.5.0.LICENSE-MIT; do
+  copy_regular "$docs/vendor/$asset" "$out/vendor/$asset"
+done
 for md in "$docs"/*.md; do
-  [[ -e "$md" ]] && cp "$md" "$out/"
+  [[ -e "$md" ]] && copy_regular "$md" "$out/$(basename "$md")"
 done
 
 builds=""

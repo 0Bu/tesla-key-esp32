@@ -28,13 +28,13 @@
     },
     {
       "customType": "regex",
-      "description": "Notify about a new esptool-js release for the browser installer. The bump fails the vendored-runtime hash gate until the bundle, its notices and their pins are re-vendored and reviewed.",
-      "managerFilePatterns": ["/^scripts/verify-vendored-esptool-js\\.sh$/"],
+      "description": "Notify about a new esp-flasher-stub release for the standalone browser installer. The bump fails the vendored-stub hash gate until all four chip stubs, their notices and their pins are re-vendored and reviewed.",
+      "managerFilePatterns": ["/^scripts/verify-vendored-stub\\.sh$/"],
       "matchStrings": [
         "\\nversion=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\\n"
       ],
       "datasourceTemplate": "npm",
-      "depNameTemplate": "esptool-js"
+      "depNameTemplate": "esp-flasher-stub"
     }
   ],
   "packageRules": [
@@ -43,7 +43,7 @@
       "matchDepNames": [
         "yoziru/tesla-ble",
         "espressif/idf",
-        "esptool-js"
+        "esp-flasher-stub"
       ],
       "automerge": false
     },

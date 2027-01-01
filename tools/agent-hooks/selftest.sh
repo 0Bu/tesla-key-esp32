@@ -41,12 +41,34 @@ if AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/body-stale.md" \
   exit 1
 fi
 
-# Conditional $feature-docs required when main/ changes
+# Conditional $feature-docs required when main/ or Pages runtime changes, not on ordinary docs
 printf 'main/app_main.cpp\n' >"$tmp/files-main.txt"
 if AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/body-ok.md" \
   AGENT_PR_HEAD_SHA="$head_sha" AGENT_CHANGED_FILES_FILE="$tmp/files-main.txt" \
   "$gate" --no-discovery >/dev/null 2>&1; then
   echo "selftest: missing conditional \$feature-docs unexpectedly passed" >&2
+  exit 1
+fi
+for pages_file in "docs/esp-serial-flasher.mjs" "docs/vendor/esp-flasher-stub-1.5.0-esp32.json"; do
+  printf '%s\n' "$pages_file" >"$tmp/files-pages.txt"
+  if AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/body-ok.md" \
+    AGENT_PR_HEAD_SHA="$head_sha" AGENT_CHANGED_FILES_FILE="$tmp/files-pages.txt" \
+    "$gate" --no-discovery >/dev/null 2>&1; then
+    echo "selftest: missing conditional \$feature-docs for $pages_file unexpectedly passed" >&2
+    exit 1
+  fi
+  (
+    # shellcheck source=pr-gate-lib.sh
+    source "$root/tools/agent-hooks/pr-gate-lib.sh"
+    gate_feature_docs_relevant <"$tmp/files-pages.txt"
+  ) || { echo "selftest: gate_feature_docs_relevant missed $pages_file" >&2; exit 1; }
+done
+if (
+  # shellcheck source=pr-gate-lib.sh
+  source "$root/tools/agent-hooks/pr-gate-lib.sh"
+  printf 'docs/README.md\n' | gate_feature_docs_relevant
+); then
+  echo "selftest: gate_feature_docs_relevant unexpectedly matched docs/README.md" >&2
   exit 1
 fi
 

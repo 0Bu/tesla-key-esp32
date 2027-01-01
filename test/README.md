@@ -125,8 +125,11 @@ Artifact fixtures use test keys. They establish neither signed delivery nor live
   including prefix and hash validation, manifest lifetime and ownership at commit.
 - `test_dev_ota_upload.py` covers source/build/image binding and consumed attempts.
   `test_bootloader_preflight.py` checks retained-bootloader admission and USB consumer wiring.
-- `web_installer.test.mjs` and `serial_port_release.test.mjs` cover installed-layout decisions,
-  one serial open, port leases/quarantine, Clean flash confirmation and activation last.
+- `esp_serial_flasher.test.mjs`, `web_installer.test.mjs`, and `serial_port_release.test.mjs`
+  cover the standalone multi-chip Web Serial flasher (SLIP/transport, deflate/MD5, revision
+  gating, stub SHA-256 verification), installed-layout decisions, one serial open, port
+  leases/quarantine, Clean flash confirmation and activation last. `scripts/verify-vendored-stub.sh`
+  verifies the pinned `esp-flasher-stub` hashes and licenses (plus `--source` npm tarball SRI).
   Serial and flash effects are passive.
 
 <a id="f137-actual-task-host-layer"></a>

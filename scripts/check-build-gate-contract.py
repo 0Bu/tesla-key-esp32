@@ -124,6 +124,7 @@ REQUIRED_FILES = (
     ".github/workflows/signed-pr-preview.yml",
     ".github/workflows/pr-preview-cleanup.yml",
     "scripts/build-pages.sh",
+    "scripts/verify-vendored-stub.sh",
     "scripts/pages_publish_control.py",
     "scripts/check-dependency-contract.py",
     "scripts/check-build-artifact-inventory.py",
@@ -1013,6 +1014,10 @@ def validate(root: Path) -> None:
         ('check-otadata-contract.py" "$source_dir/ota_data_initial.bin"',
          'cp "$source_dir/ota_data_initial.bin" "$out/$otadata_name"'),
     )
+    require_order(
+        pages, "build-pages.sh stub verification before staging",
+        ('"$repo_root/scripts/verify-vendored-stub.sh"', 'mkdir -p "$out/vendor"'),
+    )
     require(pages.count("for target in $TARGETS; do") == 1,
             "build-pages.sh: exact four-target Pages loop drifted")
 
@@ -1625,6 +1630,10 @@ def self_test(root: Path) -> None:
          'check-otadata-contract.py" "$source_dir/ota_data_initial.bin"',
          'missing-otadata-contract.py" "$source_dir/ota_data_initial.bin"',
          "loop must reach exactly one"),
+        ("stub-pages-wiring", "scripts/build-pages.sh",
+         '"$repo_root/scripts/verify-vendored-stub.sh"',
+         'true  # removed stub verification',
+         "stub verification before staging"),
         ("otadata-manifest-wiring", "scripts/check-pages-manifest.py",
          "OTADATA_CONTRACT.validate_path(path)", "pass  # removed shared otadata validation",
          "must invoke the shared otadata validator"),

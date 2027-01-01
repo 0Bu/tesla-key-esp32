@@ -24,6 +24,9 @@ class ChangeScope(unittest.TestCase):
         for paths, expected in (
             (["README.md", "docs/API.md"], "docs"),
             (["main/www/app.js", "docs/API.md"], "browser"),
+            (["docs/esp-serial-flasher.mjs"], "browser"),
+            (["docs/vendor/esp-flasher-stub-1.5.0-esp32.json"], "browser"),
+            (["test/esp_serial_flasher.test.mjs"], "browser"),
             (["tools/browser/Dockerfile"], "browser"),
             (["main/http_api.cpp", "main/logic/result.hpp"], "runtime"),
             (["main/http_api.cpp", "main/www/app.js"], "full"),
@@ -99,7 +102,7 @@ raise SystemExit(37 if os.environ.get('PROFILE_FAIL') in args else 0)
             (None, (runtime, browser, policy), ()),
             ("full", (runtime, browser, policy), ()),
             ("runtime", (runtime, "test/test_f137_host.py", "scripts/check-ble-row-parity.sh", "test/tesla_protocol_vectors.test.mjs", "test/run-mqtt-json-publish-tests.sh"), (browser, policy)),
-            ("browser", (browser, "test/web_ui_http.test.mjs", "test/tesla_protocol_vectors.test.mjs"), (runtime, policy)),
+            ("browser", (browser, "scripts/verify-vendored-stub.sh", "test/esp_serial_flasher.test.mjs", "test/web_ui_http.test.mjs", "test/tesla_protocol_vectors.test.mjs"), (runtime, policy)),
         ):
             with self.subTest(profile=profile):
                 code, calls = self.run_profile(profile)

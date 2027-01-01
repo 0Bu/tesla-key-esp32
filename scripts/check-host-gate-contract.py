@@ -428,6 +428,7 @@ def probe_browser_invocations(source: str) -> None:
                         prefix + ["python3", "test/test_inline_assets.py"],
                         prefix + ["python3", "test/test_web_ui_browser_gate.py"],
                         prefix + ["python3", "test/test_browser_cdp.py"],
+                        prefix + ["scripts/verify-vendored-stub.sh"],
                         prefix + (["scripts/run-browser-tests-linux.sh"] if platform == "Darwin" else
                                   ["python3", "test/web_ui_browser_gate.py", "--require-browser"])]
             for failure in [None, *expected]:
@@ -756,6 +757,8 @@ def validate(root: Path) -> None:
         "scripts/check-otadata-contract.py",
         "scripts/prepare-reused-release.py",
         "scripts/run-fuzz-smoke.sh",
+        "scripts/verify-vendored-stub.sh",
+        "test/esp_serial_flasher.test.mjs",
         "test/web_ui_browser_gate.py",
         "test/test_web_ui_browser_gate.py",
         "test/test_browser_cdp.py",
