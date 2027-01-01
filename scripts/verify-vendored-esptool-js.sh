@@ -3,7 +3,7 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-version=0.8.0
+version=0.8.1
 tarball_url="https://registry.npmjs.org/esptool-js/-/esptool-js-${version}.tgz"
 expected_sri='sha512-y6hEAzwBgL4rdIoo1/SNQ08t9PrgjsziDkiPLZyKUK9cJHs6PUct8VHupNBt+mAaRk7DE49C7lyNORS91od4aQ=='
 expected_bundle_sha256=63ad69922748e250fda9b1949609a96179c5bf6ede150988cfd5e6c3230bb852
