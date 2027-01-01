@@ -74,7 +74,7 @@ def check(shell: str) -> None:
             for relative, source in (
                 ("LICENSE", root / "LICENSE"),
                 ("THIRD_PARTY.md", root / "docs/THIRD_PARTY.md"),
-                ("vendor/esptool-js-0.8.0.LICENSE", root / "docs/vendor/esptool-js-0.8.0.LICENSE"),
+                ("vendor/esptool-js-0.8.1.LICENSE", root / "docs/vendor/esptool-js-0.8.1.LICENSE"),
                 ("vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE", root / "docs/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE"),
                 ("vendor/esp-flasher-stub-1.5.0.LICENSE-MIT", root / "docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT"),
                 ("vendor/pako-2.1.0.LICENSE", root / "docs/vendor/pako-2.1.0.LICENSE"),

@@ -826,7 +826,7 @@ test("device probing times out without closing or releasing a still-running nati
   assert.equal(serialPortLease(port).phase, "probe", "the pending startup keeps the port reserved");
 });
 
-// esptool-js 0.8.0's connect loop: up to seven attempts, each pulsing the reset lines through the
+// esptool-js 0.8.1's connect loop: up to seven attempts, each pulsing the reset lines through the
 // transport (IO0 low: download mode) and then waiting for a sync answer whose failure it swallows.
 function connectLoopEsptool() {
   const calls = [];
@@ -2520,11 +2520,11 @@ test("the published page shows one always visible log above the after-flashing c
 
 test("the bootstrap loads the vendored esptool-js, honours ?trace and reconnects a paired port", () => {
   const bootstrap = fs.readFileSync(new URL("../docs/installer-bootstrap.mjs", import.meta.url), "utf8");
-  assert.match(bootstrap, /from "\.\/vendor\/esptool-js-0\.8\.0\.bundle\.js"/);
+  assert.match(bootstrap, /from "\.\/vendor\/esptool-js-0\.8\.1\.bundle\.js"/);
   assert.match(bootstrap, /trace: new URLSearchParams\(locationImpl\.search\)\.has\("trace"\)/);
   assert.match(bootstrap, /controller\.ready\.then\(\(\) => controller\.reconnectPaired\(\)\);/);
   for (const name of [
-    "esptool-js-0.8.0.bundle.js", "esptool-js-0.8.0.LICENSE",
+    "esptool-js-0.8.1.bundle.js", "esptool-js-0.8.1.LICENSE",
     "esp-flasher-stub-1.5.0.LICENSE-APACHE", "esp-flasher-stub-1.5.0.LICENSE-MIT"
   ]) {
     assert.ok(fs.existsSync(new URL(`../docs/vendor/${name}`, import.meta.url)), name);
@@ -2532,15 +2532,15 @@ test("the bootstrap loads the vendored esptool-js, honours ?trace and reconnects
   assert.deepEqual(fs.readdirSync(new URL("../docs/vendor/", import.meta.url)).sort(),
     [
       "esp-flasher-stub-1.5.0.LICENSE-APACHE", "esp-flasher-stub-1.5.0.LICENSE-MIT",
-      "esptool-js-0.8.0.LICENSE", "esptool-js-0.8.0.bundle.js",
+      "esptool-js-0.8.1.LICENSE", "esptool-js-0.8.1.bundle.js",
       "pako-2.1.0.LICENSE", "pako-2.1.0.zlib.README"
     ],
     "only the pinned runtime and its notices are served");
   const notices = fs.readFileSync(new URL("../docs/THIRD_PARTY.md", import.meta.url), "utf8");
-  assert.match(notices, /\[Apache-2\.0\]\(vendor\/esptool-js-0\.8\.0\.LICENSE\)/);
+  assert.match(notices, /\[Apache-2\.0\]\(vendor\/esptool-js-0\.8\.1\.LICENSE\)/);
   assert.match(notices, /\[Apache-2\.0\]\(vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-APACHE\)/);
   assert.match(notices, /\[MIT\]\(vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-MIT\)/);
-  assert.doesNotMatch(notices, /0\.7\.1/);
+  assert.doesNotMatch(notices, /0\.8\.0/);
 });
 
 test("the bootstrap module loads the vendored bundle and stays inert without the installer root", () => {
