@@ -40,7 +40,7 @@ that separate authority through the appropriate workflow.
    - adds/changes an `sdkconfig.defaults*` capability (watchdogs, coredump, security, TLS, PSRAM…)
    - adds/changes an HTTP route, an OTA rule, a security mechanism, a network behaviour or a
      diagnostic surface
-   - changes the shipped Web-Installer runtime, its local dependency bundle or its serial/manifest
+   - changes the shipped Web-Installer runtime, its vendored target flasher stubs or its serial/manifest
      safety contract
    - changes how CI decides whether current main still contains Release/Pages-unpublished firmware,
      or changes the single branch-backed Pages authority/source validator

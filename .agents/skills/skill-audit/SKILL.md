@@ -50,7 +50,7 @@ Read each in-scope canonical `SKILL.md` and `.agents/agents/*.md` **in full**, a
 |---|---|
 | Canonical config, pins (`v6.4.0`), frontmatter, hooks | `tools/agent-config/check.py`, `.agents/hooks.json`, `tools/agent-hooks/agent_hook.py`, `.github/workflows/{build,pr-policy,bench-acceptance}.yml` |
 | Delivery, USB preflight, bootloader & bench acceptance | `scripts/{ship-deliver,flash-esp32,usb-recovery,ota-release-verify}.sh`, `test/test_deploy_target.py`, `test/test_bootloader_preflight.py`, `test/test_ship_ota_probation.py` |
-| PR gates, CI healing & relevance classifiers | `tools/agent-hooks/{pr-gate-lib.sh,require-pr-gates.sh,merge_payload.py}`, `scripts/{ci-heal,stamp-pr-gates,release-relevance}.sh`, `scripts/test-pr-gates.sh`, `.github/PULL_REQUEST_TEMPLATE.md` |
+| PR gates, CI healing & relevance classifiers | `tools/agent-hooks/{pr-gate-lib.sh,pr_gates.py,require-pr-gates.sh,merge_payload.py}`, `scripts/{ci-heal,stamp-pr-gates,release-relevance}.sh`, `scripts/test-pr-gates.sh`, `.github/PULL_REQUEST_TEMPLATE.md` |
 | Host tests, pure logic & BLE conformance | `scripts/{run-mock-tests,run-fast-tests,run-sanitizer-tests}.sh`, `test/logic_test_ownership.json`, `scripts/check-vehicle-command-sync.py`, `docs/adr/0005-tesla-ble-seam.md` |
 | Reviewers (`.agents/agents/*.md`) | `commandExecutionPolicy: "off"`, `inheritMcp: false`, `tools: [read_file]`, and exact contract parity with owning docs/scripts |
 

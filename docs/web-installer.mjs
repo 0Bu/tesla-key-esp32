@@ -12,7 +12,7 @@ import {
   serialPortLease, subscribeSerialOwnership, supportsSerialForget, updateSerialPortLease
 } from "./serial-port-release.mjs";
 import {
-  DEFAULT_BAUD_RATE, DEFAULT_SERIAL_BUFFER_SIZE, EspSerialFlasher, WebSerialTransport, md5Bytes
+  DEFAULT_BAUD_RATE, DEFAULT_SERIAL_BUFFER_SIZE, EspSerialFlasher, WebSerialTransport, abortableDelay, md5Bytes
 } from "./esp-serial-flasher.mjs";
 
 const PROJECT_NAME = "tesla-key-esp32";
@@ -24,6 +24,8 @@ const MAX_MONITOR_CHARS = 100000;
 const LOG_END_SLACK_PX = 8;
 const DEVICE_PROBE_TIMEOUT_MS = 10000;
 const TRANSPORT_CLEANUP_TIMEOUT_MS = 2000;
+const TRANSPORT_KEEP_OPEN_RELEASE_MS = 400;
+const TRANSPORT_DISCONNECT_TIMEOUT_MS = 1100;
 const FLASH_OPERATION_TIMEOUT_MS = 180000;
 // The new firmware prints its version early in its boot log; a missing line is a warning, not a
 // failed installation, because the image is already on flash.
@@ -85,7 +87,7 @@ const PRESERVED_FLASH_RANGES = Object.freeze(["nvs", "phyInit", "coredump"].map(
 })));
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const verifiedOffers = new WeakMap();
-const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+const sleep = abortableDelay;
 
 function errorWithName(name, message) {
   const error = new Error(message);
@@ -160,9 +162,10 @@ async function withTimeout(operation, milliseconds, timeoutError) {
 // it; when that release fails, the chip is reset into its firmware and the port closed as usual.
 async function settleTransport(port, transport, { reset = null, keepOpen = false, onResetError = () => {} } = {}) {
   let error;
-  if (keepOpen && serialPortIsOpen(port) && typeof transport?.release === "function") {
+  const hasStalledWrites = Number(transport?.activeWrites || 0) > 0;
+  if (keepOpen && !hasStalledWrites && serialPortIsOpen(port) && typeof transport?.release === "function") {
     try {
-      await transport.release();
+      await transport.release({ timeoutMs: TRANSPORT_KEEP_OPEN_RELEASE_MS });
       return { released: true, handedOn: true };
     } catch (failure) { error = failure; }
   }
@@ -173,7 +176,7 @@ async function settleTransport(port, transport, { reset = null, keepOpen = false
   let closed = !transport && !serialPortIsOpen(port);
   if (transport && typeof transport.disconnect === "function") {
     try {
-      await transport.disconnect();
+      await transport.disconnect({ timeoutMs: TRANSPORT_DISCONNECT_TIMEOUT_MS });
     } catch (failure) {
       // A port that never opened, or is already closed, leaves nothing to close.
       if (serialPortIsOpen(port)) error ||= failure;
@@ -288,8 +291,11 @@ export async function resetToUserFirmware(port, delay = sleep, guard = () => {})
     guard();
     await delay(100);
   } finally {
-    // Once asserted, EN is always released: a cancelled pulse must not hold the chip in reset.
-    await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    // Once asserted, EN is always released: a cancelled pulse must not hold the chip in reset,
+    // and an unplug racing cancellation must not replace the primary cancellation error.
+    try {
+      await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+    } catch (_error) {}
   }
   guard();
   await delay(250);
@@ -984,7 +990,9 @@ export async function probeDevice({
     transport = new TransportCtor(port, {
       ...SERIAL_OPTIONS,
       onOpened: () => { if (!operation.cancelled && operation.foreground) onOpened(); },
-      onTrace: trace && typeof onTrace === "function" ? onTrace : null
+      onTrace: trace && typeof onTrace === "function"
+        ? (line) => { if (!operation.cancelled && operation.foreground) onTrace(line); }
+        : null
     });
     flasher = makeFlasher(FlasherCtor, transport, onLog, operation, { loadStub, fetchImpl, cryptoImpl, delay });
     const connected = await flasher.connect({ signal: operation.signal });
@@ -1035,7 +1043,7 @@ export async function probeDevice({
 export async function flashDevice({
   port, offer, eraseFirst,
   TransportCtor = WebSerialTransport, FlasherCtor = EspSerialFlasher,
-  loadStub = null, fetchImpl = fetch, cryptoImpl = globalThis.crypto,
+  loadStub = null, fetchImpl = globalThis.fetch, cryptoImpl = globalThis.crypto,
   onTrace = null, trace = false, keepOpen = false,
   onState = () => {}, onLog = () => {}, onOwnership, delay = sleep,
   timeoutMs = FLASH_OPERATION_TIMEOUT_MS, cleanupTimeoutMs = TRANSPORT_CLEANUP_TIMEOUT_MS
@@ -1048,7 +1056,9 @@ export async function flashDevice({
     operation.guard();
     transport = new TransportCtor(port, {
       ...SERIAL_OPTIONS,
-      onTrace: trace && typeof onTrace === "function" ? onTrace : null
+      onTrace: trace && typeof onTrace === "function"
+        ? (line) => { if (!operation.cancelled && operation.foreground) onTrace(line); }
+        : null
     });
     flasher = makeFlasher(FlasherCtor, transport, onLog, operation, { loadStub, fetchImpl, cryptoImpl, delay });
     const report = (value) => { operation.guard(); onState(value); };
@@ -1145,7 +1155,6 @@ export function attachWebInstaller({
   const versionMeta = element("firmware-meta");
   const channelValue = element("firmware-channel-value");
   const sourceLink = element("firmware-source-link");
-  const buttonLabels = new Map([[flashButton, "Flash"], [cleanFlashButton, "Clean flash"]]);
 
   let generation = 0;
   let current = null;
@@ -1163,9 +1172,9 @@ export function attachWebInstaller({
 
   // With tracing, the transport reports every packet; the trace goes to the log, not the console.
   const traceStarted = Date.now();
-  const onTrace = trace
-    ? (message) => appendWholeLines(`TRACE +${Date.now() - traceStarted} ms ${message}`, "info")
-    : null;
+  const sessionTrace = (session) => (trace
+    ? (message) => { if (isCurrent(session)) appendWholeLines(`TRACE +${Date.now() - traceStarted} ms ${message}`, "info"); }
+    : null);
 
   // `own` marks the installer's own time-stamped lines, set apart from device output.
   const appendRenderedMonitorLine = ({ text, terminated }, level = serialLogLevel(text), own = false) => {
@@ -1262,19 +1271,17 @@ export function attachWebInstaller({
     monitorLive.dataset.state = state;
   };
 
-  // Flash progress fills the button that started the installation and is also its label.
+  // Flash progress fills the button that started the installation without changing its label.
   const setProgress = (button, percentage) => {
     for (const control of [flashButton, cleanFlashButton]) {
       if (control === button) continue;
       delete control.dataset.progress;
       control.style.removeProperty("--progress");
-      control.textContent = buttonLabels.get(control);
     }
     if (!button) return;
     const value = Math.min(100, Math.max(0, Math.round(percentage || 0)));
     button.dataset.progress = String(value);
     button.style.setProperty("--progress", `${value}%`);
-    button.textContent = `${buttonLabels.get(button)} ${value}%`;
   };
 
   const isCurrent = (session) => Boolean(session && current === session && generation === session.id);
@@ -1528,7 +1535,8 @@ export function attachWebInstaller({
       syncControls();
       result = await probeDevice({
         port, manifest, expectedPartitionTables: expectedTables,
-        TransportCtor, FlasherCtor, loadStub, fetchImpl, cryptoImpl, onTrace, trace,
+        TransportCtor, FlasherCtor, loadStub, fetchImpl, cryptoImpl,
+        onTrace: sessionTrace(session), trace,
         keepOpen: followLog, delay,
         onOpened: () => { if (isCurrent(session)) appendStatusLine(paired ? "Probe (paired port)" : "Probe"); },
         onOwnership: (operation) => { token.operation = operation; captureOwnership(session)(operation); },
@@ -1630,7 +1638,8 @@ export function attachWebInstaller({
       appendStatusLine(eraseFirst ? `Clean flash ${version}: erase all` : `Flash ${version}: configuration kept`);
       await flashDevice({
         port: session.port, offer: selectedOffer, eraseFirst,
-        TransportCtor, FlasherCtor, loadStub, fetchImpl, cryptoImpl, onTrace, trace,
+        TransportCtor, FlasherCtor, loadStub, fetchImpl, cryptoImpl,
+        onTrace: sessionTrace(session), trace,
         keepOpen: followLog, delay,
         onOwnership: (operation) => { flashOperation = operation; token.operation = operation; captureOwnership(session)(operation); },
         onLog: (text) => { if (isCurrent(session)) appendMonitor(text); },

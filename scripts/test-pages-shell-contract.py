@@ -74,7 +74,10 @@ def check(shell: str) -> None:
             for relative, source in (
                 ("LICENSE", root / "LICENSE"),
                 ("THIRD_PARTY.md", root / "docs/THIRD_PARTY.md"),
+                ("installer-bootstrap.mjs", root / "docs/installer-bootstrap.mjs"),
                 ("esp-serial-flasher.mjs", root / "docs/esp-serial-flasher.mjs"),
+                ("serial-port-release.mjs", root / "docs/serial-port-release.mjs"),
+                ("web-installer.mjs", root / "docs/web-installer.mjs"),
                 ("vendor/esp-flasher-stub-1.5.0-esp32.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32.json"),
                 ("vendor/esp-flasher-stub-1.5.0-esp32c3.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32c3.json"),
                 ("vendor/esp-flasher-stub-1.5.0-esp32c6.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32c6.json"),
@@ -83,6 +86,14 @@ def check(shell: str) -> None:
                 ("vendor/esp-flasher-stub-1.5.0.LICENSE-MIT", root / "docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT"),
             ):
                 assert (output / relative).read_bytes() == source.read_bytes(), relative
+            assert sorted(p.name for p in (output / "vendor").iterdir()) == [
+                "esp-flasher-stub-1.5.0-esp32.json",
+                "esp-flasher-stub-1.5.0-esp32c3.json",
+                "esp-flasher-stub-1.5.0-esp32c6.json",
+                "esp-flasher-stub-1.5.0-esp32s3.json",
+                "esp-flasher-stub-1.5.0.LICENSE-APACHE",
+                "esp-flasher-stub-1.5.0.LICENSE-MIT",
+            ]
             footer = (output / "index.html").read_text().split('<footer class="installer-footer">', 1)[1].split("</footer>", 1)[0]
             assert 'href="./LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a>' in footer
             assert 'href="./THIRD_PARTY.md"' in footer

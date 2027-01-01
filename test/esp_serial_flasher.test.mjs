@@ -36,6 +36,7 @@ import {
   USB_PID_JTAG_SERIAL,
   USB_VID_ESPRESSIF,
   WebSerialTransport,
+  abortableDelay,
   checksum,
   classicReset,
   computeBlockInflatedBudgets,
@@ -607,11 +608,20 @@ test("silicon revision and chip descriptions match ESP32 ECO3, C3 v0.3/v1.x, C6,
     assert.equal(await c3.getChipDescription(reader), expDesc);
   }
 
-  // ESP32-C6.
+  // ESP32-C6: major [23:22], minor [21:18], pkg [26:24].
   const c6 = findChipById(13);
-  const c6Reader = makeReader(c6, { [c6.efuseBase + 0x44 + 12]: 2 << 18 });
-  assert.equal(await c6.getChipRevision(c6Reader), 2);
-  assert.equal(await c6.getChipDescription(c6Reader), "ESP32-C6 (revision 2)");
+  const c6Cases = [
+    [2 << 18, 0, 2, 2, "ESP32-C6 (QFN40) (revision v0.2)"],
+    [(1 << 24) | (1 << 22), 1, 0, 100, "ESP32-C6 (QFN32) (revision v1.0)"],
+    [9 << 18, 0, 9, 9, "ESP32-C6 (QFN40) (revision v0.9)"]
+  ];
+  for (const [r12, expMajor, expMinor, expRev, expDesc] of c6Cases) {
+    const c6Reader = makeReader(c6, { [c6.efuseBase + 0x44 + 12]: r12 });
+    assert.equal(await c6.getMajorChipVersion(c6Reader), expMajor);
+    assert.equal(await c6.getMinorChipVersion(c6Reader), expMinor);
+    assert.equal(await c6.getChipRevision(c6Reader), expRev);
+    assert.equal(await c6.getChipDescription(c6Reader), expDesc);
+  }
 
   // ESP32-S3 ECO0 override vs v0.2.
   const s3 = findChipById(9);
@@ -634,6 +644,12 @@ test("silicon revision and chip descriptions match ESP32 ECO3, C3 v0.3/v1.x, C6,
 });
 
 test("flashDeflBegin sends 4 words to ESP32/C6 ROMs and 5 words to C3/S3 ROMs, and 4 words to all stubs", async () => {
+  const expectedRomWordCounts = {
+    ESP32: 4,
+    "ESP32-C3": 5,
+    "ESP32-C6": 4,
+    "ESP32-S3": 5
+  };
   for (const chip of CHIP_DEFINITIONS) {
     const handler = makeChipDeviceHandler(chip, { stubRunning: false, securityInfo: false });
     const { port } = createMockSerialPort({ onPacket: handler.onPacket });
@@ -644,8 +660,7 @@ test("flashDeflBegin sends 4 words to ESP32/C6 ROMs and 5 words to C3/S3 ROMs, a
     flasher.isStub = false;
     await flasher.flashDeflBegin(5000, 1000, 0x10000);
     const romCmd = handler.commands.find((c) => c.op === ESP_FLASH_DEFL_BEGIN);
-    const expectedRomWords = chip.flashDeflBeginEncryptWord ? 5 : 4;
-    assert.equal(romCmd.data.length / 4, expectedRomWords, `${chip.chipName} ROM word count`);
+    assert.equal(romCmd.data.length / 4, expectedRomWordCounts[chip.chipName], `${chip.chipName} ROM word count`);
 
     flasher.isStub = true;
     await flasher.flashDeflBegin(5000, 1000, 0x10000);
@@ -695,12 +710,18 @@ test("writeFlash compresses, retries transient block errors, verifies MD5 (stub 
   const romMock = createMockSerialPort({ onPacket: romHandler.onPacket });
   const romTransport = new WebSerialTransport(romMock.port);
   await romTransport.connect(115200);
-  const romFlasher = new EspSerialFlasher({ transport: romTransport, delay: noDelay });
+  const romLogs = [];
+  const romFlasher = new EspSerialFlasher({
+    transport: romTransport,
+    onLog: (line) => romLogs.push(line.trim()),
+    delay: noDelay
+  });
   romFlasher.chip = esp32;
   romFlasher.isStub = false;
   await romFlasher.writeFlash({ fileArray: [{ address: 0x1000, data: image }], compress: true });
   assert.equal(romHandler.flashWrites.get(0x1000).meta.wordCount, 4);
   assert.equal(romHandler.commands.some((c) => c.op === ESP_FLASH_DEFL_END), false, "ROM mode omits FLASH_DEFL_END");
+  assert.equal(romLogs.some((line) => line.startsWith("Writing at 0x")), false, "omits per-block percentage log spam");
   await romTransport.disconnect();
 
   // MD5 mismatch fails verification; compress:false is rejected.
@@ -778,6 +799,27 @@ test("readFlash verifies chunking, ACK flow control, MD5, short chunks, and Abor
   shortFlasher.isStub = true;
   await assert.rejects(shortFlasher.readFlash(0, 0x200, { blockSize: 0x100 }), { name: "FlashReadError" });
   await shortTransport.disconnect();
+
+  // AbortSignal interrupts a stalled readFlash cleanly.
+  const stalledMock = createMockSerialPort({
+    onPacket: (frame, pushReply) => {
+      if (frame[1] === ESP_READ_FLASH) {
+        pushReply(makeStatusResponse(ESP_READ_FLASH, 0, new Uint8Array(0), 0, 0));
+      }
+    }
+  });
+  const stalledTransport = new WebSerialTransport(stalledMock.port);
+  await stalledTransport.connect(115200);
+  const stalledFlasher = new EspSerialFlasher({ transport: stalledTransport, delay: noDelay });
+  stalledFlasher.chip = s3;
+  stalledFlasher.isStub = true;
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Error("read cancelled")), 20);
+  await assert.rejects(
+    stalledFlasher.readFlash(0, 0x100, { blockSize: 0x100, timeoutMs: 2000, signal: controller.signal }),
+    /read cancelled/
+  );
+  await stalledTransport.disconnect();
 });
 
 test("WebSerialTransport contains synchronous getReader errors and releases open ports cleanly", async () => {
@@ -841,10 +883,206 @@ test("WebSerialTransport handles AbortSignal during writeRaw and aborts stuck wr
 
 test("readFlash rejects offset+length beyond 32-bit space while allowing up to 0x100000000", async () => {
   const s3 = findChipById(9);
-  const transport = { writePacket: async () => {}, readPacket: async () => new Uint8Array(0), flushInput() {}, trace() {} };
+  const transport = {
+    getVid: () => USB_VID_ESPRESSIF,
+    getPid: () => USB_PID_JTAG_SERIAL,
+    writePacket: async () => {},
+    readPacket: async () => new Uint8Array(0),
+    flushInput() {},
+    trace() {}
+  };
   const flasher = new EspSerialFlasher({ transport, delay: noDelay });
   flasher.chip = s3;
   flasher.isStub = true;
   await assert.rejects(flasher.readFlash(0xffffffff, 2), RangeError);
   assert.equal((await flasher.readFlash(0xffffffff, 0)).length, 0);
+});
+
+test("setSignals preserves cache on failure, readFlash uses maxInFlight=1 on USB-Serial/JTAG, and after(hard_reset) skips register I/O", async () => {
+  // 1. setSignals cache does not drift when port.setSignals rejects.
+  let failNext = true;
+  const seenSignals = [];
+  const sigPort = {
+    getInfo: () => ({}),
+    async setSignals(value) {
+      if (failNext) {
+        failNext = false;
+        throw new Error("line control failed");
+      }
+      seenSignals.push(value);
+    }
+  };
+  const sigTransport = new WebSerialTransport(sigPort);
+  await assert.rejects(sigTransport.setDTR(true), /line control failed/);
+  assert.equal(sigTransport.dtr, false);
+  await sigTransport.setRTS(true);
+  assert.deepEqual(seenSignals, [{ dataTerminalReady: false, requestToSend: true }]);
+  assert.equal(sigTransport.rts, true);
+
+  // 2. readFlash defaults maxInFlight=1 on USB-Serial/JTAG and 4 on UART bridges.
+  const s3 = findChipById(9);
+  for (const [info, expectedMaxInFlight] of [
+    [{ usbVendorId: USB_VID_ESPRESSIF, usbProductId: USB_PID_JTAG_SERIAL }, 1],
+    [{ usbVendorId: 0x1a86, usbProductId: 0x55d3 }, 4]
+  ]) {
+    const handler = makeChipDeviceHandler(s3, { stubRunning: true, flashBytes: new Uint8Array(0x400).fill(0x22) });
+    const mock = createMockSerialPort({ info, onPacket: handler.onPacket });
+    const transport = new WebSerialTransport(mock.port);
+    await transport.connect(115200);
+    const flasher = new EspSerialFlasher({ transport, delay: noDelay });
+    flasher.chip = s3;
+    flasher.isStub = true;
+    await flasher.readFlash(0, 0x100, { blockSize: 0x100 });
+    const cmd = handler.commands.find((c) => c.op === ESP_READ_FLASH);
+    assert.equal(readU32le(cmd.data, 12), expectedMaxInFlight);
+    await transport.disconnect();
+  }
+
+  // 3. after("hard_reset") never issues register reads when usingUsbOtg was not queried.
+  let regReadAttempted = false;
+  const resetSignals = [];
+  const teardownFlasher = new EspSerialFlasher({
+    transport: {
+      getVid: () => undefined,
+      getPid: () => undefined,
+      setSignals: async (s) => resetSignals.push(s)
+    },
+    delay: noDelay
+  });
+  teardownFlasher.chip = s3;
+  teardownFlasher.readReg = async () => { regReadAttempted = true; return 0; };
+  await teardownFlasher.after("hard_reset");
+  assert.equal(regReadAttempted, false);
+  assert.deepEqual(resetSignals, [
+    { dataTerminalReady: false, requestToSend: true },
+    { dataTerminalReady: false, requestToSend: false }
+  ]);
+});
+
+test("fail-closed stub fetch streaming, 32-bit writeFlash bounds, stub-required guards, reset abort, and open-order logging", async () => {
+  const s3 = findChipById(9);
+
+  // 1. fetchStubPayload fails closed on missing stubSha256, response.url mismatch, and oversized stream.
+  await assert.rejects(
+    fetchStubPayload({ ...s3, stubSha256: "" }, { cryptoImpl: webcrypto, fetchImpl: async () => ({ ok: true }) }),
+    { name: "StubLoadError", message: /Missing pinned SHA-256/ }
+  );
+  await assert.rejects(
+    fetchStubPayload(s3, {
+      cryptoImpl: webcrypto,
+      fetchImpl: async () => ({ ok: true, status: 200, redirected: false, url: "https://evil.example/stub.json" })
+    }),
+    { name: "StubLoadError", message: /Unexpected response URL/ }
+  );
+  let streamCancelled = false;
+  await assert.rejects(
+    fetchStubPayload(s3, {
+      cryptoImpl: webcrypto,
+      fetchImpl: async (url) => ({
+        ok: true,
+        status: 200,
+        redirected: false,
+        url,
+        body: {
+          getReader() {
+            let sent = 0;
+            return {
+              async read() {
+                sent += 1;
+                if (sent <= 5) return { value: new Uint8Array(64 * 1024), done: false };
+                return { value: undefined, done: true };
+              },
+              async cancel() { streamCancelled = true; },
+              releaseLock() {}
+            };
+          }
+        }
+      })
+    }),
+    { name: "StubLoadError", message: /Invalid flasher stub size/ }
+  );
+  assert.equal(streamCancelled, true, "cancels oversized stub stream immediately");
+
+  // 2. writeFlash enforces 32-bit address and range bounds; eraseFlash/readFlash require running stub.
+  const bareFlasher = new EspSerialFlasher({
+    transport: { getVid: () => undefined, getPid: () => undefined },
+    delay: noDelay
+  });
+  bareFlasher.chip = s3;
+  bareFlasher.isStub = false;
+  await assert.rejects(
+    bareFlasher.writeFlash({ fileArray: [{ address: 0x100000000, data: new Uint8Array(4) }] }),
+    TypeError
+  );
+  await assert.rejects(
+    bareFlasher.writeFlash({ fileArray: [{ address: 0xfffffffc, data: new Uint8Array(8) }] }),
+    RangeError
+  );
+  await assert.rejects(bareFlasher.eraseFlash(), { name: "StubRequiredError" });
+  await assert.rejects(bareFlasher.readFlash(0, 0x100), { name: "StubRequiredError" });
+
+  // 3. Invalid base64 in custom loadStub surfaces as StubLoadError (not raw DOMException).
+  const badBase64Flasher = new EspSerialFlasher({
+    transport: { getVid: () => undefined, getPid: () => undefined },
+    loadStub: async () => ({ entry: 1, text_start: 0x40000000, data_start: 0x3fc00000, text: "!!!", data: "AAAA" }),
+    delay: noDelay
+  });
+  badBase64Flasher.chip = s3;
+  badBase64Flasher.usingUsbOtg = false;
+  await assert.rejects(badBase64Flasher.runStub(), { name: "StubLoadError" });
+
+  // 4. usbJtagSerialReset and classicReset release RTS in finally when aborted mid-sequence.
+  for (const [name, fn] of [
+    ["usbJtagSerialReset", (t, opts) => usbJtagSerialReset(t, opts)],
+    ["classicReset", (t, opts) => classicReset(t, 50, opts)]
+  ]) {
+    const signals = [];
+    const ac = new AbortController();
+    const fakeTransport = {
+      async setSignals(sig) {
+        signals.push(sig);
+        if (sig.requestToSend && !ac.signal.aborted) ac.abort(new Error("reset aborted"));
+      }
+    };
+    await assert.rejects(fn(fakeTransport, { signal: ac.signal, delay: abortableDelay }), /reset aborted/, name);
+    assert.deepEqual(signals.at(-1), { dataTerminalReady: false, requestToSend: false }, `${name} releases RTS`);
+  }
+
+  // 5. connect() logs "Connecting..." only after port.open() succeeds.
+  const openErrorLogs = [];
+  const busyTransport = new WebSerialTransport({
+    async open() {
+      const err = new Error("Failed to open serial port.");
+      err.name = "NetworkError";
+      throw err;
+    },
+    getInfo() { return {}; }
+  });
+  const busyFlasher = new EspSerialFlasher({
+    transport: busyTransport,
+    onLog: (line) => openErrorLogs.push(line),
+    delay: noDelay
+  });
+  await assert.rejects(busyFlasher.connect({ attempts: 1 }), { name: "NetworkError" });
+  assert.deepEqual(openErrorLogs, [], "no stray Connecting... line when port.open() fails");
+
+  // 6. Stub 0xff (ESP_CMD_NOT_IMPLEMENTED) short-circuits getSecurityInfo without retrying 12-byte read.
+  let secCalls = 0;
+  const stubSecMock = createMockSerialPort({
+    onPacket: (frame, pushReply) => {
+      if (frame[1] === ESP_GET_SECURITY_INFO) {
+        secCalls++;
+        pushReply(makeStatusResponse(ESP_GET_SECURITY_INFO, 0, new Uint8Array(0), 1, 0xff));
+      } else if (frame[1] === ESP_READ_REG) {
+        pushReply(makeStatusResponse(ESP_READ_REG, s3.magicValues[0], new Uint8Array(0), 0, 0));
+      }
+    }
+  });
+  const stubSecTransport = new WebSerialTransport(stubSecMock.port);
+  await stubSecTransport.connect(115200);
+  const stubSecFlasher = new EspSerialFlasher({ transport: stubSecTransport, delay: noDelay });
+  const identified = await stubSecFlasher.identifyChip();
+  assert.equal(identified.chipName, "ESP32-S3");
+  assert.equal(secCalls, 1, "does not retry 12-byte GET_SECURITY_INFO on stub 0xff");
+  await stubSecTransport.disconnect();
 });

@@ -23,6 +23,9 @@ license_apache="$vendor_dir/esp-flasher-stub-${version}.LICENSE-APACHE"
 license_mit="$vendor_dir/esp-flasher-stub-${version}.LICENSE-MIT"
 flasher_mjs="$repo_root/docs/esp-serial-flasher.mjs"
 bootstrap_mjs="$repo_root/docs/installer-bootstrap.mjs"
+web_installer_mjs="$repo_root/docs/web-installer.mjs"
+serial_release_mjs="$repo_root/docs/serial-port-release.mjs"
+index_html="$repo_root/docs/index.html"
 third_party_md="$repo_root/docs/THIRD_PARTY.md"
 
 sha256() {
@@ -30,8 +33,11 @@ sha256() {
   else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
+[[ -d "$vendor_dir" && ! -L "$vendor_dir" ]] || { echo "missing/unsafe vendor directory: $vendor_dir" >&2; exit 1; }
+
 for path in "$stub_esp32" "$stub_esp32c3" "$stub_esp32c6" "$stub_esp32s3" \
-            "$license_apache" "$license_mit" "$flasher_mjs" "$bootstrap_mjs" "$third_party_md"; do
+            "$license_apache" "$license_mit" "$flasher_mjs" "$bootstrap_mjs" \
+            "$web_installer_mjs" "$serial_release_mjs" "$index_html" "$third_party_md"; do
   [[ -f "$path" && ! -L "$path" ]] || { echo "missing/unsafe vendored or installer file: $path" >&2; exit 1; }
 done
 
@@ -72,16 +78,32 @@ actual_vendor_files="$(find "$vendor_dir" -mindepth 1 -maxdepth 1 -exec basename
 grep -Fq "export const ESP_FLASHER_STUB_VERSION = \"${version}\";" "$flasher_mjs" || {
   echo "docs/esp-serial-flasher.mjs ESP_FLASHER_STUB_VERSION differs from ${version}" >&2; exit 1;
 }
-for pin in "$expected_esp32_sha256" "$expected_esp32c3_sha256" "$expected_esp32c6_sha256" "$expected_esp32s3_sha256"; do
-  grep -Fq "\"${pin}\"" "$flasher_mjs" || {
-    echo "docs/esp-serial-flasher.mjs missing pinned stub hash ${pin}" >&2; exit 1;
+verify_chip_pin() {
+  local chip="$1" pin="$2"
+  awk -v path="stubPath: \`./vendor/esp-flasher-stub-\${ESP_FLASHER_STUB_VERSION}-${chip}.json\`," \
+      -v sha="stubSha256: \"${pin}\"" '
+    index($0, path) { expect_sha = 1; next }
+    expect_sha {
+      if (index($0, sha)) { found = 1; exit 0 }
+      exit 1
+    }
+    END { exit(found ? 0 : 1) }
+  ' "$flasher_mjs" || {
+    echo "docs/esp-serial-flasher.mjs missing bound (stubPath, stubSha256) pair for ${chip}" >&2; exit 1;
   }
-done
-if grep -Fq "esptool-js" "$bootstrap_mjs" "$flasher_mjs"; then
-  echo "installer modules must not import or bundle esptool-js" >&2; exit 1;
+}
+verify_chip_pin esp32 "$expected_esp32_sha256"
+verify_chip_pin esp32c3 "$expected_esp32c3_sha256"
+verify_chip_pin esp32c6 "$expected_esp32c6_sha256"
+verify_chip_pin esp32s3 "$expected_esp32s3_sha256"
+if grep -Fq "esptool-js" "$bootstrap_mjs" "$flasher_mjs" "$web_installer_mjs" "$serial_release_mjs" "$index_html" "$third_party_md"; then
+  echo "installer modules and notices must not reference or bundle esptool-js" >&2; exit 1;
 fi
 grep -Fq "esp-flasher-stub ${version}" "$third_party_md" || {
   echo "docs/THIRD_PARTY.md does not list esp-flasher-stub ${version}" >&2; exit 1;
+}
+grep -Fq "$expected_sri" "$third_party_md" || {
+  echo "docs/THIRD_PARTY.md missing npm tarball SRI ${expected_sri}" >&2; exit 1;
 }
 grep -Fq "(vendor/esp-flasher-stub-${version}.LICENSE-APACHE)" "$third_party_md" || {
   echo "docs/THIRD_PARTY.md missing Apache license link for ${version}" >&2; exit 1;
@@ -90,34 +112,36 @@ grep -Fq "(vendor/esp-flasher-stub-${version}.LICENSE-MIT)" "$third_party_md" ||
   echo "docs/THIRD_PARTY.md missing MIT license link for ${version}" >&2; exit 1;
 }
 
-case "${1:-}" in
-  "") ;;
-  --source)
-    command -v curl >/dev/null 2>&1 || { echo "curl required for --source" >&2; exit 1; }
-    command -v openssl >/dev/null 2>&1 || { echo "openssl required for --source" >&2; exit 1; }
-    temp="$(mktemp -d)"
-    trap 'rm -rf "$temp"' EXIT
-    curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 45 "$tarball_url" -o "$temp/stub.tgz"
-    actual_sri="sha512-$(openssl dgst -sha512 -binary "$temp/stub.tgz" | openssl base64 -A)"
-    [[ "$actual_sri" == "$expected_sri" ]] || {
-      echo "esp-flasher-stub tarball SRI mismatch: expected $expected_sri, got $actual_sri" >&2; exit 1;
+if [[ "$#" -gt 1 ]] || { [[ "$#" -eq 1 ]] && [[ "$1" != "--source" ]]; }; then
+  echo "usage: verify-vendored-stub.sh [--source]" >&2; exit 2
+fi
+
+if [[ "$#" -eq 1 ]]; then
+  command -v curl >/dev/null 2>&1 || { echo "curl required for --source" >&2; exit 1; }
+  command -v openssl >/dev/null 2>&1 || { echo "openssl required for --source" >&2; exit 1; }
+  temp="$(mktemp -d)"
+  trap 'rm -rf "$temp"' EXIT
+  curl -fsSL --proto =https --proto-redir =https --max-filesize 2097152 \
+    --retry 3 --retry-delay 2 --retry-all-errors --connect-timeout 10 --max-time 45 \
+    "$tarball_url" -o "$temp/stub.tgz"
+  actual_sri="sha512-$(openssl dgst -sha512 -binary "$temp/stub.tgz" | openssl base64 -A)"
+  [[ "$actual_sri" == "$expected_sri" ]] || {
+    echo "esp-flasher-stub tarball SRI mismatch: expected $expected_sri, got $actual_sri" >&2; exit 1;
+  }
+  for chip in esp32 esp32c3 esp32c6 esp32s3; do
+    tar -xOf "$temp/stub.tgz" "package/stubs/${chip}.json" > "$temp/${chip}.json"
+    cmp "$temp/${chip}.json" "$vendor_dir/esp-flasher-stub-${version}-${chip}.json" || {
+      echo "vendored ${chip}.json differs from npm tarball" >&2; exit 1;
     }
-    for chip in esp32 esp32c3 esp32c6 esp32s3; do
-      tar -xOf "$temp/stub.tgz" "package/stubs/${chip}.json" > "$temp/${chip}.json"
-      cmp "$temp/${chip}.json" "$vendor_dir/esp-flasher-stub-${version}-${chip}.json" || {
-        echo "vendored ${chip}.json differs from npm tarball" >&2; exit 1;
-      }
-    done
-    tar -xOf "$temp/stub.tgz" package/LICENSE-APACHE > "$temp/stub.LICENSE-APACHE"
-    tar -xOf "$temp/stub.tgz" package/LICENSE-MIT > "$temp/stub.LICENSE-MIT"
-    cmp "$temp/stub.LICENSE-APACHE" "$license_apache" || {
-      echo "vendored esp-flasher-stub Apache license differs from npm tarball" >&2; exit 1;
-    }
-    cmp "$temp/stub.LICENSE-MIT" "$license_mit" || {
-      echo "vendored esp-flasher-stub MIT license differs from npm tarball" >&2; exit 1;
-    }
-    ;;
-  *) echo "usage: verify-vendored-stub.sh [--source]" >&2; exit 2 ;;
-esac
+  done
+  tar -xOf "$temp/stub.tgz" package/LICENSE-APACHE > "$temp/stub.LICENSE-APACHE"
+  tar -xOf "$temp/stub.tgz" package/LICENSE-MIT > "$temp/stub.LICENSE-MIT"
+  cmp "$temp/stub.LICENSE-APACHE" "$license_apache" || {
+    echo "vendored esp-flasher-stub Apache license differs from npm tarball" >&2; exit 1;
+  }
+  cmp "$temp/stub.LICENSE-MIT" "$license_mit" || {
+    echo "vendored esp-flasher-stub MIT license differs from npm tarball" >&2; exit 1;
+  }
+fi
 
 echo "vendored esp-flasher-stub $version (esp32, esp32c3, esp32c6, esp32s3): PASS"

@@ -109,18 +109,29 @@ rm -rf -- "$out"
 mkdir -p "$out"
 python3 "$repo_root/scripts/pages_publish_control.py" "$out"
 
-cp "$docs/index.html" "$docs/installer-bootstrap.mjs" \
-  "$docs/esp-serial-flasher.mjs" "$docs/serial-port-release.mjs" "$docs/web-installer.mjs" "$out/"
-cp "$repo_root/LICENSE" "$out/LICENSE"
+copy_regular() {
+  local src="$1" dst="$2"
+  [[ -f "$src" && ! -L "$src" ]] || { echo "missing/unsafe Pages asset: $src" >&2; exit 1; }
+  cp "$src" "$dst"
+}
+
+for asset in index.html installer-bootstrap.mjs esp-serial-flasher.mjs serial-port-release.mjs web-installer.mjs; do
+  copy_regular "$docs/$asset" "$out/$asset"
+done
+copy_regular "$repo_root/LICENSE" "$out/LICENSE"
+[[ -d "$docs/vendor" && ! -L "$docs/vendor" ]] || { echo "missing/unsafe Pages vendor dir: $docs/vendor" >&2; exit 1; }
 mkdir -p "$out/vendor"
-cp "$docs/vendor/esp-flasher-stub-1.5.0-esp32.json" \
-  "$docs/vendor/esp-flasher-stub-1.5.0-esp32c3.json" \
-  "$docs/vendor/esp-flasher-stub-1.5.0-esp32c6.json" \
-  "$docs/vendor/esp-flasher-stub-1.5.0-esp32s3.json" \
-  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE" \
-  "$docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT" "$out/vendor/"
+for asset in \
+  esp-flasher-stub-1.5.0-esp32.json \
+  esp-flasher-stub-1.5.0-esp32c3.json \
+  esp-flasher-stub-1.5.0-esp32c6.json \
+  esp-flasher-stub-1.5.0-esp32s3.json \
+  esp-flasher-stub-1.5.0.LICENSE-APACHE \
+  esp-flasher-stub-1.5.0.LICENSE-MIT; do
+  copy_regular "$docs/vendor/$asset" "$out/vendor/$asset"
+done
 for md in "$docs"/*.md; do
-  [[ -e "$md" ]] && cp "$md" "$out/"
+  [[ -e "$md" ]] && copy_regular "$md" "$out/$(basename "$md")"
 done
 
 builds=""

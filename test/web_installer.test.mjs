@@ -1736,17 +1736,19 @@ test("a stuck flash read leaves the firmware unknown, keeps both actions and rel
   assert.deepEqual([a.erases, a.writes], [undefined, 4], "a keep-configuration update is allowed");
 });
 
-test("the clicked flash button shows the progress as fill and label, cleared afterwards", async (t) => {
+test("the clicked flash button shows the progress as fill without changing its label, cleared afterwards", async (t) => {
   const a = lifecyclePort("A");
   const { controller, dom } = await attachedLifecycle(t, [a], { followLog: true });
   await controller.connect();
   const [flash, clean] = ["flash-button", "clean-flash-button"].map((id) => dom.element(id));
+  flash.textContent = "Flash";
+  clean.textContent = "Clean flash";
   for (const [button, other, label] of [[clean, flash, "Clean flash"], [flash, clean, "Flash"]]) {
     a.writeWait = deferred();
     a.writeEntered = deferred();
     const installing = button.listeners.get("click")();
     await a.writeEntered.promise;
-    assert.deepEqual([button.dataset.progress, button.style["--progress"], button.textContent], ["0", "0%", `${label} 0%`]);
+    assert.deepEqual([button.dataset.progress, button.style["--progress"], button.textContent], ["0", "0%", label]);
     assert.equal(other.dataset.progress, undefined, "only the clicked button fills");
     assert.deepEqual([dom.element("serial-monitor-live").textContent, dom.element("serial-monitor-live").dataset.state],
       ["Flashing", "busy"]);
@@ -2485,6 +2487,7 @@ test("the published page shows one always visible log above the after-flashing c
   assert.match(html, /\.installer-monitor-output \{[^}]*height:clamp\(180px, 41\.25vh, 360px\);[^}]*overflow-x:auto;[^}]*white-space:pre;/s);
   assert.match(html, /<pre class="installer-monitor-output" id="serial-monitor-output" role="log"><\/pre>/);
   // Progress fills the clicked button; colours set background-color only, so they never wipe it.
+  assert.match(html, /\.installer-button \{[^}]*white-space:nowrap;/s);
   assert.match(html, /\.installer-button\[data-progress\] \{[^}]*opacity:1;[^}]*linear-gradient\(to right, var\(--progress-fill\) var\(--progress, 0%\)/s);
   assert.doesNotMatch(html, /(installer-button[^{]*|#clean-flash-button) \{[^}]*\bbackground:/);
   // Secondary buttons use neutral colors. Installer status lines use the foreground color.
@@ -2554,4 +2557,68 @@ test("the bootstrap loads the standalone flasher, honours ?trace and reconnects 
 test("the bootstrap module loads the standalone flasher and stays inert without the installer root", () => {
   assert.equal(bootstrapInstaller({ documentImpl: { getElementById: () => null }, locationImpl: { pathname: "/", search: "" } }), null);
   assert.equal(bootstrapInstaller({ documentImpl: null }), null);
+});
+
+test("real EspSerialFlasher + WebSerialTransport probe cancels mid-reset delay and isolates ?trace across sessions", async () => {
+  const traceLines = [];
+  const signals = [];
+  let closed = false;
+  const port = {
+    readable: null,
+    writable: null,
+    getInfo() { return { usbVendorId: 0x303a, usbProductId: 0x1001 }; },
+    async open() {
+      this.readable = {
+        locked: false,
+        getReader() {
+          this.locked = true;
+          let resolveRead;
+          return {
+            read: () => new Promise((resolve) => { resolveRead = resolve; }),
+            cancel: async () => {
+              this.locked = false;
+              resolveRead?.({ value: undefined, done: true });
+            },
+            releaseLock: () => { this.locked = false; }
+          };
+        }
+      };
+      this.writable = {
+        locked: false,
+        getWriter() {
+          this.locked = true;
+          return {
+            write: async () => {},
+            abort: async () => {},
+            releaseLock: () => { this.locked = false; }
+          };
+        }
+      };
+    },
+    async setSignals(value) { signals.push(value); },
+    async close() { closed = true; this.readable = null; this.writable = null; }
+  };
+
+  let op;
+  const { manifest } = firmwareFixture();
+  const started = Date.now();
+  const probing = probeDevice({
+    port,
+    manifest,
+    trace: true,
+    onTrace: (line) => traceLines.push(line),
+    onOwnership: (operation) => { op = operation; },
+    timeoutMs: 2000
+  });
+  // Wait briefly until usbJtagSerialReset enters its first 100 ms abortableDelay, then cancel.
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  op.cancel(new Error("user cancelled probe"));
+  await assert.rejects(probing, /user cancelled probe/);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 400, `cancellation interrupted reset delay promptly (${elapsed} ms)`);
+  const countAtCancel = traceLines.length;
+  // Settled background cleanup must close the port and emit no late trace lines into the caller callback.
+  await op.settled;
+  assert.equal(closed, true, "port closed cleanly after mid-reset abort");
+  assert.equal(traceLines.length, countAtCancel, "no late ?trace lines after cancellation");
 });
