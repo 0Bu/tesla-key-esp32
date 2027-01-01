@@ -1,4 +1,4 @@
-import { ESPLoader, Transport } from "./vendor/esptool-js-0.8.1.bundle.js";
+import { EspSerialFlasher, WebSerialTransport } from "./esp-serial-flasher.mjs";
 import { attachWebInstaller } from "./web-installer.mjs";
 
 export function bootstrapInstaller({
@@ -14,10 +14,10 @@ export function bootstrapInstaller({
     root,
     serial: navigatorImpl && navigatorImpl.serial,
     SerialPortCtor,
-    ESPLoaderCtor: ESPLoader,
-    TransportCtor: Transport,
+    FlasherCtor: EspSerialFlasher,
+    TransportCtor: WebSerialTransport,
     locationImpl,
-    // ?trace adds esptool-js's packet trace to the log.
+    // ?trace adds the flasher's packet trace to the log.
     trace: new URLSearchParams(locationImpl.search).has("trace")
   });
   // A single port this page is already paired with reconnects without the chooser; checking it
