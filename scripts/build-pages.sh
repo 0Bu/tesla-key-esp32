@@ -122,12 +122,12 @@ copy_regular "$repo_root/LICENSE" "$out/LICENSE"
 [[ -d "$docs/vendor" && ! -L "$docs/vendor" ]] || { echo "missing/unsafe Pages vendor dir: $docs/vendor" >&2; exit 1; }
 mkdir -p "$out/vendor"
 for asset in \
-  esp-flasher-stub-1.5.0-esp32.json \
-  esp-flasher-stub-1.5.0-esp32c3.json \
-  esp-flasher-stub-1.5.0-esp32c6.json \
-  esp-flasher-stub-1.5.0-esp32s3.json \
-  esp-flasher-stub-1.5.0.LICENSE-APACHE \
-  esp-flasher-stub-1.5.0.LICENSE-MIT; do
+  esp-flasher-stub-2.2.0-esp32.json \
+  esp-flasher-stub-2.2.0-esp32c3.json \
+  esp-flasher-stub-2.2.0-esp32c6.json \
+  esp-flasher-stub-2.2.0-esp32s3.json \
+  esp-flasher-stub-2.2.0.LICENSE-APACHE \
+  esp-flasher-stub-2.2.0.LICENSE-MIT; do
   copy_regular "$docs/vendor/$asset" "$out/vendor/$asset"
 done
 for md in "$docs"/*.md; do

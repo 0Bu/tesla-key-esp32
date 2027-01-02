@@ -4,13 +4,13 @@
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-version=1.5.0
+version=2.2.0
 tarball_url="https://registry.npmjs.org/esp-flasher-stub/-/esp-flasher-stub-${version}.tgz"
-expected_sri='sha512-EzT5sZXggqUB+yHeSPhKXKfmpzSaTtND7xbBEO19JTDnIfOhT6LA/yKYDmD12IDd6ZCGBpCb7pp15i3VXgqmNw=='
-expected_esp32_sha256=d033e0acd4d849d7f6586200a5de661a61533ebf436f5e3b06491a750fa3cfb3
-expected_esp32c3_sha256=c3124cdc662459d791a2ede74fe47a130b5283310a683f92d638b00156ca33f2
-expected_esp32c6_sha256=7db82662a9ffdb1f8f0a6627564ca7db4a93a59ae8d2daaa73c8733a29e5256a
-expected_esp32s3_sha256=7b414c1efb473c724e5b62e8fa0785370111c407a7b1f70b3afe747a47390403
+expected_sri='sha512-bkoFZf/BJV9cYqZdP4T+ktzGlMr6Y0OpMWEHkhL7BCLqrzjA7pve4PXASIRyYWQlMm7RHkKdrULyrEBJB+llaw=='
+expected_esp32_sha256=0ea454861cdbbad67126a96a1231dd8fe86554eda528e1c1ad5740e054576d5d
+expected_esp32c3_sha256=f7a743c914f8c79e59f2aa5d534f34216129ef7006d710986390017ad2c3923d
+expected_esp32c6_sha256=f377445743bd1a85a479b0901dbc7bba49441a45bc3c4c8a5ff90ababfa1cfbd
+expected_esp32s3_sha256=02363c2674ee9d8df3d2087ae3e68a3090b6cba14fa85c7c75c78c5d11e97ede
 expected_apache_sha256=3caf7db4e38f3b3a5e6eb3d7004473188e03f2e18129a0da6289a02c012d7277
 expected_mit_sha256=de9c9e7b2f939f909b27eea39630893885604c8cde7de4a822b53cb37d0036a0
 

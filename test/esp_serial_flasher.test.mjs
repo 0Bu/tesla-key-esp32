@@ -418,7 +418,7 @@ test("padTo, checksum, and md5Bytes/md5Hex satisfy RFC 1321 vectors", () => {
   }
 });
 
-test("fetchStubPayload loads and SHA-256-verifies all four real vendored esp-flasher-stub 1.5.0 files", async () => {
+test("fetchStubPayload loads and SHA-256-verifies all four real vendored esp-flasher-stub 2.2.0 files", async () => {
   for (const chip of CHIP_DEFINITIONS) {
     const diskPath = new URL(`../docs/${chip.stubPath.replace(/^\.\//, "")}`, import.meta.url);
     const bytes = fs.readFileSync(diskPath);
@@ -432,6 +432,14 @@ test("fetchStubPayload loads and SHA-256-verifies all four real vendored esp-fla
       }
     });
     assert.ok(validateStubPayload(stub, chip.chipName));
+    if (stub.plugin_start_offset !== undefined) {
+      assert.ok(Number.isInteger(stub.plugin_start_slots) && stub.plugin_start_slots > 0);
+      const data = Buffer.from(stub.data, "base64");
+      const start = stub.plugin_start_offset;
+      const end = start + stub.plugin_start_slots * 4;
+      assert.ok(start >= 0 && end <= data.length);
+      assert.ok(data.subarray(start, end).every((byte) => byte === 0), `${chip.chipName} plugin_start[] must be zeroed`);
+    }
     // Tampered stub fails SHA-256 check.
     const bad = new Uint8Array(bytes);
     bad[0] ^= 1;
