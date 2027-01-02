@@ -488,7 +488,7 @@ function heroTap(){ if(heroActFn) return heroActFn(); }
 function setHeroAct(label,icon,fn,busyText){ heroActFn=busyText?null:fn; }
 
 /* ---------- render ---------- */
-// Highlight warnings. Routine states and signal indicators share the neutral text color.
+// Color-code row status tones: ok (green), warn (amber), err (red), or neutral when optional/unconfigured.
 function setRow(key,tone,valueHTML,statusHTML,barsMarkup){
   setHTML($(key+'Val'),valueHTML);
   var st=$(key+'St'); if(st){ st.className='rs'+(tone?' '+tone:''); setHTML(st,statusHTML); }
@@ -514,18 +514,18 @@ function render(s){
   if(e && e.link){
     $("wifiLbl").textContent='Ethernet';
     if(wi&&wi.classList) wi.classList.add('hide'); if(ei&&ei.classList) ei.classList.remove('hide');
-    setRow('wifi','', e.speed?esc(e.speed+' Mbit'+(e.full_duplex===true?' full duplex':e.full_duplex===false?' half duplex':'')):'', 'Connected');
+    setRow('wifi', e.full_duplex===false?'warn':'ok', e.speed?esc(e.speed+' Mbit'+(e.full_duplex===true?' full duplex':e.full_duplex===false?' half duplex':'')):'', 'Connected');
   } else {
     // standard sits in the label, e.g. "Wi-Fi 4"
     $("wifiLbl").textContent = w.std || 'Wi-Fi';
     if(wi&&wi.classList) wi.classList.remove('hide'); if(ei&&ei.classList) ei.classList.add('hide');
     if(w.ssid||s.ip){
       var wr=num(w.rssi);
-      setRow('wifi','', esc(w.ssid||''), 'Connected'+(wr!=null?' · '+wr+' dBm':''), (wr!=null)?barsHTML(wr):'');
+      setRow('wifi', (wr!=null&&signalBars(wr)===0)?'warn':'ok', esc(w.ssid||''), 'Connected'+(wr!=null?' · '+wr+' dBm':''), (wr!=null)?barsHTML(wr):'');
     } else {
       // not connected — the bars fill up one after another while the device keeps reconnecting.
       // setHTML keeps the same bar nodes between polls so the fill animation doesn't restart.
-      setRow('wifi','warn','','Reconnecting…',searchBarsHTML());
+      setRow('wifi','err','','Reconnecting…',searchBarsHTML());
     }
   }
 
@@ -669,9 +669,19 @@ function render(s){
   setHeroAct(actLabel,actIcon,act,busyText);
 
   // setup tiles ----------------------------------------------------
+  var vehSub=$("vehSub");
   setHTML($("vehVal"), hasVin?esc(s.vin):'No VIN configured');
   var pairedTxt=paired&&s.paired_at?('Session first observed '+new Date(s.paired_at*1000).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'})):'';
-  $("vehSub").textContent=pairedTxt;
+  if(pairedTxt){
+    vehSub.textContent=pairedTxt;
+    vehSub.className='rs '+(s.reauth?'warn':'ok');
+  } else if(!hasVin){
+    vehSub.textContent='Add a VIN to pair';
+    vehSub.className='rs warn';
+  } else {
+    vehSub.textContent='';
+    vehSub.className='rs';
+  }
   var vinTx=hasVin?'Change VIN':'Add VIN';
   var vb=$("vinBtn"); if(vb){ vb.setAttribute('aria-label',vinTx); vb.setAttribute('title',vinTx); }
   var eb=$("evccBtn"); if(eb) eb.classList.toggle('hide',!evccYaml(s));
@@ -684,7 +694,7 @@ function render(s){
     // No VIN: the device never connects/enrols (pairing is gated off), it only discovers.
     // List every nearby Tesla with its signal.
     var devs=ble.devices||[];
-    setRow('ble','', devs.length+' Tesla'+(devs.length===1?'':'s')+' nearby'+
+    setRow('ble','warn', devs.length+' Tesla'+(devs.length===1?'':'s')+' nearby'+
       '<span class="btlist">'+devs.map(function(x){ var r=num(x.rssi); return '<span>'+esc(x.addr)+(r!=null?' · '+r+' dBm':'')+'</span>'; }).join('')+'</span>',
       'Add a VIN to pair', '');
   } else if(d.row==='discovering'){
@@ -694,7 +704,8 @@ function render(s){
     // The GATT link is up. Stateless (paired but reachability unknown/stale) shows the amber wave
     // instead of the usual signal bars — the link is connected yet knows nothing.
     var br=num(ble.rssi);
-    setRow('ble', d.stateless?'warn':'', esc(ble.addr||''),
+    var bleTone=(d.stateless||(br!=null&&signalBars(br)===0))?'warn':'ok';
+    setRow('ble', bleTone, esc(ble.addr||''),
       (d.stateless?'Connected · status unknown':'Connected')+(br!=null?' · '+br+' dBm':''),
       d.stateless?waveBarsHTML():(br!=null?barsHTML(br):''));
   } else if(d.row==='failed'){
@@ -702,15 +713,15 @@ function render(s){
     // (the signal is fine, the link slot is not). Null-safe "strongest nearby advert" fallback:
     // take the first, then the least-negative RSSI; empty devices[] → null.
     var sr=num((ble.rssi!=null)?ble.rssi:(ble.devices||[]).reduce(function(a,x){return (a==null||x.rssi>a)?x.rssi:a;},null));
-    setRow('ble','warn','', ((ble.car_connectable===false)?'At connection limit':'Connection failed')+
+    setRow('ble','err','', ((ble.car_connectable===false)?'At connection limit':'Connection failed')+
       (sr!=null?' · '+sr+' dBm':''), barsHTML(sr));
   } else if(d.row==='scanning'){
     // A bounded connect attempt is running. The countdown lives in its own node (painted by
     // paintCd) so the bar fill animation is never restarted by the 1 s tick.
-    setRow('ble','','','Connecting · '+cdHTML(d.cd),searchBarsHTML(true));
+    setRow('ble','warn','','Connecting · '+cdHTML(d.cd),searchBarsHTML(true));
   } else {
     // Link down, next attempt scheduled (or none). Outlined empty bars hold the row's shape.
-    setRow('ble','','','Disconnected'+(d.cd==='retries'?' · '+cdHTML(d.cd):''), emptyBarsHTML());
+    setRow('ble','err','','Disconnected'+(d.cd==='retries'?' · '+cdHTML(d.cd):''), emptyBarsHTML());
   }
   // Paint immediately after a push so replaced countdown nodes are never blank.
   cdSync(d.cd,num(ble.phase_s));
@@ -718,20 +729,20 @@ function render(s){
 
   // MQTT — Home Assistant bridge
   var mq=s.mqtt||{};
-  if(!mq.configured && mq.error) setRow('mqtt','warn','','Error · '+esc(mq.error));
+  if(!mq.configured && mq.error) setRow('mqtt','err','','Error · '+esc(mq.error));
   else if(!mq.configured) setRow('mqtt','','','Not configured');
-  else if(mq.connected) setRow('mqtt','',esc(mq.broker||''),'Connected'+(mq.tls?' · secured':'')+(mq.auth?' · auth':''));
-  else setRow('mqtt','warn',esc(mq.broker||''),'Disconnected'+(mq.error?' · '+esc(mq.error):''));
+  else if(mq.connected) setRow('mqtt','ok',esc(mq.broker||''),'Connected'+(mq.tls?' · secured':'')+(mq.auth?' · auth':''));
+  else setRow('mqtt','err',esc(mq.broker||''),'Disconnected'+(mq.error?' · '+esc(mq.error):''));
 
   // Syslog — UDP diag-log forwarder. Delivery is gated on DNS only (resolved); reachability is an
   // advisory TCP-port connect hint, so a resolved-but-unreachable host still shows the destination, flagged.
   var sy=s.syslog||{};
-  if(sy.error){ setRow('syslog','warn',esc(sy.host?(sy.host+':'+(sy.port||514)):''),'Error · '+esc(sy.error)); }
+  if(sy.error){ setRow('syslog','err',esc(sy.host?(sy.host+':'+(sy.port||514)):''),'Error · '+esc(sy.error)); }
   else if(!sy.configured) setRow('syslog','','','Not configured');
   else if(sy.resolved){
-    setRow('syslog',sy.reachable?'':'warn',esc(sy.host+':'+(sy.port||514)),sy.reachable?'Sending · UDP':'Unreachable · UDP');
+    setRow('syslog',sy.reachable?'ok':'warn',esc(sy.host+':'+(sy.port||514)),sy.reachable?'Sending · UDP':'Unreachable · UDP');
   }
-  else setRow('syslog','',esc(sy.host?(sy.host+':'+(sy.port||514)):''),'Resolving…');
+  else setRow('syslog','warn',esc(sy.host?(sy.host+':'+(sy.port||514)):''),'Resolving…');
 
   // header + firmware pane
   renderIpLine();
@@ -759,10 +770,16 @@ function render(s){
   setHTML($("keyVal"), s.key_present?esc(s.key_fingerprint||''):'');
   var keyStatus=$("keySub"), keyWarning=!!(s.key_present&&s.reauth);
   var created=s.key_created?new Date(s.key_created*1000).toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}):'';
-  keyStatus.classList.toggle('warn',keyWarning);
-  if(!s.key_present) keyStatus.textContent='Not generated';
-  else if(keyWarning) keyStatus.textContent='Existing key preserved — connection needs attention';
-  else keyStatus.textContent=(paired?'Paired':'Not paired')+(created?' · Created '+created:'');
+  if(!s.key_present){
+    keyStatus.textContent='Not generated';
+    keyStatus.className='rs err';
+  } else if(keyWarning){
+    keyStatus.textContent='Existing key preserved — connection needs attention';
+    keyStatus.className='rs warn';
+  } else {
+    keyStatus.textContent=(paired?'Paired':'Not paired')+(created?' · Created '+created:'');
+    keyStatus.className='rs '+(paired?'ok':'warn');
+  }
 
   if(typeof syncOtaUi === 'function') syncOtaUi();
 }
@@ -1641,7 +1658,10 @@ function renderChanMenu(){
   var isDev = (chan === 'dev');
   var chanLabel = isDev ? 'Development' : 'Release';
   var fs = $("fwSub");
-  if(fs) fs.textContent = chanLabel + ' channel';
+  if(fs){
+    fs.textContent = chanLabel + ' channel';
+    fs.className = 'rs ' + (isDev ? 'warn' : 'ok');
+  }
   var br = $("chanBadgeRelease"); if(br && br.classList) br.classList.toggle('hide', isDev);
   var bd = $("chanBadgeDev"); if(bd && bd.classList) bd.classList.toggle('hide', !isDev);
   var or = $("chanOptRelease"); if(or){ if(or.classList) or.classList.toggle('selected', !isDev); or.setAttribute('aria-pressed', isDev ? 'false' : 'true'); }

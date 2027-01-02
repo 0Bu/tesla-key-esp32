@@ -388,28 +388,46 @@ console.error = function() {
     const settingsFont = getComputedStyle(settings.querySelector(".rl"));
     for (const row of settings.querySelectorAll(".row")) {
       const box = row.getBoundingClientRect(), icon = row.querySelector(".ri").getBoundingClientRect();
+      const iconSvg = row.querySelector(".ri svg:not(.hide)").getBoundingClientRect();
       check(Math.abs(box.top + row.clientTop - icon.top) <= 1 && Math.abs(box.bottom - icon.bottom) <= 1,
             row.id + " icon spans the row content height");
+      check(iconSvg.height >= 24 && iconSvg.height <= icon.height && iconSvg.width <= icon.width,
+            row.id + " icon scales inside the icon cell");
       for (const text of row.querySelectorAll(".rl,.rv,.rs")) {
         const style = getComputedStyle(text);
         check(style.fontFamily === settingsFont.fontFamily && style.fontSize === settingsFont.fontSize,
               text.id + " uses the common settings typography");
         check(contrast(style.color, settingsBackground) >= 4.5, text.id + " settings contrast >=4.5");
       }
+      const rv = row.querySelector(".rv"), rs = row.querySelector(".rs");
+      if (rv && rs && rv.textContent.trim() && rs.textContent.trim()) {
+        const rvBox = rv.getBoundingClientRect(), rsBox = rs.getBoundingClientRect();
+        check(rsBox.top >= rvBox.bottom - 1, row.id + " status sits below the value on the third line");
+        check(getComputedStyle(rv).fontWeight === getComputedStyle(rs).fontWeight,
+              row.id + " value and status share uniform font weight");
+      }
       check(row.scrollWidth <= row.clientWidth + 1, row.id + " content fits its row");
     }
+    const fwSub = document.getElementById("fwSub");
+    check(getComputedStyle(fwSub).textDecorationLine === "none", "firmware channel label is not underlined");
     const mqttStatus = document.getElementById("mqttSt");
     const normalStatusColor = getComputedStyle(mqttStatus).color;
     check(mqttStatus.textContent === "Connected", "healthy MQTT has one textual status");
-    render({...settingsFrame, mqtt: {...settingsFrame.mqtt, connected: false,
-      error: "Connection timed out while trying to reach the configured broker"}});
-    const warningColor = getComputedStyle(mqttStatus).color;
-    check(mqttStatus.textContent.includes("Connection timed out") && warningColor !== normalStatusColor &&
-          contrast(warningColor, settingsBackground) >= 4.5, "MQTT failure remains readable and highlighted");
+    render({...settingsFrame, ble: {...settingsFrame.ble, rssi: -91}, ota: {channel: "dev"},
+      mqtt: {...settingsFrame.mqtt, connected: false,
+        error: "Connection timed out while trying to reach the configured broker"}});
+    const errorColor = getComputedStyle(mqttStatus).color;
+    const warnColor = getComputedStyle(document.getElementById("bleSt")).color;
+    check(mqttStatus.textContent.includes("Connection timed out") && errorColor !== normalStatusColor &&
+          contrast(errorColor, settingsBackground) >= 4.5, "MQTT failure remains readable and highlighted");
+    check(warnColor !== normalStatusColor && warnColor !== errorColor &&
+          contrast(warnColor, settingsBackground) >= 4.5, "weak BLE signal uses distinct warning color >=4.5");
+    check(getComputedStyle(fwSub).textDecorationLine === "none" &&
+          getComputedStyle(fwSub).color === warnColor, "dev channel uses warning color without underline");
     check(mqttStatus.scrollWidth <= mqttStatus.clientWidth + 1, "a long failure reason wraps inside the row");
     render(settingsFrame);
     check(mqttStatus.textContent === "Connected" && getComputedStyle(mqttStatus).color === normalStatusColor,
-          "a recovered connection clears the warning style");
+          "a recovered connection clears the error style");
     const evccPill = document.getElementById("evccBtn"), vinPencil = document.getElementById("vinBtn");
     const vehicleRow = document.getElementById("rowVeh");
     check(getComputedStyle(evccPill).display !== "none", "evcc pill is visible with a VIN and lease");
