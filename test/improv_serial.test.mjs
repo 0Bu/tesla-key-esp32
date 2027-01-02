@@ -76,6 +76,8 @@ test("encodeWifiSettings encodes UTF-8 SSID and password and enforces 32-byte SS
   assert.throws(() => encodeWifiSettings("MyNet", "short"), /8 to 63/);
   assert.throws(() => encodeWifiSettings("MyNet", "g".repeat(64)), /64-digit hexadecimal/);
   assert.throws(() => encodeWifiSettings("MyNet", "a".repeat(65)), /64-digit hexadecimal/);
+  assert.throws(() => encodeWifiSettings("My\x00Net", "pass1234"), /NUL/);
+  assert.throws(() => encodeWifiSettings("MyNet", "pass\x001234"), /NUL/);
 });
 
 test("createImprovSerialStream separates binary Improv packets from interleaved boot logs without corruption", () => {
@@ -142,7 +144,7 @@ test("createImprovSerialStream rejects bad checksums without wedging subsequent 
 
 test("sanitizeImprovUrl accepts http/https URLs and rejects credentials, javascript, data, and invalid URLs", () => {
   assert.equal(sanitizeImprovUrl("http://tesla-key-esp32.local"), "http://tesla-key-esp32.local/");
-  assert.equal(sanitizeImprovUrl("https://192.168.1.42/setup"), "https://192.168.1.42/setup");
+  assert.equal(sanitizeImprovUrl("https://192.0.2.42/setup"), "https://192.0.2.42/setup");
   assert.equal(sanitizeImprovUrl("http://user:pass@tesla-key-esp32.local"), "");
   assert.equal(sanitizeImprovUrl("javascript:alert(1)"), "");
   assert.equal(sanitizeImprovUrl("data:text/html,hi"), "");

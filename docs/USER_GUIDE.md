@@ -31,8 +31,10 @@ the setup portal. Late Ethernet can coexist with station WiFi. See
 ## Provision without rebuilding
 
 Use `provision.py` over HTTP to preserve non-volatile storage (NVS). A partial NVS image replaces the entire partition,
-including private keys and sessions. For first-time setup over WiFi, join `tesla-key-esp32-setup`. Open
-`http://192.168.4.1/` in a browser if the setup form does not appear automatically, or run the command below.
+including private keys and sessions. After a **Clean flash** in the web installer, you can configure
+WiFi directly over USB ([USB setup](#updates-and-recovery)). For first-time setup over WiFi instead,
+join `tesla-key-esp32-setup`. Open `http://192.168.4.1/` in a browser if the setup form does not
+appear automatically, or run the command below.
 
 ```bash
 python3 provision.py --url http://192.168.4.1 --ssid MyNet --vin '<VIN>'
@@ -98,7 +100,7 @@ In the USB installer, **Connect** restarts the board to read its chip, partition
 If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. The installer checks the table’s MD5 checksum when present, its end marker, the OTA slot numbering and the flash ranges. To keep configuration, the installed table must have exactly one partition named `nvs`, with type `data/nvs`, offset `0x9000` and size `0x6000`. Compatible older layouts without a checksum or coredump partition can still keep their settings.
 
 - After an install the log shows `Booted <version>`, or a warning after 20 s.
-- After a **Clean flash**, the installer automatically detects first-time setup over USB (Improv Wi-Fi Serial), shows a Wi-Fi setup dialog to scan and join a 2.4 GHz network without switching to the setup AP, and opens the device UI in a new tab once connected. Ordinary **Flash** (keeping NVS) skips this dialog.
+- After a **Clean flash**, the installer automatically detects first-time setup over USB (Improv Wi-Fi Serial), shows a Wi-Fi setup dialog to scan and join a 2.4 GHz network without switching to the setup AP, and opens `http://tesla-key-esp32.local` in a new tab once connected (reload after a few seconds if the board is still restarting, then enter your 17-character VIN in the web UI to enable pairing). Click **Skip** to fall back to the `tesla-key-esp32-setup` AP; ordinary **Flash** (keeping NVS) skips this dialog.
 - A single authorized port can auto-reconnect and reset the board. After a board reset or with
   several authorized ports, follow the log's prompt to click **Connect**.
 - After a timeout, wait for the serial operation to release the port. If the port remains reserved,

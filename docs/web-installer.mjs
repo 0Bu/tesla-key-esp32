@@ -1626,7 +1626,7 @@ export function attachWebInstaller({
       // window.open with noopener,noreferrer always returns null per the HTML standard even when
       // the new tab opens cleanly; report the target URL neutrally in the log.
       openUrlImpl?.(targetUrl);
-      appendStatusLine(`Wi-Fi connected to "${chosenSsid}" · opening ${targetUrl}`, "ok");
+      appendStatusLine(`Wi-Fi connected to "${chosenSsid}" · opening ${targetUrl} (reload in a few seconds if the device is still restarting)`, "ok");
       return { ...outcome, redirectUrl: targetUrl };
     } catch (error) {
       if (wifiState.client !== client || !isCurrent(session)) return null;

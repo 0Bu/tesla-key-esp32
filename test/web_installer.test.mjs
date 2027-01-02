@@ -2513,8 +2513,8 @@ test("the published page shows one always visible log above the after-flashing c
   assert.ok(after && after.index > html.indexOf('id="serial-monitor-output"'));
   assert.match(after[1], /<h2[^>]*id="after-title">After flashing<\/h2>/);
   assert.equal((after[1].match(/<li>/g) || []).length, 3);
-  assert.match(after[1], /<strong>Clean flash<\/strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation; then join <code>tesla-key-esp32-setup<\/code> and enter WiFi and VIN\. <strong>Flash<\/strong> keeps them only on a compatible <code>tesla-key-esp32<\/code> layout; if the log reports <code>Installed firmware unknown<\/code>, use Flash only for a known <code>tesla-key-esp32<\/code> installation, otherwise choose Clean flash\./);
-  assert.match(after[1], /<code>http:\/\/tesla-key-esp32\.local<\/code>\. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader/);
+  assert.match(after[1], /<strong>Clean flash<\/strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation and opens USB Wi-Fi setup automatically \(or skip it to join <code>tesla-key-esp32-setup<\/code> and enter WiFi and VIN\)\. <strong>Flash<\/strong> keeps them only on a compatible <code>tesla-key-esp32<\/code> layout; if the log reports <code>Installed firmware unknown<\/code>, use Flash only for a known <code>tesla-key-esp32<\/code> installation, otherwise choose Clean flash\./);
+  assert.match(after[1], /<code>http:\/\/tesla-key-esp32\.local<\/code> \(opened automatically after USB Wi-Fi setup\) and enter your 17-character VIN if not already set\. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader/);
   assert.doesNotMatch(html, /generate the key/i, "the key is created automatically; regenerating it destroys a pairing");
   assert.doesNotMatch(html, /Connecting restarts the board|Two USB ports\?/);
   assert.doesNotMatch(html, /name="vin"/i);
@@ -2667,7 +2667,7 @@ test("attachWebInstaller opens single-step Improv Wi-Fi modal only after Clean f
                 port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.ERROR_STATE, [IMPROV_ERROR.UNABLE_TO_CONNECT]));
                 port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.CURRENT_STATE, [IMPROV_STATE.READY]));
               } else {
-                port.emitBytes(enc.encode(`I (1200) wifi: connected to ${ssid}, IP 192.168.1.42\r\n`));
+                port.emitBytes(enc.encode(`I (1200) wifi: connected to ${ssid}, IP 192.0.2.42\r\n`));
                 port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.CURRENT_STATE, [IMPROV_STATE.PROVISIONED]));
                 port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.SEND_WIFI_SETTINGS, ["http://tesla-key-esp32.local"]));
               }

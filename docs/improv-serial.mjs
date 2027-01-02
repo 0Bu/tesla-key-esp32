@@ -160,6 +160,9 @@ export function encodeWifiSettings(ssid, password = "") {
   if (ssidBytes.length < 1 || ssidBytes.length > MAX_WIFI_SSID_BYTES) {
     throw new RangeError(`Wi-Fi network name must be 1 to ${MAX_WIFI_SSID_BYTES} UTF-8 bytes.`);
   }
+  if (ssidText.includes("\0") || passwordText.includes("\0")) {
+    throw new RangeError("Wi-Fi credentials must not contain NUL characters.");
+  }
   const passValid = passwordBytes.length === 0 ||
     (passwordBytes.length >= 8 && passwordBytes.length <= MAX_WIFI_PASSWORD_BYTES) ||
     (passwordBytes.length === WIFI_RAW_PSK_HEX_BYTES && RAW_PSK_HEX_PATTERN.test(passwordText));

@@ -233,8 +233,8 @@ body.modal-open { overflow:hidden; }
   <section class="installer-card installer-after" aria-labelledby="after-title">
     <h2 class="installer-after-title" id="after-title">After flashing</h2>
     <ol class="installer-after-list" role="list">
-      <li><span><strong>Clean flash</strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation; then join <code>tesla-key-esp32-setup</code> and enter WiFi and VIN. <strong>Flash</strong> keeps them only on a compatible <code>tesla-key-esp32</code> layout; if the log reports <code>Installed firmware unknown</code>, use Flash only for a known <code>tesla-key-esp32</code> installation, otherwise choose Clean flash.</span></li>
-      <li><span>Open <code>http://tesla-key-esp32.local</code>. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader and approve the request on the touchscreen.</span></li>
+      <li><span><strong>Clean flash</strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation and opens USB Wi-Fi setup automatically (or skip it to join <code>tesla-key-esp32-setup</code> and enter WiFi and VIN). <strong>Flash</strong> keeps them only on a compatible <code>tesla-key-esp32</code> layout; if the log reports <code>Installed firmware unknown</code>, use Flash only for a known <code>tesla-key-esp32</code> installation, otherwise choose Clean flash.</span></li>
+      <li><span>Open <code>http://tesla-key-esp32.local</code> (opened automatically after USB Wi-Fi setup) and enter your 17-character VIN if not already set. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader and approve the request on the touchscreen.</span></li>
       <li><span>Later updates install over the air from the device page.</span></li>
     </ol>
   </section>
