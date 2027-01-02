@@ -1097,40 +1097,71 @@ test("editMqtt supports separate username/password auth, enforces MQTTS, and cle
   });
   assert.equal(element("mqttSt").innerHTML, "Connected · secured · auth");
 
-  // Auth fields are visible in editMqtt and hidden in editSyslog.
+  // Auth fields are visible for TLS brokers, hidden for plaintext/empty, and note stays hidden.
   context.state = { mqtt: { configured: true, broker: "broker.example:8883", tls: true, auth: true } };
   const openAuth = context.editMqtt();
+  assert.equal(element("askLabel").textContent, "Host:Port");
   assert.equal(element("askAuthUserField").classList.contains("hide"), false);
   assert.equal(element("askAuthPassField").classList.contains("hide"), false);
-  assert.match(element("askNote").textContent, /Credentials are saved/);
+  assert.equal(element("askNote").textContent, "");
+  assert.equal(element("askNote").hidden, true);
+  assert.equal(element("askHint").textContent, "");
 
-  // Explicit mqtt:// with credentials is rejected; schemeless host:port upgrades hint to TLS.
-  element("askInput").value = "mqtt://broker.example:1883";
+  // Typing credentials on a TLS broker populates counters; switching to plaintext hides and clears them.
   element("askAuthUser").value = "ha";
   element("askAuthPass").value = "secret pass";
   context.askValidate();
-  assert.equal(element("askOk").disabled, true);
-  assert.match(element("askErr").textContent, /requires TLS \(mqtts:\/\/\)/);
-  assert.match(element("askHint").textContent, /TLS required/);
+  assert.equal(element("askAuthUserHint").textContent, "2 / 64");
+  assert.equal(element("askAuthPassHint").textContent, "11 / 128");
+  element("askInput").value = "mqtt://broker.example:1883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
+  assert.equal(element("askAuthUser").value, "");
+  assert.equal(element("askAuthPass").value, "");
+  assert.equal(element("askAuthUserHint").textContent, "");
+  assert.equal(element("askAuthPassHint").textContent, "");
+  assert.equal(element("askHint").textContent, "");
+  assert.equal(element("askOk").disabled, false);
 
-  // Password without username is rejected.
+  // Schemeless :8883 and uppercase MQTTS:// reveal auth fields; explicit mqtt://:8883 and :1883 hide them.
+  element("askInput").value = "broker.example:8883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), false);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), false);
+
+  element("askInput").value = "mqtt://broker.example:8883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
+
+  element("askInput").value = "broker.example:1883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
+
+  // Password without username is rejected on TLS.
   element("askInput").value = "mqtts://broker.example:8883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), false);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), false);
   element("askAuthUser").value = "";
   element("askAuthPass").value = "secret";
   context.askValidate();
   assert.equal(element("askOk").disabled, true);
   assert.match(element("askErr").textContent, /requires a username/);
 
-  // Credentials with empty broker are rejected.
+  // Clearing broker hides/clears credentials and shows empty hint without blocking disable.
   element("askInput").value = "";
-  element("askAuthUser").value = "ha";
-  element("askAuthPass").value = "";
   context.askValidate();
-  assert.equal(element("askOk").disabled, true);
-  assert.match(element("askErr").textContent, /require a broker/);
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPass").value, "");
+  assert.equal(element("askHint").textContent, "Empty disables MQTT");
+  assert.equal(element("askOk").disabled, false);
 
-  // Length limits (64 B user, 128 B pass) and control chars are enforced.
-  element("askInput").value = "broker.example:1883";
+  // Length limits (64 B user, 128 B pass) and control chars are enforced on TLS targets.
+  element("askInput").value = "broker.example:8883";
   element("askAuthUser").value = "u".repeat(65);
   element("askAuthPass").value = "";
   context.askValidate();
@@ -1148,16 +1179,26 @@ test("editMqtt supports separate username/password auth, enforces MQTTS, and cle
   assert.equal(element("askOk").disabled, true);
   assert.match(element("askErr").textContent, /control characters/);
 
-  // Valid schemeless broker + user + password (with space) submits all three fields.
-  element("askInput").value = "broker.example:1883";
+  // Valid schemeless :8883 broker + user + password (with space) submits all three fields.
+  element("askInput").value = "broker.example:8883";
   element("askAuthUser").value = "ha";
   element("askAuthPass").value = "s3cr3t pass";
   context.askValidate();
   assert.equal(element("askOk").disabled, false);
-  assert.match(element("askHint").textContent, /TLS \(mqtts:\/\/\) · auth/);
+  assert.equal(element("askHint").textContent, "");
   context.askSubmit();
   await openAuth;
-  assert.deepEqual(requests.splice(0), [["/set_mqtt", { broker: "broker.example:1883", username: "ha", password: "s3cr3t pass" }]]);
+  assert.deepEqual(requests.splice(0), [["/set_mqtt", { broker: "broker.example:8883", username: "ha", password: "s3cr3t pass" }]]);
+
+  // Opening editMqtt for an existing plaintext broker hides auth fields and note immediately.
+  context.state = { mqtt: { configured: true, broker: "broker.example:1883", tls: false, auth: false } };
+  const openPlain = context.editMqtt();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
+  assert.equal(element("askNote").hidden, true);
+  assert.equal(element("askHint").textContent, "");
+  context.askClose(null);
+  await openPlain;
 
   // Submitting the same broker with empty user/pass when auth was previously active is NOT
   // skipped as unchanged — it posts {broker} so firmware clears credentials (stateless).
@@ -2006,28 +2047,57 @@ test("askModal live validation enforces valid input, shows errors, and blocks sa
   assert.equal(element("askOk").disabled, false);
   assert.equal(element("askErr").classList.contains("hide"), true);
 
-  // Valid broker
+  // Valid broker (plaintext hides auth fields; hint stays empty for non-empty broker)
   element("askInput").value = "192.0.2.20:1883";
   context.askValidate();
   assert.equal(element("askOk").disabled, false);
   assert.equal(element("askErr").classList.contains("hide"), true);
-  assert.match(element("askHint").textContent, /Plaintext \(mqtt:\/\/\)/);
+  assert.equal(element("askHint").textContent, "");
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
 
-  // Port 8883 and mqtts:// hint TLS
+  // Port 8883 and mqtts:// show auth fields; explicit mqtt://:8883 keeps them hidden
   element("askInput").value = "broker.example:8883";
   context.askValidate();
   assert.equal(element("askOk").disabled, false);
-  assert.match(element("askHint").textContent, /TLS \(mqtts:\/\/\)/);
+  assert.equal(element("askHint").textContent, "");
+  assert.equal(element("askAuthUserField").classList.contains("hide"), false);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), false);
 
   element("askInput").value = "mqtt://broker.example:8883";
   context.askValidate();
   assert.equal(element("askOk").disabled, false);
-  assert.match(element("askHint").textContent, /Plaintext \(mqtt:\/\/\)/);
+  assert.equal(element("askHint").textContent, "");
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
 
   element("askInput").value = "mqtts://broker.example";
   context.askValidate();
   assert.equal(element("askOk").disabled, false);
-  assert.match(element("askHint").textContent, /TLS \(mqtts:\/\/\)/);
+  assert.equal(element("askHint").textContent, "");
+  assert.equal(element("askAuthUserField").classList.contains("hide"), false);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), false);
+
+  // IPv6 literal with :8883 shows auth fields; :008883 and :8883 without host do not
+  element("askInput").value = "[2001:db8::1]:8883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), false);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), false);
+
+  element("askInput").value = "broker.example:08883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), false);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), false);
+
+  element("askInput").value = "broker.example:008883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
+
+  element("askInput").value = ":8883";
+  context.askValidate();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
 
   context.askClose(null);
   await mqttPromise;
