@@ -39,6 +39,7 @@ CALLBACKS = {
     'scan_timeout_cb': ('main/ble_client.cpp', 'BleScanTimer'),
     'form_get': ('main/provisioning.cpp', 'CaptiveHttp'),
     'save_post': ('main/provisioning.cpp', 'CaptiveHttp'),
+    'improv_sta_event_handler': ('main/provisioning.cpp', 'WifiEvent'),
     'wifi_event_handler': ('main/net.cpp', 'WifiEvent'),
     'eth_event_handler': ('main/net.cpp', 'EthEvent'),
     'mqtt_event_handler': ('main/mqtt_ha.cpp', 'MqttEvent'),
@@ -63,7 +64,8 @@ RESTART_OWNERS = {
                       'wifi_service_deferred_trial_commit': 'HeapSupervisor'},
     'main/heap_supervisor.cpp': {'attempt_heap_restart': 'HeapSupervisor'},
     'main/ota_update.cpp': {'ota_task_impl': 'OtaWriter', 'ota_upload_impl': 'OtaWriter'},
-    'main/provisioning.cpp': {'portal_save_continue': 'CaptiveHttp'},
+    'main/provisioning.cpp': {'portal_save_continue': 'CaptiveHttp',
+                              'improv_handle_wifi_settings': 'Main'},
     'main/http_common.cpp': {'run_effect_continuation': 'Httpd'},
     'main/vehicle_pairing.cpp': {'automatic_identity_reload_once': 'AutoPair'},
 }
@@ -122,8 +124,8 @@ def contract(parts, owners, helpers):
         ('ble_link_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost'),
         ('ble_rx_event_cb_', 'main/vehicle_ctrl.cpp', 'NimbleHost')}
     actual = {(r['entry'], r['path'], r['context']) for r in owners['rows']}
-    require(actual == expected and len(owners['rows']) == len(expected) == 44,
-            'exact 44 owner rows, no duplicate/missing route')
+    require(actual == expected and len(owners['rows']) == len(expected) == 45 and owners.get('ownerRows') == 45,
+            'exact 45 owner rows, no duplicate/missing route')
     require({r['context'] for r in owners['rows']} == set(CONTEXTS), 'all 24 lanes mapped')
     enum = re.search(r'enum class StackContext[^\{]*\{(.*?)\};',
                      parts['main/logic/stack_context.hpp'], re.S)
@@ -297,7 +299,7 @@ def main(root, self_test):
             except AssertionError:
                 continue
             raise AssertionError('valid source omission passed: ' + label)
-    print('stack context source contract: exact 24 lanes/44 owner rows; source-only PASS')
+    print('stack context source contract: exact 24 lanes/45 owner rows; source-only PASS')
 
 
 if __name__ == '__main__':

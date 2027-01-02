@@ -76,6 +76,7 @@ def check(shell: str) -> None:
                 ("THIRD_PARTY.md", root / "docs/THIRD_PARTY.md"),
                 ("installer-bootstrap.mjs", root / "docs/installer-bootstrap.mjs"),
                 ("esp-serial-flasher.mjs", root / "docs/esp-serial-flasher.mjs"),
+                ("improv-serial.mjs", root / "docs/improv-serial.mjs"),
                 ("serial-port-release.mjs", root / "docs/serial-port-release.mjs"),
                 ("web-installer.mjs", root / "docs/web-installer.mjs"),
                 ("vendor/esp-flasher-stub-1.5.0-esp32.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32.json"),

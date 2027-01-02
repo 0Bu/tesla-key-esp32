@@ -11,10 +11,12 @@ import sys
 
 BROWSER_FILES = {
     "docs/index.html", "docs/installer-bootstrap.mjs", "docs/esp-serial-flasher.mjs",
-    "docs/serial-port-release.mjs", "docs/web-installer.mjs", "scripts/run-browser-tests-linux.sh",
+    "docs/improv-serial.mjs", "docs/serial-port-release.mjs", "docs/web-installer.mjs",
+    "scripts/run-browser-tests-linux.sh",
     "test/test_web_ui_browser_gate.py", "test/test_browser_cdp.py", "test/browser_cdp.py",
     "test/web_ui_browser_gate.py", "test/esp_serial_flasher.test.mjs",
-    "test/serial_port_release.test.mjs", "test/web_installer.test.mjs", "test/web_ui_http.test.mjs",
+    "test/improv_serial.test.mjs", "test/serial_port_release.test.mjs",
+    "test/web_installer.test.mjs", "test/web_ui_http.test.mjs",
 }
 
 # These Markdown files are executable checker inputs, so prose-only feedback cannot validate them.

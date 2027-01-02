@@ -212,6 +212,14 @@
     },
     {
       "kind": "callback",
+      "path": "main/provisioning.cpp",
+      "entry": "improv_sta_event_handler",
+      "context": "WifiEvent",
+      "placement": "function-first, before local lock guards",
+      "boundaryScope": true
+    },
+    {
+      "kind": "callback",
       "path": "main/net.cpp",
       "entry": "wifi_event_handler",
       "context": "WifiEvent",
@@ -397,10 +405,10 @@
     }
   ],
   "laneCount": 24,
-  "ownerRows": 44,
+  "ownerRows": 45,
   "baselineTaskEntries": 14,
   "baselineCallbackEntries": 21,
   "distinctPingRegistrationsReplaceOneSharedEntry": true,
-  "callbackEntriesAfterSplit": 29,
+  "callbackEntriesAfterSplit": 30,
   "nestedEnqueueCallbacksHaveNoSampler": true
 }

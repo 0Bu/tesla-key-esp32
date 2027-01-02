@@ -165,6 +165,10 @@
       "test": "test/test_logic.cpp",
       "evidence": "test_identity_recovery("
     },
+    "improv_serial.hpp": {
+      "test": "test/test_logic.cpp",
+      "evidence": "test_improv_serial("
+    },
     "iteration_fault.hpp": {
       "test": "test/test_logic.cpp",
       "evidence": "test_iteration_fault("

@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include "nvs_contract.hpp"
 #include "service_target_limits.hpp"
 
@@ -80,10 +81,10 @@ struct ConfigBlob {
 // pair, last verdict) is retired with them. Carrying it forward would let a later failure of the
 // FRESH credentials restore an unrelated older network, and would report an old rollback verdict
 // against the new attempt.
-inline void config_apply_setup_wifi(ConfigBlob& cfg, const std::string& ssid,
-                                    const std::string& pass) {
-    cfg.wifi_ssid = ssid;
-    cfg.wifi_pass = pass;
+inline void config_apply_setup_wifi(ConfigBlob& cfg, std::string_view ssid,
+                                    std::string_view pass) {
+    cfg.wifi_ssid.assign(ssid.data(), ssid.size());
+    cfg.wifi_pass.assign(pass.data(), pass.size());
     cfg.wifi_ssid_backup.clear();
     cfg.wifi_pass_backup.clear();
     cfg.wifi_rollback_active = false;

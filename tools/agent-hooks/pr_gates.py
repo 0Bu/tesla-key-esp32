@@ -42,8 +42,9 @@ CONDITIONAL_GATES = frozenset({"feature-docs", "vehicle-command-audit"})
 FEATURE_DOCS_RE = re.compile(
     r"^(?:main/|test/|sdkconfig\.defaults(?:$|\.)|partitions\.csv$|AGENTS\.md$|\.agents/|"
     r"scripts/with-host-python\.sh$|\.github/PULL_REQUEST_TEMPLATE\.md$|tools/agent-hooks/|"
-    r"tools/agent-config/|docs/(?:index\.html|installer-bootstrap\.mjs|esp-serial-flasher\.mjs|serial-port-release\.mjs|"
-    r"web-installer\.mjs|vendor/)|\.github/workflows/(?:build|signed-pr-preview|pr-preview-cleanup|"
+    r"tools/agent-config/|docs/(?:index\.html|installer-bootstrap\.mjs|esp-serial-flasher\.mjs|"
+    r"improv-serial\.mjs|serial-port-release\.mjs|web-installer\.mjs|vendor/)|"
+    r"\.github/workflows/(?:build|signed-pr-preview|pr-preview-cleanup|"
     r"pr-policy|bench-acceptance)\.yml$|scripts/release-relevance\.sh$)"
 )
 VEHICLE_COMMAND_RE = re.compile(

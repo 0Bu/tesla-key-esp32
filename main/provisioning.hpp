@@ -7,7 +7,8 @@
 // preserving service settings, and reboots after a confirmed save. An unreadable snapshot is refused.
 //
 // provisioning_run() NEVER returns — it is the terminal state of first-time setup until the
-// user reboots the device by saving the form. Call it instead of connecting to WiFi.
+// user reboots the device by saving the form or completing Improv Wi-Fi Serial setup over USB.
+// Call it instead of connecting to WiFi.
 [[noreturn]] void provisioning_run(NvsStorageAdapter& config_store);
 
 // The setup portal after a boot-time WiFi failure WITH stored credentials (#386). The portal joins

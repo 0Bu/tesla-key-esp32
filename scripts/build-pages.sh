@@ -115,7 +115,7 @@ copy_regular() {
   cp "$src" "$dst"
 }
 
-for asset in index.html installer-bootstrap.mjs esp-serial-flasher.mjs serial-port-release.mjs web-installer.mjs; do
+for asset in index.html installer-bootstrap.mjs esp-serial-flasher.mjs improv-serial.mjs serial-port-release.mjs web-installer.mjs; do
   copy_regular "$docs/$asset" "$out/$asset"
 done
 copy_regular "$repo_root/LICENSE" "$out/LICENSE"

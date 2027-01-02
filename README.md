@@ -16,8 +16,11 @@ MQTT/Home Assistant telemetry and signed OTA updates.
 1. In the [web installer](https://0bu.github.io/tesla-key-esp32/), click **Connect** and select the
    serial port. For a first install, use **Clean flash** (erases all flash). For an existing
    installation, see [USB recovery](docs/USER_GUIDE.md#updates-and-recovery).
-2. Join the open `tesla-key-esp32-setup` network. Save WiFi credentials and VIN at `http://192.168.4.1`.
-3. After reboot, open `http://tesla-key-esp32.local` or the IP shown by your router.
+2. After **Clean flash**, enter your 2.4 GHz WiFi credentials in the USB Wi-Fi setup dialog (or
+   click **Skip** and join the open `tesla-key-esp32-setup` network to save WiFi and VIN at
+   `http://192.168.4.1`).
+3. After reboot, `http://tesla-key-esp32.local` opens automatically (or use the IP shown by your
+   router). Enter your 17-character VIN in the web UI if you did not already set it in the setup AP.
 
 Supported [Ethernet boards](docs/USER_GUIDE.md#wired-networking-optional-esp32s3) use DHCP. Set the
 VIN in the web UI.
