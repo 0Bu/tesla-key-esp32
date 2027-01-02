@@ -12,7 +12,7 @@ normal services. App-only firmware replacement alone cannot repair corrupt setti
 | Failure | Key-preserving route |
 |---|---|
 | Pre-HTTP clock, driver, memory, network or startup failure | Retain serial evidence and diagnose the failing component. Use a compatible signed app-only install for a firmware defect. |
-| Recognized `TKC1` v1 corrupt CRC/body or truncated blob with its five-byte header | Consider cfg-only repair if existing NVS/key and independent board/key/VIN evidence pass and both identity journals are absent. Foreign, headerless and over-bound data refuse. |
+| Recognized `TKC1` v1/v2 corrupt CRC/body or truncated blob with its five-byte header | Consider cfg-only repair if existing NVS/key and independent board/key/VIN evidence pass and both identity journals are absent. Foreign, headerless and over-bound data refuse. |
 | Intact newer or unknown schema | Use a verified signed reader for that schema. An old reader cannot classify an unknown version as corruption. |
 | NVS init/open/type/read failure or missing/unparseable private key | USB diagnosis. Damaged secret storage needs a separate backup/recovery decision. Preserving NVS cannot recreate lost bytes. |
 | VIN or key journal, including malformed/empty entries, or ambiguous identity initialization | Preserve evidence and diagnose the specific transaction. Do not infer VIN from mirrors, damaged data or a short fingerprint. |
@@ -42,7 +42,7 @@ intentionally empty—MQTT, Syslog, and OTA channel; clears trial backups/flags 
 replacement rather than field recovery).
 
 Under its `ConfigRestart` owner, the device rechecks identity, journals, and raw image, reads only a
-recognized corrupt v1 blob, and fingerprints every other logical NVS entry internally (including
+recognized corrupt v1/v2 blob, and fingerprints every other logical NVS entry internally (including
 unknown namespaces/keys and stale legacy mirrors). Unsupported types, >96 retained entries,
 >4096-byte values, or any read/hash error refuse; no raw retained value or retention digest is sent
 to the host. The owner seals before the single `cfg` set/commit attempt. `Confirmed` requires a
@@ -61,7 +61,7 @@ or `Refused` result requires new diagnosis and explicit authorization before any
 INFO is `TKCR1` (5 B) + board (6 B) + uncompressed P-256 public point (65 B, private device identifier
 for reporting) + nonce (32 B) = 108 B. APPLY is `TKAP1` (5 B) + uint16 LE full length (2 B) +
 owner-confirmation byte `1` (1 B) + board (6 B) + public point (65 B) + nonce (32 B) + VIN (17 B) +
-uint16 blob length (2 B) + canonical `TKC1` v1 blob + CRC32 (4 B) over preceding bytes (max 646 B).
+uint16 blob length (2 B) + canonical `TKC1` v1/v2 blob + CRC32 (4 B) over preceding bytes (max 902 B).
 Receipt is `TKRS1` (5 B) + `outcome` (1 B: `0`=Refused, `1`=Confirmed, `2`=Ambiguous) + four `0`/`1`
 bytes (`write_attempted`, `commit_confirmed`, `readback_confirmed`, `retention_confirmed`) = 10 B.
 Trailing, duplicate, or alternate frames are rejected. CRC detects transfer corruption, not auth;
@@ -71,7 +71,9 @@ deadline and writes a 5 s deadline enforced by the console driver.
 `maintenance/config-repair/encode_request.py` prepares an owner-only request offline (no serial,
 flash, NVS, OTA, or send). Owner JSON requires `schema:1`, `ownerConfirmedKnownIdentity:true`,
 `expectedBoardMac`, `knownPublicKeyHex` (130 hex chars), `knownVin`, and `config` (`wifi_ssid`,
-`wifi_pass`, `vin`, `mqtt_uri`, `syslog_uri`, `ota_channel`: `0` release, `1` dev). Input must be an
+`wifi_pass`, `vin`, `mqtt_uri`, `syslog_uri`, `ota_channel`: `0` release, `1` dev; plus optional
+`mqtt_user` ≤`64 B` and `mqtt_pass` ≤`128 B`, which require a broker and `mqtts://` and encode a
+`TKC1` v2 blob). Input must be an
 owned regular file with no group/world permissions; output is created exclusively with mode `0600`.
 Never pass credentials on the command line; firmware independently validates the full replacement.
 
