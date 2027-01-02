@@ -59,7 +59,7 @@ If the board is retrying WiFi or waiting for Ethernet, the setup AP closes when 
 gets a DHCP lease, after 10 minutes without an AP client, or after 30 minutes total.
 Power-cycle to reopen it if the network is still down. If neither interface can retry,
 or boot could not confirm a WiFi rollback and saw no lease, the AP stays open until
-you save the setup form.
+you save the setup form or complete USB Wi-Fi setup.
 
 ## Pairing and identity
 

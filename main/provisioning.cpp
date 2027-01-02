@@ -17,7 +17,6 @@
 #include <string>
 #include <string_view>
 
-#include <fcntl.h>
 #include <unistd.h>
 
 #include "sdkconfig.h"
@@ -33,6 +32,7 @@
 #include "esp_timer.h"
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG) && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
 #include "driver/usb_serial_jtag_vfs.h"
+#include "hal/usb_serial_jtag_ll.h"
 #elif defined(CONFIG_ESP_CONSOLE_UART) && CONFIG_ESP_CONSOLE_UART
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
@@ -614,7 +614,8 @@ static void improv_zero_mem(void* ptr, size_t len) noexcept {
 
 static void improv_console_init() noexcept {
 #if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG) && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
-    usb_serial_jtag_vfs_set_rx_line_endings(ESP_LINE_ENDINGS_LF);
+    // Keep binary TX intact (no \n -> \r\n expansion). RX bypasses VFS via usb_serial_jtag_ll
+    // because ESP-IDF's non-driver VFS read() returns EWOULDBLOCK unconditionally under O_NONBLOCK.
     usb_serial_jtag_vfs_set_tx_line_endings(ESP_LINE_ENDINGS_LF);
 #elif defined(CONFIG_ESP_CONSOLE_UART) && CONFIG_ESP_CONSOLE_UART
     const auto console_uart = static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM);
@@ -623,11 +624,22 @@ static void improv_console_init() noexcept {
             uart_vfs_dev_use_driver(CONFIG_ESP_CONSOLE_UART_NUM);
         }
     }
-    (void)uart_vfs_dev_port_set_rx_line_endings(CONFIG_ESP_CONSOLE_UART_NUM, ESP_LINE_ENDINGS_LF);
     (void)uart_vfs_dev_port_set_tx_line_endings(CONFIG_ESP_CONSOLE_UART_NUM, ESP_LINE_ENDINGS_LF);
 #endif
-    const int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-    if (flags >= 0) (void)fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK);
+}
+
+static ssize_t improv_read_rx(uint8_t* dst, size_t cap) noexcept {
+#if defined(CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG) && CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG
+    return static_cast<ssize_t>(usb_serial_jtag_ll_read_rxfifo(dst, static_cast<uint32_t>(cap)));
+#elif defined(CONFIG_ESP_CONSOLE_UART) && CONFIG_ESP_CONSOLE_UART
+    const auto console_uart = static_cast<uart_port_t>(CONFIG_ESP_CONSOLE_UART_NUM);
+    if (!uart_is_driver_installed(console_uart)) return 0;
+    return static_cast<ssize_t>(uart_read_bytes(console_uart, dst, cap, 0));
+#else
+    (void)dst;
+    (void)cap;
+    return 0;
+#endif
 }
 
 static void improv_write_raw(const uint8_t* data, size_t len) noexcept {
@@ -951,7 +963,7 @@ static void improv_poll_once(ImprovSession& s, NvsStorageAdapter& config_store) 
     // Bound RX work per tick so noisy/floating UART0 RX can never starve IDLE or trip the TWDT.
     static constexpr int kMaxReadsPerTick = 4;
     for (int reads = 0; reads < kMaxReadsPerTick; ++reads) {
-        const ssize_t n = read(STDIN_FILENO, s.rx_buf, sizeof(s.rx_buf));
+        const ssize_t n = improv_read_rx(s.rx_buf, sizeof(s.rx_buf));
         if (n <= 0) break;
         for (ssize_t i = 0; i < n; ++i) {
             tk::ImprovCommand cmd{};
