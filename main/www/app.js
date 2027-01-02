@@ -906,7 +906,7 @@ function chargeFailMsg(reason,isCharging){
 /* ---------- sheets (replace prompt()/confirm()) ----------
    askText → Promise<string|null>, askConfirm → Promise<boolean>. One sheet at a time; opening
    another settles the first as cancelled. */
-var askResolve=null, askCancelValue=null, askReturnFocus=null, askHintFn=null, askValidateFn=null, askAuthMode=false, askAuthVisibleFn=null;
+var askResolve=null, askCancelValue=null, askReturnFocus=null, askHintFn=null, askValidateFn=null, askAuthMode=false, askAuthVisibleFn=null, askSubmitFn=null, askOkLabel='Save', askBusyLabel=null, askBusy=false, askToken=0;
 // Make the background inert while a modal is open.
 function isOpen(id){
   var m=$(id);
@@ -945,8 +945,34 @@ function askSyncAuthFields(){
   }
   return show;
 }
+function askSetBusy(busy,label){
+  askBusy=!!busy;
+  var inp=$("askInput"), uInp=$("askAuthUser"), pInp=$("askAuthPass"), ok=$("askOk"), cc=$("askCancel");
+  if(inp) inp.disabled=askBusy;
+  if(uInp) uInp.disabled=askBusy;
+  if(pInp) pInp.disabled=askBusy;
+  if(cc) cc.disabled=askBusy;
+  if(ok){
+    ok.disabled=askBusy;
+    ok.textContent=askBusy?(label||'Checking…'):askOkLabel;
+  }
+}
+function askShowError(msg){
+  var err=$("askErr"), inp=$("askInput");
+  var bad=!!msg;
+  if(err){
+    err.textContent=bad?msg:'';
+    err.classList.toggle('hide',!bad);
+  }
+  if(inp){
+    inp.classList.toggle('invalid',bad);
+    if(bad) inp.setAttribute('aria-invalid','true');
+    else if(inp.removeAttribute) inp.removeAttribute('aria-invalid');
+  }
+}
 function askValidate(){
-  var inp=$("askInput"), ok=$("askOk"), err=$("askErr");
+  if(askBusy) return false;
+  var inp=$("askInput"), ok=$("askOk");
   var showAuth=askSyncAuthFields();
   var uInp=showAuth?$("askAuthUser"):null, pInp=showAuth?$("askAuthPass"):null;
   askPaintHint(showAuth);
@@ -955,24 +981,23 @@ function askValidate(){
     ?(askAuthMode?askValidateFn(inp.value||'', uInp?uInp.value:'', pInp?pInp.value:''):askValidateFn(inp.value||''))
     :null;
   var bad=!!msg;
-  if(err){
-    err.textContent=bad?msg:'';
-    err.classList.toggle('hide',!bad);
-  }
-  inp.classList.toggle('invalid',bad);
-  if(bad) inp.setAttribute('aria-invalid','true');
-  else if(inp.removeAttribute) inp.removeAttribute('aria-invalid');
+  askShowError(msg);
   if(ok) ok.disabled=bad;
   return !bad;
 }
 function askOpen(o,cancelValue){
   if(isOtaBusy()) return Promise.resolve(cancelValue);
   if(askResolve) askClose(askCancelValue);
+  askToken++;
   askReturnFocus=(typeof document!=='undefined')?document.activeElement:null;
   askCancelValue=cancelValue;
   var text=!!o.input;
   askAuthMode=!!(text&&o.authFields);
   askAuthVisibleFn=(askAuthMode&&typeof o.authFields==='function')?o.authFields:null;
+  askSubmitFn=(text&&typeof o.onSubmit==='function')?o.onSubmit:null;
+  askOkLabel=o.okLabel||'Save';
+  askBusyLabel=o.busyLabel||null;
+  askSetBusy(false);
   $("askTitle").textContent=o.title||'';
   var ic=$("askIcon"); if(ic&&ic.classList) ic.classList.toggle('hide',!o.destructive||text);
   var p=$("askText"); if(p){ p.textContent=o.text||''; if(p.classList) p.classList.toggle('hide',!o.text); }
@@ -981,7 +1006,7 @@ function askOpen(o,cancelValue){
   var pf=$("askAuthPassField"); if(pf&&pf.classList) pf.classList.toggle('hide',!askAuthMode);
   var dt=$("askDetail"); if(dt){ dt.textContent=o.detail||''; if(dt.classList){ dt.classList.toggle('hide',!o.detail); dt.classList.toggle('code',!!o.code); } }
   var n=$("askNote"); if(n){ n.textContent=o.note||''; n.className='note'+(o.destructive?' danger':''); n.hidden=!o.note; }
-  var ok=$("askOk"); if(ok) ok.textContent=o.okLabel||'Save';
+  var ok=$("askOk"); if(ok) ok.textContent=askOkLabel;
   var cc=$("askCancel"); if(cc) cc.textContent=o.cancelLabel||'Cancel';
   var inp=$("askInput");
   var uInp=$("askAuthUser"), pInp=$("askAuthPass");
@@ -1036,15 +1061,19 @@ function askPaintHint(showAuth){
 function askClose(value){
   var m=$("askModal"); if(m&&m.classList) m.classList.add('hide');
   syncModal();
+  askToken++;
   askValidateFn=null;
   askAuthMode=false;
   askAuthVisibleFn=null;
-  var err=$("askErr"), inp=$("askInput"), ok=$("askOk");
+  askSubmitFn=null;
+  askBusyLabel=null;
+  askSetBusy(false);
+  var inp=$("askInput"), ok=$("askOk");
   var uf=$("askAuthUserField"), pf=$("askAuthPassField");
   var uInp=$("askAuthUser"), pInp=$("askAuthPass");
   var uh=$("askAuthUserHint"), ph=$("askAuthPassHint");
-  if(err){ err.textContent=''; err.classList.add('hide'); }
-  if(inp){ inp.value=''; inp.classList.remove('invalid'); if(inp.removeAttribute) inp.removeAttribute('aria-invalid'); }
+  askShowError('');
+  if(inp) inp.value='';
   if(uf&&uf.classList) uf.classList.add('hide');
   if(pf&&pf.classList) pf.classList.add('hide');
   if(uInp) uInp.value='';
@@ -1062,7 +1091,7 @@ function askClose(value){
   if(r) r(value);
 }
 function askSubmit(){
-  if(!askResolve) return;
+  if(!askResolve || askBusy) return;
   if(askCancelValue===false){ askClose(true); return; }
   if(!askValidate()){
     var inp=$("askInput");
@@ -1070,16 +1099,34 @@ function askSubmit(){
     return;
   }
   var inp=$("askInput");
-  if(askAuthMode){
-    var uInp=$("askAuthUser"), pInp=$("askAuthPass");
-    askClose({
-      broker: inp?String(inp.value):'',
-      username: uInp?String(uInp.value):'',
-      password: pInp?String(pInp.value):''
-    });
-    return;
-  }
-  askClose(inp?String(inp.value):'');
+  var val=askAuthMode
+    ? { broker: inp?String(inp.value):'', username: $("askAuthUser")?String($("askAuthUser").value):'', password: $("askAuthPass")?String($("askAuthPass").value):'' }
+    : (inp?String(inp.value):'');
+  if(!askSubmitFn){ askClose(val); return; }
+  var tok=askToken;
+  var label=(typeof askBusyLabel==='function')?askBusyLabel(val):askBusyLabel;
+  askShowError('');
+  askSetBusy(true,label);
+  var done;
+  try{ done=askSubmitFn(val); }
+  catch(e){ done=Promise.reject(e); }
+  Promise.resolve(done).then(function(errMsg){
+    if(tok!==askToken || !askResolve) return;
+    if(errMsg){
+      askSetBusy(false);
+      askShowError(String(errMsg));
+      var focusInp=$("askInput");
+      if(focusInp && typeof focusInp.focus==='function') focusInp.focus();
+      return;
+    }
+    askClose(val);
+  }, function(e){
+    if(tok!==askToken || !askResolve) return;
+    askSetBusy(false);
+    askShowError((e&&e.message)?String(e.message):'Request failed');
+    var focusInp=$("askInput");
+    if(focusInp && typeof focusInp.focus==='function') focusInp.focus();
+  });
 }
 function askText(o){ o.input=true; return askOpen(o,null); }
 function askConfirm(o){ return askOpen(o,false); }
@@ -1220,6 +1267,58 @@ function editMqtt(){
   var mq=state&&state.mqtt;
   var cur=(mq&&mq.broker)?((mq.tls?'mqtts://':(/:0?8883$/.test(mq.broker)?'mqtt://':''))+mq.broker):'';
   var hadAuth=!!(mq&&mq.auth);
+  var submittedInline=false;
+  function submitMqtt(res,inline){
+    var rawBroker=(typeof res==='object')?res.broker:res;
+    var user=(typeof res==='object'&&typeof res.username==='string')?res.username:'';
+    var pass=(typeof res==='object'&&typeof res.password==='string')?res.password:'';
+    var v=trimServiceTarget(rawBroker);
+    if(v && v.indexOf(' ')>=0){
+      if(inline) return Promise.resolve('Invalid broker — use host:port');
+      toast('Invalid broker — use IP:PORT', 'err', 'mqtt');
+      return Promise.resolve(null);
+    }
+    if(v && v===cur && !user && !pass && !hadAuth){
+      toast('MQTT broker unchanged', 'info', 'mqtt');
+      return Promise.resolve(null);
+    }
+    if(cfgBusy){
+      if(inline) return Promise.resolve('Configuration change in progress');
+      cfgGuardBusy();
+      return Promise.resolve(null);
+    }
+    var payload={broker:v};
+    if(user || pass){ payload.username=user; payload.password=pass; }
+    return runCfgSave(function(){
+      if(!inline) toast(v?'Saving MQTT broker…':'Disabling MQTT…', 'load', 'mqtt');
+      return requestJsonResultWithTimeout('/set_mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)},15000)
+        .then(function(res){
+          if(showDegradedReply(res.json,'mqtt')) return null;
+          var o=res.json&&res.json.response;
+          if(o && typeof o.result === 'boolean' && typeof o.reason === 'string'){
+            if(!o.result){
+              var reason=o.reason||'Failed to save MQTT broker';
+              if(inline) return reason;
+              toast(reason, 'err', 'mqtt');
+              return null;
+            }
+            if(/no reboot|unchanged|already/i.test(o.reason||'')){ toast(v?'MQTT broker unchanged':'MQTT already disabled', 'info', 'mqtt'); return null; }
+            toast(o.reason||'Saved · rebooting', 'info', 'mqtt');
+            return null;
+          }
+          var msg=(!res.ok && res.status)?('Failed to save MQTT broker (HTTP '+res.status+')'):'Failed to save MQTT broker — no change was confirmed';
+          if(inline) return msg;
+          toast(msg, 'err', 'mqtt');
+          return null;
+        })
+        .catch(function(){
+          var msg='Failed to save MQTT broker — no change was confirmed';
+          if(inline) return msg;
+          toast(msg, 'err', 'mqtt');
+          return null;
+        });
+    });
+  }
   return askText({
     title:'MQTT broker', label:'Host:Port', value:cur, placeholder:'broker.example:8883', mono:true,
     authFields:mqttBrokerUsesTls,
@@ -1262,34 +1361,15 @@ function editMqtt(){
       if(hasAuth && hasScheme && sch==='mqtt') return 'MQTT authentication requires TLS (mqtts://)';
       return null;
     },
-    okLabel:'Save & connect'
+    okLabel:'Save & connect',
+    busyLabel:function(res){ return trimServiceTarget(res&&res.broker)?'Checking…':'Disabling…'; },
+    onSubmit:function(res){
+      submittedInline=true;
+      return submitMqtt(res, true);
+    }
   }).then(function(res){
-    if(res==null) return;
-    var rawBroker=(typeof res==='object')?res.broker:res;
-    var user=(typeof res==='object'&&typeof res.username==='string')?res.username:'';
-    var pass=(typeof res==='object'&&typeof res.password==='string')?res.password:'';
-    var v=trimServiceTarget(rawBroker);
-    if(v && v.indexOf(' ')>=0){ toast('Invalid broker — use IP:PORT', 'err', 'mqtt'); return; }
-    if(v && v===cur && !user && !pass && !hadAuth){ toast('MQTT broker unchanged', 'info', 'mqtt'); return; }
-    var payload={broker:v};
-    if(user || pass){ payload.username=user; payload.password=pass; }
-    return runCfgSave(function(){
-      toast(v?'Saving MQTT broker…':'Disabling MQTT…', 'load', 'mqtt');
-      return requestJsonResultWithTimeout('/set_mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)},15000)
-        .then(function(res){
-          if(showDegradedReply(res.json,'mqtt')) return;
-          var o=res.json&&res.json.response;
-          if(o && typeof o.result === 'boolean' && typeof o.reason === 'string'){
-            if(!o.result){ toast(o.reason||'Failed to save MQTT broker', 'err', 'mqtt'); return; }
-            if(/no reboot|unchanged|already/i.test(o.reason||'')){ toast(v?'MQTT broker unchanged':'MQTT already disabled', 'info', 'mqtt'); return; }
-            toast(o.reason||'Saved · rebooting', 'info', 'mqtt');
-            return;
-          }
-          var msg=(!res.ok && res.status)?('Failed to save MQTT broker (HTTP '+res.status+')'):'Failed to save MQTT broker — no change was confirmed';
-          toast(msg, 'err', 'mqtt');
-        })
-        .catch(function(){toast('Failed to save MQTT broker — no change was confirmed', 'err', 'mqtt')});
-    });
+    if(res==null || submittedInline) return;
+    return submitMqtt(res, false);
   });
 }
 function editSyslog(){
@@ -1902,7 +1982,7 @@ if(typeof document!=='undefined' && typeof document.addEventListener==='function
     }
     var askBackdrop = $("askBackdrop");
     if(askBackdrop && e.target === askBackdrop){
-      askClose(askCancelValue);
+      if(!askBusy) askClose(askCancelValue);
     }
   });
   document.addEventListener('keydown', function(e){
@@ -1911,7 +1991,7 @@ if(typeof document!=='undefined' && typeof document.addEventListener==='function
     var cm = $("chanModal");
     var chanOpenNow = cm && cm.classList && typeof cm.classList.contains==='function' && !cm.classList.contains('hide');
     if(e.key==='Escape'){
-      if(askOpenNow){ askClose(askCancelValue); return; }
+      if(askOpenNow){ if(!askBusy) askClose(askCancelValue); return; }
       if(chanOpenNow){ closeChannelModal(); return; }
       var modal = $("otaModal");
       if(modal && modal.classList && typeof modal.classList.contains==='function' && !modal.classList.contains('hide')){
@@ -1927,7 +2007,7 @@ if(typeof document!=='undefined' && typeof document.addEventListener==='function
   var installBtn = $("otaInstall");
   if(installBtn) installBtn.onclick = function(){ closeOtaModal(true); };
   var askCancelBtn = $("askCancel");
-  if(askCancelBtn) askCancelBtn.onclick = function(){ askClose(askCancelValue); };
+  if(askCancelBtn) askCancelBtn.onclick = function(){ if(!askBusy) askClose(askCancelValue); };
   var askOkBtn = $("askOk");
   if(askOkBtn) askOkBtn.onclick = askSubmit;
   var askIn = $("askInput");
