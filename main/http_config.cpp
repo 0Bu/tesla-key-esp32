@@ -108,9 +108,27 @@ esp_err_t send_config_body_error_(httpd_req_t* req, const char* command,
                                    tk::config_submission_reason(body.status)));
 }
 
-const char* required_string_(const cJSON* object, const char* key) {
+const char* read_json_string_(const cJSON* object, const char* key, bool& present) {
     const cJSON* value = cJSON_GetObjectItemCaseSensitive(object, key);
+    present = (value != nullptr);
     return cJSON_IsString(value) && value->valuestring ? value->valuestring : nullptr;
+}
+
+const char* required_string_(const cJSON* object, const char* key) {
+    bool present = false;
+    return read_json_string_(object, key, present);
+}
+
+bool optional_string_(const cJSON* object, const char* key, std::string& out) {
+    bool present = false;
+    const char* value = read_json_string_(object, key, present);
+    if (!present) {
+        out.clear();
+        return true;
+    }
+    if (!value) return false;
+    out = value;
+    return true;
 }
 
 tk::ConfigStringSubmission parse_string_submission_(httpd_req_t* req, const char* key) {
@@ -506,8 +524,15 @@ static std::atomic<bool> s_mqtt_probe_busy{false};
 // the temporary MQTT client and its callback storage. Even a late SDK stop can never
 // dereference the request stack or turn a timed-out request into a configuration write.
 struct MqttProbeJob {
-    explicit MqttProbeJob(std::string&& broker) noexcept : uri(std::move(broker)) {}
-    ~MqttProbeJob() { if (done) vSemaphoreDelete(done); }
+    MqttProbeJob(std::string&& broker, std::string&& user, std::string&& pass) noexcept
+        : uri(std::move(broker)), username(std::move(user)), password(std::move(pass)) {}
+    ~MqttProbeJob() {
+        volatile char* u = username.data();
+        for (size_t i = 0; i < username.size(); ++i) u[i] = 0;
+        volatile char* p = password.data();
+        for (size_t i = 0; i < password.size(); ++i) p[i] = 0;
+        if (done) vSemaphoreDelete(done);
+    }
     void release() noexcept {
         if (refs.fetch_sub(1) == 1) delete this;
     }
@@ -517,6 +542,8 @@ struct MqttProbeJob {
         return elapsed < window ? window - elapsed : 0;
     }
     std::string uri;
+    std::string username;
+    std::string password;
     const TickType_t start = xTaskGetTickCount();
     std::atomic<unsigned> refs{2};
     SemaphoreHandle_t done = nullptr;
@@ -552,12 +579,11 @@ static tk::MqttProbeResult mqtt_probe_connect(const MqttProbeJob& job) {
     cfg.broker.address.uri = uri.c_str();
     if (tls) cfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
     cfg.task.stack_size = tk::mqtt_client_task_stack_bytes(tls);
-    // sdkconfig credentials are immortal literals. Referencing them directly avoids two needless
-    // std::string allocations and guarantees there is no throwing construction after acquire.
-    if (CONFIG_TESLA_MQTT_USERNAME[0] != '\0')
-        cfg.credentials.username = CONFIG_TESLA_MQTT_USERNAME;
-    if (CONFIG_TESLA_MQTT_PASSWORD[0] != '\0')
-        cfg.credentials.authentication.password = CONFIG_TESLA_MQTT_PASSWORD;
+    // Job credentials are owned by the worker for the full probe lifetime (no allocations here).
+    if (!job.username.empty())
+        cfg.credentials.username = job.username.c_str();
+    if (!job.password.empty())
+        cfg.credentials.authentication.password = job.password.c_str();
     // Both clients use the SDK default ID. Only one can be connected at a time, even
     // when the new URI uses another address for the same broker.
     cfg.network.timeout_ms = kMqttProbeWindowMs;
@@ -618,9 +644,11 @@ static void mqtt_probe_task(void* arg) {
     }
 }
 
-static tk::MqttProbeResult mqtt_probe_broker(std::string uri) {
+static tk::MqttProbeResult mqtt_probe_broker(std::string uri,
+                                             std::string username = {},
+                                             std::string password = {}) {
     if (s_mqtt_probe_busy.exchange(true)) return tk::MqttProbeResult::Busy;
-    auto* job = new (std::nothrow) MqttProbeJob(std::move(uri));
+    auto* job = new (std::nothrow) MqttProbeJob(std::move(uri), std::move(username), std::move(password));
     if (job) job->done = xSemaphoreCreateBinary();
     if (!job || !job->done || xTaskCreate(mqtt_probe_task, "mqtt_probe", 6144, job,
                                           tk::kPrioMqttPub, nullptr) != pdPASS) {
@@ -634,52 +662,64 @@ static tk::MqttProbeResult mqtt_probe_broker(std::string uri) {
     return result;
 }
 
+struct MqttSubmission {
+    std::string broker;
+    std::string username;
+    std::string password;
+};
+
 [[gnu::noinline]] static esp_err_t apply_mqtt_submission_(
-    GuardedReq rq, tk::ConfigBlob& cfg, const tk::ConfigStringSubmission& submitted) {
-    return tk::apply_config_string(
-        submitted,
-        [](const std::string& value) { return tk::mqtt_trim(value); },
-        [&]() { return cfg.mqtt_uri; },
-        [](const std::string& value) { return tk::mqtt_broker_is_plausible(value); },
-        [&](const std::string& broker) {
-            // Acquire the restart lease BEFORE probing the broker so a busy HTTP 409 request
-            // never dials a broker or evicts/contends with the live bridge. On probe failure the
-            // request guard releases the lease automatically on return.
-            if (!rq.context->config_restart.try_begin()) {
-                return tk::ConfigProbeVerdict{false, 409, tk::kConfigRestartBusyReason};
-            }
-            // Only a non-empty broker is probed — an empty value explicitly disables the bridge.
-            if (!broker.empty()) {
-                std::string uri = tk::mqtt_effective_uri(
-                    broker,
-                    (CONFIG_TESLA_MQTT_USERNAME[0] != '\0' || CONFIG_TESLA_MQTT_PASSWORD[0] != '\0'));
-                const tk::MqttProbeResult result = mqtt_probe_broker(std::move(uri));
-                if (result != tk::MqttProbeResult::Ok) {
-                    ESP_LOGW(TAG, "set_mqtt: broker check failed (%s) — not saving",
-                             tk::mqtt_probe_reason(result));
-                    return tk::ConfigProbeVerdict{false, tk::mqtt_probe_http_status(result),
-                                                  tk::mqtt_probe_reason(result)};
-                }
-            }
-            return tk::ConfigProbeVerdict{};
-        },
-        [&](const std::string& broker) {
-            cfg.mqtt_uri = broker;
-            (void)tk::clear_proven_wifi_trial(cfg, tk::wifi_credentials_proven(cfg), /*rollback_unpersisted=*/false);
-            rq.reply()->state.attempting(tk::RequestEffect::Configuration);
-            const bool stored = tk::cfg_save(*g_config, cfg);
-            if (stored) finish_config_save(rq);
-            return stored;
-        },
-        [&](int status, bool ok, const char* reason) {
-            return send_config_reply(rq, status, ok, "set_mqtt", reason);
-        },
-        [&]() {
-            run_effect_continuation(rq);
-        },
-        {"MQTT already disabled — no reboot", "MQTT broker unchanged — no reboot",
-         "invalid broker (use host:port)", "MQTT disabled — rebooting",
-         "MQTT broker saved — rebooting", "failed to save MQTT broker"});
+    GuardedReq rq, tk::ConfigBlob& cfg, const MqttSubmission& submitted) {
+    const bool empty = submitted.broker.empty();
+    if (submitted.broker == tk::mqtt_trim(cfg.mqtt_uri) &&
+        submitted.username == cfg.mqtt_user &&
+        submitted.password == cfg.mqtt_pass) {
+        return send_config_reply(rq, 200, true, "set_mqtt",
+                                 empty ? "MQTT already disabled — no reboot"
+                                       : "MQTT broker unchanged — no reboot");
+    }
+
+    const tk::MqttConfigError mqtt_err =
+        tk::mqtt_validate_config(submitted.broker, submitted.username, submitted.password);
+    if (mqtt_err != tk::MqttConfigError::None) {
+        return send_config_reply(rq, 400, false, "set_mqtt",
+                                 tk::mqtt_config_error_reason(mqtt_err));
+    }
+
+    // Acquire the restart lease BEFORE probing the broker so a busy HTTP 409 request
+    // never dials a broker or evicts/contends with the live bridge. On probe failure the
+    // request guard releases the lease automatically on return.
+    if (!rq.context->config_restart.try_begin()) {
+        return send_config_reply(rq, 409, false, "set_mqtt", tk::kConfigRestartBusyReason);
+    }
+
+    // Only a non-empty broker is probed — an empty value explicitly disables the bridge.
+    if (!empty) {
+        const bool has_auth = !submitted.username.empty() || !submitted.password.empty();
+        std::string uri = tk::mqtt_effective_uri(submitted.broker, has_auth);
+        const tk::MqttProbeResult result =
+            mqtt_probe_broker(std::move(uri), submitted.username, submitted.password);
+        if (result != tk::MqttProbeResult::Ok) {
+            ESP_LOGW(TAG, "set_mqtt: broker check failed (%s) — not saving",
+                     tk::mqtt_probe_reason(result));
+            return send_config_reply(rq, tk::mqtt_probe_http_status(result), false, "set_mqtt",
+                                     tk::mqtt_probe_reason(result));
+        }
+    }
+
+    cfg.mqtt_uri  = submitted.broker;
+    cfg.mqtt_user = submitted.username;
+    cfg.mqtt_pass = submitted.password;
+    (void)tk::clear_proven_wifi_trial(cfg, tk::wifi_credentials_proven(cfg), /*rollback_unpersisted=*/false);
+    rq.reply()->state.attempting(tk::RequestEffect::Configuration);
+    const bool stored = tk::cfg_save(*g_config, cfg);
+    if (stored) finish_config_save(rq);
+    const esp_err_t reply = send_config_reply(
+        rq, stored ? 200 : 500, stored, "set_mqtt",
+        stored ? (empty ? "MQTT disabled — rebooting" : "MQTT broker saved — rebooting")
+               : "failed to save MQTT broker");
+    if (stored) run_effect_continuation(rq);
+    return reply;
 }
 
 esp_err_t handle_set_mqtt(GuardedReq rq) {
@@ -689,11 +729,23 @@ esp_err_t handle_set_mqtt(GuardedReq rq) {
         return send_json(req, static_cast<int>(tk::HttpRouteOtaConflict::Reject409),
                          make_response(false, "set_mqtt", "", tk::kOtaUpdateInProgressReason.data()));
     }
-    const tk::ConfigStringSubmission submitted = parse_string_submission_(req, "broker");
-    if (submitted.status != tk::ConfigSubmissionStatus::Ready) {
-        return send_json(req, tk::config_submission_http_status(submitted.status),
-            make_response(false, "set_mqtt", "", tk::config_submission_reason(submitted.status)));
+    ParsedJsonBody parsed = parse_json_object_body_(req);
+    if (!parsed) return send_config_body_error_(req, "set_mqtt", parsed);
+
+    const char* submitted_broker = required_string_(parsed.json.get(), "broker");
+    if (!submitted_broker) {
+        return send_json(req, 400, make_response(false, "set_mqtt", "",
+                                                 "required string field missing"));
     }
+    MqttSubmission submitted;
+    submitted.broker = tk::mqtt_trim(submitted_broker);
+    if (!optional_string_(parsed.json.get(), "username", submitted.username) ||
+        !optional_string_(parsed.json.get(), "password", submitted.password)) {
+        return send_json(req, 400, make_response(false, "set_mqtt", "",
+                                                 "username and password must be strings"));
+    }
+    parsed.json.reset();
+
     tk::ConfigBlob cfg;
     if (!tk::cfg_load_for_update(*g_config, cfg)) return send_config_unreadable_(req, "set_mqtt");
     return apply_mqtt_submission_(rq, cfg, submitted);

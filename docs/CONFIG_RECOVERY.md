@@ -61,7 +61,7 @@ or `Refused` result requires new diagnosis and explicit authorization before any
 INFO is `TKCR1` (5 B) + board (6 B) + uncompressed P-256 public point (65 B, private device identifier
 for reporting) + nonce (32 B) = 108 B. APPLY is `TKAP1` (5 B) + uint16 LE full length (2 B) +
 owner-confirmation byte `1` (1 B) + board (6 B) + public point (65 B) + nonce (32 B) + VIN (17 B) +
-uint16 blob length (2 B) + canonical `TKC1` v1 blob + CRC32 (4 B) over preceding bytes (max 646 B).
+uint16 blob length (2 B) + canonical `TKC1` v1/v2 blob + CRC32 (4 B) over preceding bytes (max 902 B).
 Receipt is `TKRS1` (5 B) + `outcome` (1 B: `0`=Refused, `1`=Confirmed, `2`=Ambiguous) + four `0`/`1`
 bytes (`write_attempted`, `commit_confirmed`, `readback_confirmed`, `retention_confirmed`) = 10 B.
 Trailing, duplicate, or alternate frames are rejected. CRC detects transfer corruption, not auth;
@@ -71,7 +71,9 @@ deadline and writes a 5 s deadline enforced by the console driver.
 `maintenance/config-repair/encode_request.py` prepares an owner-only request offline (no serial,
 flash, NVS, OTA, or send). Owner JSON requires `schema:1`, `ownerConfirmedKnownIdentity:true`,
 `expectedBoardMac`, `knownPublicKeyHex` (130 hex chars), `knownVin`, and `config` (`wifi_ssid`,
-`wifi_pass`, `vin`, `mqtt_uri`, `syslog_uri`, `ota_channel`: `0` release, `1` dev). Input must be an
+`wifi_pass`, `vin`, `mqtt_uri`, `syslog_uri`, `ota_channel`: `0` release, `1` dev; plus optional
+`mqtt_user` ≤`64 B` and `mqtt_pass` ≤`128 B`, which require a broker and `mqtts://` and encode a
+`TKC1` v2 blob). Input must be an
 owned regular file with no group/world permissions; output is created exclusively with mode `0600`.
 Never pass credentials on the command line; firmware independently validates the full replacement.
 

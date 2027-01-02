@@ -133,8 +133,16 @@
     <div class="field hide" id="askField">
       <div class="field-top"><label for="askInput" id="askLabel"></label><span class="field-hint" id="askHint"></span></div>
       <input id="askInput" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="askErr">
-      <span class="field-err hide" id="askErr" role="alert"></span>
     </div>
+    <div class="field hide" id="askAuthUserField">
+      <div class="field-top"><label for="askAuthUser">Username (optional)</label><span class="field-hint" id="askAuthUserHint"></span></div>
+      <input id="askAuthUser" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="askErr">
+    </div>
+    <div class="field hide" id="askAuthPassField">
+      <div class="field-top"><label for="askAuthPass">Password (optional)</label><span class="field-hint" id="askAuthPassHint"></span></div>
+      <input id="askAuthPass" type="password" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-describedby="askErr">
+    </div>
+    <span class="field-err hide" id="askErr" role="alert"></span>
     <div class="detail mono hide" id="askDetail" tabindex="-1"></div>
     <p class="note" id="askNote"></p>
     <div class="actions">

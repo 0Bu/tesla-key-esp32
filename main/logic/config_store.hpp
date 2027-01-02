@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <string>
 #include "nvs_contract.hpp"
+#include "mqtt_uri.hpp"
 #include "service_target_limits.hpp"
 
 namespace tk {
@@ -62,10 +63,12 @@ struct ConfigBlob {
     // header stores what it is handed and never normalises it, so a blob round-trip cannot
     // silently change a VIN.
     std::string vin;
-    // The HA MQTT bridge broker ("host:port"; empty disables) and the syslog collector
-    // ("host:port"; empty disables). Both keep their empty-means-off meaning through the blob:
-    // an empty string is a stored value here, never an absent field.
+    // The HA MQTT bridge broker ("host:port"; empty disables), optional runtime credentials
+    // (stored in v2 blobs only; leaving both empty encodes a v1 blob for downgrade compatibility),
+    // and the syslog collector ("host:port"; empty disables).
     std::string mqtt_uri;
+    std::string mqtt_user;
+    std::string mqtt_pass;
     std::string syslog_uri;
     // The OTA update channel (0 = release, 1 = dev), packed in reserved flags bits 2 and 3.
     // Here for the same reason: ONE writer (the httpd task, POST /set_ota). Which feed a device
@@ -99,12 +102,13 @@ inline constexpr uint8_t kConfigBlobMagic1 = 'K';
 inline constexpr uint8_t kConfigBlobMagic2 = 'C';
 inline constexpr uint8_t kConfigBlobMagic3 = '1';
 
-// Version1 is the current wire layout, including the explicit OTA-channel reserved-bit encoding.
-// The reader accepts only the stated version interval and fails closed on an unknown version; it
-// does not overwrite the blob or recover from potentially stale mirrors. Any future layout/version
-// change needs an explicit upgrade and downgrade/recovery plan. Legacy mirrors are best-effort,
-// so their existence cannot establish the authoritative blob's contents.
-inline constexpr uint8_t kConfigBlobVersion    = 1;
+// Version 1 holds the base credential/service fields (with OTA channel packed in flags bits 2..3).
+// Version 2 appends mqtt_user and mqtt_pass atomically inside the same CRC-protected blob.
+// Adaptive encoding writes v1 whenever mqtt_user and mqtt_pass are both empty (preserving full
+// downgrade compatibility to older v1 builds) and writes v2 only when runtime MQTT credentials are
+// present. The reader accepts only [kConfigBlobVersionMin, kConfigBlobVersion] and fails closed on
+// unknown versions without falling back to potentially stale legacy mirrors.
+inline constexpr uint8_t kConfigBlobVersion    = 2;
 inline constexpr uint8_t kConfigBlobVersionMin = 1;
 
 // ── FIELD BOUNDS ──────────────────────────────────────────────────────────────────────────────
@@ -113,7 +117,9 @@ inline constexpr uint8_t kConfigBlobVersionMin = 1;
 inline constexpr size_t kConfigMaxSsidLen     = 32;   // IEEE 802.11 SSID is at most 32 octets
 inline constexpr size_t kConfigMaxWifiPassLen = 64;   // WPA2 passphrase 8..63, or a 64-hex PSK
 inline constexpr size_t kConfigMaxVinLen      = 17;   // a VIN is exactly 17 (empty = unset)
-inline constexpr size_t kConfigMaxUriLen = kServiceTargetPreserveMaxBytes;
+inline constexpr size_t kConfigMaxUriLen      = kServiceTargetPreserveMaxBytes;
+inline constexpr size_t kConfigMaxMqttUserLen = kMqttUsernameMaxBytes;
+inline constexpr size_t kConfigMaxMqttPassLen = kMqttPasswordMaxBytes;
 
 // The DECODE-side sanity bound on a stored string length, deliberately looser than the per-field
 // bounds above and deliberately not per-field. A reader stricter than the writer is a way to
@@ -123,6 +129,8 @@ inline constexpr size_t kConfigMaxUriLen = kServiceTargetPreserveMaxBytes;
 inline constexpr size_t kConfigBlobDecodeMaxStr = 256;
 static_assert(kServiceTargetInputMaxBytes <= kConfigMaxUriLen &&
               kConfigMaxUriLen <= kConfigBlobDecodeMaxStr);
+static_assert(kConfigMaxMqttUserLen <= kConfigBlobDecodeMaxStr &&
+              kConfigMaxMqttPassLen <= kConfigBlobDecodeMaxStr);
 
 namespace detail {
 // magic(4) + version(1); the CRC is a fixed 4-byte trailer.
@@ -146,12 +154,14 @@ inline constexpr size_t kConfigBlobEncodedMax =
     detail::blob_str_bytes(kConfigMaxVinLen) +         // vin
     detail::blob_str_bytes(kConfigMaxUriLen) +         // mqtt_uri
     detail::blob_str_bytes(kConfigMaxUriLen) +         // syslog_uri
+    detail::blob_str_bytes(kConfigMaxMqttUserLen) +    // mqtt_user (v2)
+    detail::blob_str_bytes(kConfigMaxMqttPassLen) +    // mqtt_pass (v2)
     detail::kBlobCrcBytes;
 
 // cfg_save owns one private static scratch buffer through a nonblocking lease; pure codec
 // callers may supply their own array. No serialized-output heap allocation is needed.
-inline constexpr size_t kConfigBlobCapBytes = 512;
-static_assert(kConfigBlobEncodedMax == 473, "review the exact maximum when field bounds change");
+inline constexpr size_t kConfigBlobCapBytes = 768;
+static_assert(kConfigBlobEncodedMax == 669, "review the exact maximum when field bounds change");
 static_assert(kConfigBlobEncodedMax <= kConfigBlobCapBytes, "config encoding exceeds its buffer");
 using ConfigBlobBuffer = std::array<uint8_t, kConfigBlobCapBytes>;
 
@@ -196,10 +206,10 @@ struct BlobWriter {
 };
 }  // namespace detail
 
-// ── SERIALIZED LAYOUT (version 1) ─────────────────────────────────────────────────────────────
+// ── SERIALIZED LAYOUT (version 1 / version 2) ─────────────────────────────────────────────────
 //   off  size  field
 //     0     4  magic 'T','K','C','1'
-//     4     1  version (== kConfigBlobVersion on write)
+//     4     1  version (1 when mqtt_user & mqtt_pass are both empty; 2 otherwise)
 //     5   2+n  wifi_ssid          (u16 length, then n raw bytes)
 //     .   2+n  wifi_pass
 //     .   2+n  wifi_ssid_backup
@@ -209,6 +219,8 @@ struct BlobWriter {
 //     .   2+n  vin
 //     .   2+n  mqtt_uri
 //     .   2+n  syslog_uri
+//     .   2+n  mqtt_user          (version 2 only)
+//     .   2+n  mqtt_pass          (version 2 only)
 //     .     4  CRC-32 over every byte before it (little-endian)
 //
 // Writes `c` into `out` and returns the number of bytes written, or 0 if it did not write a
@@ -217,12 +229,14 @@ struct BlobWriter {
 // would fail its own CRC on the next boot and read as a wiped configuration.
 inline size_t config_blob_encode(const ConfigBlob& c, uint8_t* out, size_t cap) {
     if (out == nullptr || (c.ota_channel != 0 && c.ota_channel != 1)) return 0;
+    const bool has_mqtt_auth = !c.mqtt_user.empty() || !c.mqtt_pass.empty();
+    const uint8_t version = has_mqtt_auth ? kConfigBlobVersion : kConfigBlobVersionMin;
     detail::BlobWriter w{out, cap};
     w.put_u8(kConfigBlobMagic0);
     w.put_u8(kConfigBlobMagic1);
     w.put_u8(kConfigBlobMagic2);
     w.put_u8(kConfigBlobMagic3);
-    w.put_u8(kConfigBlobVersion);
+    w.put_u8(version);
     w.put_str(c.wifi_ssid,        kConfigMaxSsidLen);
     w.put_str(c.wifi_pass,        kConfigMaxWifiPassLen);
     w.put_str(c.wifi_ssid_backup, kConfigMaxSsidLen);
@@ -239,6 +253,10 @@ inline size_t config_blob_encode(const ConfigBlob& c, uint8_t* out, size_t cap) 
     w.put_str(c.vin,        kConfigMaxVinLen);
     w.put_str(c.mqtt_uri,   kConfigMaxUriLen);
     w.put_str(c.syslog_uri, kConfigMaxUriLen);
+    if (version >= 2) {
+        w.put_str(c.mqtt_user, kConfigMaxMqttUserLen);
+        w.put_str(c.mqtt_pass, kConfigMaxMqttPassLen);
+    }
     if (!w.ok) return 0;
     // The CRC covers the magic and the version too: a blob whose version byte was corrupted must
     // fail as corruption rather than be rejected as an unknown (and possibly newer) version.
@@ -286,13 +304,15 @@ inline bool config_blob_decode(const uint8_t* in, size_t len, ConfigBlob& out) {
     if (p + 1 > body_end) return false;
     const uint8_t flags = in[p++];
     if (!get_str(c.vin) || !get_str(c.mqtt_uri) || !get_str(c.syslog_uri)) return false;
+    if (version >= 2) {
+        if (!get_str(c.mqtt_user) || !get_str(c.mqtt_pass)) return false;
+    }
     c.has_ota     = (flags & 4u) != 0;
     c.ota_channel = (flags & 8u) != 0 ? 1 : 0;
 
-    // Exact per version: a v1 blob must END right here. Accepting a prefix and ignoring the rest
-    // would let a TRUNCATED future blob decode as a valid v1 whose newer fields silently take
-    // their defaults — a wrong configuration that looks like a successfully loaded one, which is
-    // strictly worse than refusing the invalid configuration blob (failing closed).
+    // Exact per version: a v1 or v2 blob must END right here. Accepting a prefix and ignoring the
+    // rest would let a TRUNCATED future blob decode as an older version whose newer fields silently
+    // take their defaults — strictly worse than refusing the invalid blob (failing closed).
     if (p != body_end) return false;
 
     c.wifi_rollback_active = (flags & 1u) != 0;

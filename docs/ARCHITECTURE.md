@@ -185,8 +185,8 @@ Requires a 17-char VIN (else supervisor idles and scans list-only; no manual enr
 
 ## Configuration durability
 
-HTTP/UI cap new MQTT/Syslog targets at `64` UTF-8 bytes; ConfigBlob v1 preserves existing targets up to `120 B` across unrelated saves (WiFi trials/rollback included; reader bound stays `256 B`; >`120 B` is unsupported and never silently truncated; setup replaces WiFi and retires trial state without rollback; downgrade to an old `64 B` writer with >`64 B` targets is unsupported).
-- Encoder uses a private static `512 B` scratch buffer guarded by a nonblocking permit (no wait, vehicle or cache lock; busy returns false; all exits wipe via `volatile`).
+HTTP/UI cap new MQTT/Syslog targets at `64` UTF-8 bytes, MQTT username at `64` UTF-8 bytes and MQTT password at `128` UTF-8 bytes; ConfigBlob preserves existing targets up to `120 B` across unrelated saves (WiFi trials/rollback included; reader bound stays `256 B`; >`120 B` is unsupported and never silently truncated; setup replaces WiFi and retires trial state without rollback; downgrade to an old `64 B` writer with >`64 B` targets is unsupported). Adaptive encoding writes `TKC1` v1 whenever `mqtt_user` and `mqtt_pass` are both empty (preserving downgrade compatibility to older v1 builds) and writes `TKC1` v2 atomically when runtime MQTT credentials are present (clear MQTT credentials before downgrading to a pre-v2 build).
+- Encoder uses a private static `768 B` scratch buffer guarded by a nonblocking permit (no wait, vehicle or cache lock; busy returns false; all exits wipe via `volatile`).
 - `cfg_load_state()` accepts one CRC-checked blob (legacy per-key load runs only when blob is strictly absent; corrupt or unreadable blobs fail closed); `cfg_load_for_update()` rejects the whole snapshot on **any** unreadable legacy key when blob is absent (empty values stay valid; saves commit blob before best-effort legacy mirrors).
 
 ## HTTP request-body and allocator-failure contract

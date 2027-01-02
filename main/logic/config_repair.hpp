@@ -29,7 +29,9 @@ inline BlobClass classify_blob(Read state, const std::uint8_t* bytes, std::size_
     if (!bytes || size < detail::kBlobHeaderBytes || size > kMaxBlob ||
         bytes[0] != kConfigBlobMagic0 || bytes[1] != kConfigBlobMagic1 ||
         bytes[2] != kConfigBlobMagic2 || bytes[3] != kConfigBlobMagic3 ||
-        bytes[4] != kConfigBlobVersion) return BlobClass::ForeignOrUnknown;
+        bytes[4] < kConfigBlobVersionMin || bytes[4] > kConfigBlobVersion) {
+        return BlobClass::ForeignOrUnknown;
+    }
     ConfigBlob decoded;
     return config_blob_decode(bytes, size, decoded) ? BlobClass::Valid
                                                   : BlobClass::RepairableCurrentCorruption;
@@ -48,10 +50,12 @@ inline bool replacement_is_complete(const ConfigBlob& in, std::string_view owner
     if (in.wifi_ssid.empty() ? !in.wifi_pass.empty() :
         wifi_credentials_error(in.wifi_ssid, in.wifi_pass) != WifiCredentialError::None) return false;
     if (!text_without_control(in.wifi_ssid) || !text_without_control(in.wifi_pass) ||
-        !text_without_control(in.mqtt_uri) || !text_without_control(in.syslog_uri) ||
+        !text_without_control(in.mqtt_uri) || !text_without_control(in.mqtt_user) ||
+        !text_without_control(in.mqtt_pass) || !text_without_control(in.syslog_uri) ||
         in.mqtt_uri.size() > kServiceTargetInputMaxBytes ||
         in.syslog_uri.size() > kServiceTargetInputMaxBytes) return false;
-    return mqtt_broker_is_plausible(in.mqtt_uri) && syslog_target_is_plausible(in.syslog_uri);
+    return mqtt_validate_config(in.mqtt_uri, in.mqtt_user, in.mqtt_pass) == MqttConfigError::None &&
+           syslog_target_is_plausible(in.syslog_uri);
 }
 struct Request {
     bool owner_confirmed_known_identity{};

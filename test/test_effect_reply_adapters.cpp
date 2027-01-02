@@ -335,26 +335,46 @@ static tk::BodyReadResult read_body_result(httpd_req_t*) {
     return {data,tk::BodyReadStatus::Ok};
 }
 static tk::JsonOwner vehicle_state_result_() { return tk::JsonBuilder().finish(); }
-static tk::MqttProbeResult mqtt_probe_broker(const std::string&) { ++mqtt_probes; return tk::MqttProbeResult::Ok; }
+static std::string last_mqtt_probe_uri, last_mqtt_probe_user, last_mqtt_probe_pass;
+static tk::MqttProbeResult mqtt_probe_broker(std::string uri, std::string user = {}, std::string pass = {}) {
+    ++mqtt_probes;
+    last_mqtt_probe_uri = std::move(uri);
+    last_mqtt_probe_user = std::move(user);
+    last_mqtt_probe_pass = std::move(pass);
+    return tk::MqttProbeResult::Ok;
+}
 struct ParsedJsonBody {
     tk::JsonOwner json;
     tk::ConfigSubmissionStatus status{tk::ConfigSubmissionStatus::Ready};
     explicit operator bool() const { return json!=nullptr; }
 };
-static ParsedJsonBody parse_json_object_body_(httpd_req_t* req) { return {tk::json_owner(cJSON_Parse(req->input))}; }
+static ParsedJsonBody parse_json_object_body_(httpd_req_t* req) {
+    if (submitted_status != tk::ConfigSubmissionStatus::Ready) return {tk::JsonOwner{}, submitted_status};
+    return {tk::json_owner(cJSON_Parse(req->input)), tk::ConfigSubmissionStatus::Ready};
+}
 static const char* required_string_(const cJSON* object,const char* key) { const auto* j=cJSON_GetObjectItemCaseSensitive(object,key); return cJSON_IsString(j)?j->valuestring:nullptr; }
+static bool optional_string_(const cJSON* object, const char* key, std::string& out) {
+    const auto* j = cJSON_GetObjectItemCaseSensitive(object, key);
+    if (!j) { out.clear(); return true; }
+    if (!cJSON_IsString(j) || !j->valuestring) return false;
+    out = j->valuestring;
+    return true;
+}
 static tk::ConfigStringSubmission parse_string_submission_(httpd_req_t* req,const char* key) {
     if (submitted_status != tk::ConfigSubmissionStatus::Ready) return {submitted_status,{}};
     const auto parsed=parse_json_object_body_(req); const auto* value=required_string_(parsed.json.get(),key);
     return {tk::ConfigSubmissionStatus::Ready,value?value:""};
 }
-static int send_config_body_error_(httpd_req_t*,const char*,const ParsedJsonBody&) { return -4; }
-static int send_config_unreadable_(httpd_req_t*,const char*,const char* = "") { return -4; }
 esp_err_t send_json(httpd_req_t*,int,cJSON*);
+cJSON* make_response(bool,const char*,const char*,const char*,const char* = nullptr);
+static int send_config_body_error_(httpd_req_t* req,const char* command,const ParsedJsonBody& body) {
+    return send_json(req, tk::config_submission_http_status(body.status),
+                     make_response(false, command, "", tk::config_submission_reason(body.status)));
+}
+static int send_config_unreadable_(httpd_req_t*,const char*,const char* = "") { return -4; }
 static esp_err_t send_rpc_error_(httpd_req_t* req,const tk::mcp_json::RpcId& id,int code,const char* reason) { return send_json(req,200,tk::mcp_json::build_error_envelope(id,code,reason).release()); }
 static esp_err_t send_rpc_result_(httpd_req_t* req,const tk::mcp_json::RpcId& id,tk::JsonOwner result) { return send_json(req,200,tk::mcp_json::build_result_envelope(id,std::move(result)).release()); }
 static esp_err_t handle_all_dispatch(GuardedReq rq) { return selected(rq); }
-cJSON* make_response(bool,const char*,const char*,const char*,const char* = nullptr);
 #include "effect_reply_adapters.generated.hpp"
 
 static void reset(Handler handler) {
@@ -751,6 +771,41 @@ int main() {
         CHECK((response_status?response_status:200)==(unchanged?200:400));
         CHECK(effects==0 && saves==0 && mqtt_probes==0 && restarts==0 && confirms==0);
     }
+    // handle_set_mqtt runtime username/password auth + mandatory MQTTS + stateless clearing.
+    reset(handle_set_mqtt);
+    req.input="{\"broker\":\"broker.example:1883\",\"username\":\"ha\",\"password\":\"s3cr3t pass\"}";
+    CHECK(handle_all(&req)==0 && response_status==200 && mqtt_probes==1 && saves==1 && restarts==1);
+    CHECK(last_mqtt_probe_uri=="mqtts://broker.example:1883" && last_mqtt_probe_user=="ha" && last_mqtt_probe_pass=="s3cr3t pass");
+    CHECK(captured_cfg.mqtt_uri=="broker.example:1883" && captured_cfg.mqtt_user=="ha" && captured_cfg.mqtt_pass=="s3cr3t pass");
+
+    // Re-submitting identical (broker, username, password) is a no-op (no probe, save, or reboot).
+    reset(handle_set_mqtt);
+    stored.mqtt_uri="broker.example:1883"; stored.mqtt_user="ha"; stored.mqtt_pass="s3cr3t pass";
+    req.input="{\"broker\":\"broker.example:1883\",\"username\":\"ha\",\"password\":\"s3cr3t pass\"}";
+    CHECK(handle_all(&req)==0 && (response_status?response_status:200)==200 && mqtt_probes==0 && saves==0 && restarts==0);
+
+    // Omitting username/password clears stored credentials (stateless replacement).
+    reset(handle_set_mqtt);
+    stored.mqtt_uri="mqtts://broker.example:8883"; stored.mqtt_user="ha"; stored.mqtt_pass="secret";
+    req.input="{\"broker\":\"mqtts://broker.example:8883\"}";
+    CHECK(handle_all(&req)==0 && response_status==200 && mqtt_probes==1 && saves==1 && restarts==1);
+    CHECK(last_mqtt_probe_user.empty() && last_mqtt_probe_pass.empty());
+    CHECK(captured_cfg.mqtt_user.empty() && captured_cfg.mqtt_pass.empty());
+
+    // Explicit mqtt:// with auth, password without username, embedded userinfo, and non-string creds fail 400 without probe/save.
+    for (const char* bad_mqtt : {
+        "{\"broker\":\"mqtt://broker.example:1883\",\"username\":\"ha\",\"password\":\"secret\"}",
+        "{\"broker\":\"mqtts://broker.example:8883\",\"password\":\"secret\"}",
+        "{\"broker\":\"mqtts://user:pass@broker.example:8883\"}",
+        "{\"broker\":\"\",\"username\":\"ha\"}",
+        "{\"broker\":\"mqtts://broker.example:8883\",\"username\":123}",
+        "{\"broker\":\"mqtts://broker.example:8883\",\"username\":\"ha\",\"password\":null}",
+    }) {
+        reset(handle_set_mqtt);
+        req.input=bad_mqtt;
+        CHECK(handle_all(&req)==0 && response_status==400 && mqtt_probes==0 && saves==0 && restarts==0);
+    }
+
     for (bool mqtt : {false,true}) {
         reset(mqtt?handle_set_mqtt:handle_set_syslog);
         stored.mqtt_uri.assign(120,'m'); stored.syslog_uri.assign(120,'s');

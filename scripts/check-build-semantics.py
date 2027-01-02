@@ -26,7 +26,7 @@ COMPILE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".s"}
 MAIN_SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
 # Exact application units size-optimized for the signed OTA slot.
 APP_ONLY_SIZE_SOURCES = frozenset({
-    "main/mqtt_ha.cpp", "main/http_config.cpp", "main/http_status.cpp",
+    "main/mqtt_ha.cpp", "main/http_config.cpp", "main/http_status.cpp", "main/mcp_server.cpp",
 })
 OTA_SIZE_SOURCES = frozenset({
     "main/http_ota.cpp", "main/ota_update.cpp", "main/ota_transport.cpp",
@@ -47,6 +47,7 @@ if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)
         "mqtt_ha.cpp"
         "http_config.cpp"
         "http_status.cpp"
+        "mcp_server.cpp"
         PROPERTIES COMPILE_OPTIONS "-Os"
     )
 endif()'''
@@ -2465,6 +2466,8 @@ def self_test_build_graph_contract(repository_root: Path) -> None:
                 OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_config.cpp"', '"syslog.cpp"'))),
             ("wrong HTTP status size-profile unit", main_cmake_text.replace(
                 OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_status.cpp"', '"syslog.cpp"'))),
+            ("wrong MCP size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"mcp_server.cpp"', '"syslog.cpp"'))),
             ("extra OTA source", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',
                 '"vehicle_ctrl.cpp"\n    PROPERTIES COMPILE_OPTIONS "-Os"')),
             ("OTA override", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',

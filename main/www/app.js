@@ -720,7 +720,7 @@ function render(s){
   var mq=s.mqtt||{};
   if(!mq.configured && mq.error) setRow('mqtt','warn','','Error · '+esc(mq.error));
   else if(!mq.configured) setRow('mqtt','','','Not configured');
-  else if(mq.connected) setRow('mqtt','',esc(mq.broker||''),'Connected'+(mq.tls?' · secured':''));
+  else if(mq.connected) setRow('mqtt','',esc(mq.broker||''),'Connected'+(mq.tls?' · secured':'')+(mq.auth?' · auth':''));
   else setRow('mqtt','warn',esc(mq.broker||''),'Disconnected'+(mq.error?' · '+esc(mq.error):''));
 
   // Syslog — UDP diag-log forwarder. Delivery is gated on DNS only (resolved); reachability is an
@@ -889,7 +889,7 @@ function chargeFailMsg(reason,isCharging){
 /* ---------- sheets (replace prompt()/confirm()) ----------
    askText → Promise<string|null>, askConfirm → Promise<boolean>. One sheet at a time; opening
    another settles the first as cancelled. */
-var askResolve=null, askCancelValue=null, askReturnFocus=null, askHintFn=null, askValidateFn=null;
+var askResolve=null, askCancelValue=null, askReturnFocus=null, askHintFn=null, askValidateFn=null, askAuthMode=false;
 // Make the background inert while a modal is open.
 function isOpen(id){
   var m=$(id);
@@ -909,9 +909,12 @@ function syncModal(){
 }
 function askValidate(){
   var inp=$("askInput"), ok=$("askOk"), err=$("askErr");
+  var uInp=askAuthMode?$("askAuthUser"):null, pInp=askAuthMode?$("askAuthPass"):null;
   askPaintHint();
   if(!inp) return true;
-  var msg=(askValidateFn&&typeof askValidateFn==='function')?askValidateFn(inp.value||''):null;
+  var msg=(askValidateFn&&typeof askValidateFn==='function')
+    ?(askAuthMode?askValidateFn(inp.value||'', uInp?uInp.value:'', pInp?pInp.value:''):askValidateFn(inp.value||''))
+    :null;
   var bad=!!msg;
   if(err){
     err.textContent=bad?msg:'';
@@ -929,15 +932,21 @@ function askOpen(o,cancelValue){
   askReturnFocus=(typeof document!=='undefined')?document.activeElement:null;
   askCancelValue=cancelValue;
   var text=!!o.input;
+  askAuthMode=!!(text&&o.authFields);
   $("askTitle").textContent=o.title||'';
   var ic=$("askIcon"); if(ic&&ic.classList) ic.classList.toggle('hide',!o.destructive||text);
   var p=$("askText"); if(p){ p.textContent=o.text||''; if(p.classList) p.classList.toggle('hide',!o.text); }
   var f=$("askField"); if(f&&f.classList) f.classList.toggle('hide',!text);
+  var uf=$("askAuthUserField"); if(uf&&uf.classList) uf.classList.toggle('hide',!askAuthMode);
+  var pf=$("askAuthPassField"); if(pf&&pf.classList) pf.classList.toggle('hide',!askAuthMode);
   var dt=$("askDetail"); if(dt){ dt.textContent=o.detail||''; if(dt.classList){ dt.classList.toggle('hide',!o.detail); dt.classList.toggle('code',!!o.code); } }
   var n=$("askNote"); if(n){ n.textContent=o.note||''; n.className='note'+(o.destructive?' danger':''); n.hidden=!o.note; }
   var ok=$("askOk"); if(ok) ok.textContent=o.okLabel||'Save';
   var cc=$("askCancel"); if(cc) cc.textContent=o.cancelLabel||'Cancel';
   var inp=$("askInput");
+  var uInp=$("askAuthUser"), pInp=$("askAuthPass");
+  if(uInp) uInp.value='';
+  if(pInp) pInp.value='';
   askHintFn=null;
   askValidateFn=null;
   if(text&&inp){
@@ -972,16 +981,34 @@ function askOpen(o,cancelValue){
   return new Promise(function(resolve){ askResolve=resolve; });
 }
 function askPaintHint(){
-  var h=$("askHint"), inp=$("askInput"); if(!h) return;
-  h.textContent=(askHintFn&&inp)?askHintFn(inp.value||''):'';
+  var h=$("askHint"), inp=$("askInput");
+  var uInp=askAuthMode?$("askAuthUser"):null, pInp=askAuthMode?$("askAuthPass"):null;
+  if(h) h.textContent=(askHintFn&&inp)
+    ?(askAuthMode?askHintFn(inp.value||'', uInp?uInp.value:'', pInp?pInp.value:''):askHintFn(inp.value||''))
+    :'';
+  if(askAuthMode){
+    var uh=$("askAuthUserHint"), ph=$("askAuthPassHint");
+    if(uh) uh.textContent=(uInp&&uInp.value)?(utf8Len(uInp.value)+' / 64'):'';
+    if(ph) ph.textContent=(pInp&&pInp.value)?(utf8Len(pInp.value)+' / 128'):'';
+  }
 }
 function askClose(value){
   var m=$("askModal"); if(m&&m.classList) m.classList.add('hide');
   syncModal();
   askValidateFn=null;
+  askAuthMode=false;
   var err=$("askErr"), inp=$("askInput"), ok=$("askOk");
+  var uf=$("askAuthUserField"), pf=$("askAuthPassField");
+  var uInp=$("askAuthUser"), pInp=$("askAuthPass");
+  var uh=$("askAuthUserHint"), ph=$("askAuthPassHint");
   if(err){ err.textContent=''; err.classList.add('hide'); }
   if(inp){ inp.value=''; inp.classList.remove('invalid'); if(inp.removeAttribute) inp.removeAttribute('aria-invalid'); }
+  if(uf&&uf.classList) uf.classList.add('hide');
+  if(pf&&pf.classList) pf.classList.add('hide');
+  if(uInp) uInp.value='';
+  if(pInp) pInp.value='';
+  if(uh) uh.textContent='';
+  if(ph) ph.textContent='';
   if(ok) ok.disabled=false;
   var r=askResolve; askResolve=null;
   var back=askReturnFocus; askReturnFocus=null;
@@ -1000,7 +1027,17 @@ function askSubmit(){
     if(inp && typeof inp.focus==='function') inp.focus();
     return;
   }
-  var inp=$("askInput"); askClose(inp?String(inp.value):'');
+  var inp=$("askInput");
+  if(askAuthMode){
+    var uInp=$("askAuthUser"), pInp=$("askAuthPass");
+    askClose({
+      broker: inp?String(inp.value):'',
+      username: uInp?String(uInp.value):'',
+      password: pInp?String(pInp.value):''
+    });
+    return;
+  }
+  askClose(inp?String(inp.value):'');
 }
 function askText(o){ o.input=true; return askOpen(o,null); }
 function askConfirm(o){ return askOpen(o,false); }
@@ -1128,30 +1165,32 @@ function editMqtt(){
   if(isOtaBusy() || cfgGuardBusy()) return Promise.resolve();
   var mq=state&&state.mqtt;
   var cur=(mq&&mq.broker)?((mq.tls?'mqtts://':(/:8883$/.test(mq.broker)?'mqtt://':''))+mq.broker):'';
+  var hadAuth=!!(mq&&mq.auth);
   return askText({
-    title:'MQTT broker', label:'Broker (IP:PORT or URI)', value:cur, placeholder:'broker.example:8883', mono:true,
-    hint:function(x){
+    title:'MQTT broker', label:'Broker (IP:PORT or URI)', value:cur, placeholder:'broker.example:8883', mono:true, authFields:true,
+    hint:function(x,u,p){
       var v=trimServiceTarget(x);
+      var hasAuth=!!(u||p);
       if(!v) return 'Empty disables MQTT';
-      var s=v.indexOf('://'), tls=s>=0 ? v.slice(0,s).toLowerCase()==='mqtts'
-        : (v.indexOf('@')>=0 || /(?:^|\]|[^:]):0*8883$/.test(v.slice(v.lastIndexOf('@')+1)));
-      return tls ? 'TLS (mqtts://)' : 'Plaintext (mqtt://) · :8883 or mqtts:// for TLS';
+      var s=v.indexOf('://'), sch=s>=0?v.slice(0,s).toLowerCase():'';
+      if(hasAuth && s>=0 && sch==='mqtt') return 'TLS required with auth (use mqtts://)';
+      var tls=s>=0 ? sch==='mqtts' : (hasAuth || /(?:^|\]|[^:]):0*8883$/.test(v));
+      return tls ? (hasAuth ? 'TLS (mqtts://) · auth' : 'TLS (mqtts://)') : 'Plaintext (mqtt://) · :8883 or mqtts:// for TLS';
     },
-    validate:function(x){
+    validate:function(x,u,p){
       var v=trimServiceTarget(x);
-      if(!v) return null;
+      var user=u||'', pass=p||'', hasUser=!!user, hasPass=!!pass, hasAuth=hasUser||hasPass;
+      if(!v) return hasAuth ? 'MQTT username/password require a broker' : null;
       if(/\s/.test(v)) return 'Invalid broker — spaces not allowed';
       if(utf8Len(v)>64) return 'Broker too long (max 64 bytes)';
-      var auth=v, scheme=auth.indexOf('://'), hasScheme=scheme>=0;
+      var auth=v, scheme=auth.indexOf('://'), hasScheme=scheme>=0, sch='';
       if(hasScheme){
-        var sch=auth.slice(0,scheme).toLowerCase();
+        sch=auth.slice(0,scheme).toLowerCase();
         if(sch!=='mqtt'&&sch!=='mqtts') return 'Unsupported scheme — use mqtt:// or mqtts://';
         auth=auth.slice(scheme+3);
       }
       if(/[/?#]/.test(auth)) return 'Use a broker host and port without a path, query or fragment';
-      var at=auth.indexOf('@');
-      if(at>=0 && /[^a-z0-9._!~*'();:&=+$,%\-]|%(?:00|(?![0-9a-f]{2}))/i.test(auth.slice(0,at))) return 'Invalid broker credentials';
-      auth=auth.slice(at+1);
+      if(auth.indexOf('@')>=0) return 'Embedded credentials in broker URI are not allowed — use username and password fields';
       if(!auth) return 'Invalid broker — use host:port';
       var colon=auth.lastIndexOf(':');
       if(auth[0]==='['){ var cl=auth.indexOf(']'); colon=(cl>=0&&colon===cl+1)?colon:-1; }
@@ -1164,21 +1203,33 @@ function editMqtt(){
       }else if(!/^[a-z0-9.-]+$/i.test(host)) return 'Invalid broker host';
       if(colon>=0){
         if(!port||!/^\d{1,5}$/.test(port)) return 'Invalid port (1–65535)';
-        var p=parseInt(port,10);
-        if(p<1||p>65535) return 'Port out of range (1–65535)';
+        var pn=parseInt(port,10);
+        if(pn<1||pn>65535) return 'Port out of range (1–65535)';
       }
+      if(!hasUser && hasPass) return 'MQTT password requires a username';
+      if(utf8Len(user)>64) return 'Username too long (max 64 bytes)';
+      if(utf8Len(pass)>128) return 'Password too long (max 128 bytes)';
+      if(/[\x00-\x1f\x7f]/.test(user) || /[\x00-\x1f\x7f]/.test(pass)) return 'Credentials cannot contain control characters';
+      if(hasAuth && hasScheme && sch==='mqtt') return 'MQTT authentication requires TLS (mqtts://)';
       return null;
     },
-    note:'For Home Assistant. Saved credentials stay hidden; leaving the shown host unchanged keeps them.',
+    note:hadAuth
+      ? 'Credentials are saved (hidden). Re-enter username and password to keep auth, or leave both empty for anonymous.'
+      : 'For Home Assistant. Username/password authentication requires TLS (mqtts://).',
     okLabel:'Save & connect'
-  }).then(function(v){
-    if(v==null) return;
-    v=trimServiceTarget(v);
+  }).then(function(res){
+    if(res==null) return;
+    var rawBroker=(typeof res==='object')?res.broker:res;
+    var user=(typeof res==='object'&&typeof res.username==='string')?res.username:'';
+    var pass=(typeof res==='object'&&typeof res.password==='string')?res.password:'';
+    var v=trimServiceTarget(rawBroker);
     if(v && v.indexOf(' ')>=0){ toast('Invalid broker — use IP:PORT', 'err', 'mqtt'); return; }
-    if(v && v===cur){ toast('MQTT broker unchanged', 'info', 'mqtt'); return; }
+    if(v && v===cur && !user && !pass && !hadAuth){ toast('MQTT broker unchanged', 'info', 'mqtt'); return; }
+    var payload={broker:v};
+    if(user || pass){ payload.username=user; payload.password=pass; }
     return runCfgSave(function(){
       toast(v?'Saving MQTT broker…':'Disabling MQTT…', 'load', 'mqtt');
-      return requestJsonResultWithTimeout('/set_mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({broker:v})},15000)
+      return requestJsonResultWithTimeout('/set_mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)},15000)
         .then(function(res){
           if(showDegradedReply(res.json,'mqtt')) return;
           var o=res.json&&res.json.response;
@@ -1817,7 +1868,7 @@ if(typeof document!=='undefined' && typeof document.addEventListener==='function
       if(modal && modal.classList && typeof modal.classList.contains==='function' && !modal.classList.contains('hide')){
         closeOtaModal(false);
       }
-    } else if(e.key==='Enter' && askOpenNow && e.target === $("askInput")){
+    } else if(e.key==='Enter' && askOpenNow && (e.target === $("askInput") || e.target === $("askAuthUser") || e.target === $("askAuthPass"))){
       e.preventDefault();
       askSubmit();
     }
@@ -1832,6 +1883,10 @@ if(typeof document!=='undefined' && typeof document.addEventListener==='function
   if(askOkBtn) askOkBtn.onclick = askSubmit;
   var askIn = $("askInput");
   if(askIn) askIn.oninput = askValidate;
+  var askAuthUserIn = $("askAuthUser");
+  if(askAuthUserIn) askAuthUserIn.oninput = askValidate;
+  var askAuthPassIn = $("askAuthPass");
+  if(askAuthPassIn) askAuthPassIn.oninput = askValidate;
 }
 
 // Match tk::parse_pr_query: first pr key only, 1–7 digits, no leading zero. Read per call.

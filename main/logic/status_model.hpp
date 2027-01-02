@@ -93,7 +93,7 @@ struct Inputs {
     std::optional<bool> eth_full_duplex;
 
     // MQTT / HA bridge.
-    bool        mqtt_configured{false}, mqtt_connected{false}, mqtt_tls{false};
+    bool        mqtt_configured{false}, mqtt_connected{false}, mqtt_tls{false}, mqtt_auth{false};
     std::string mqtt_broker;      // empty = omit
     std::string mqtt_error;       // empty = omit
 
@@ -277,6 +277,7 @@ inline void emit_status(const Inputs& in, E& e) {
     e.boolean("configured", in.mqtt_configured);
     e.boolean("connected",  in.mqtt_connected);
     e.boolean("tls",        in.mqtt_tls);
+    e.boolean("auth",       in.mqtt_auth);
     // Substituted, never omitted: these two are emitted only when non-empty, so clearing them
     // would positively assert "not configured" — a different and wrong claim about the device.
     if (!in.mqtt_broker.empty()) e.str("broker", redacted_or(in.mqtt_broker, in.redact));

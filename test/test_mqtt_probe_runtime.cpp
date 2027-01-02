@@ -67,6 +67,8 @@ static size_t largest_free = 64 * 1024;
 static size_t pause_frees_to = 0;
 static int last_cfg_stack_size = -1;
 static int last_cfg_crt_bundle = 0;
+static std::string last_cfg_username;
+static std::string last_cfg_password;
 static int esp_mqtt_client_stop(int) {
     ++stops;
     // Pinned SDK stop sends DISCONNECT before closing the socket; no will is published.
@@ -85,7 +87,6 @@ static auto admission = RuntimeAdmissionState::Ready;
 static auto runtime_admission_state() { return admission; }
 }
 
-constexpr char CONFIG_TESLA_MQTT_USERNAME[] = "", CONFIG_TESLA_MQTT_PASSWORD[] = "";
 constexpr int MALLOC_CAP_8BIT = 1, MALLOC_CAP_INTERNAL = 2;
 static size_t heap_caps_get_largest_free_block(int) { return largest_free; }
 enum esp_mqtt_event_id_t {MQTT_EVENT_ANY, MQTT_EVENT_CONNECTED, MQTT_EVENT_DISCONNECTED, MQTT_EVENT_ERROR};
@@ -111,6 +112,8 @@ static ProbeClient* esp_mqtt_client_init(esp_mqtt_client_config_t* cfg) {
     assert(cfg->credentials.client_id == nullptr && cfg->network.timeout_ms > 0);
     last_cfg_stack_size = cfg->task.stack_size;
     last_cfg_crt_bundle = cfg->broker.verification.crt_bundle_attach;
+    last_cfg_username = cfg->credentials.username ? cfg->credentials.username : "";
+    last_cfg_password = cfg->credentials.authentication.password ? cfg->credentials.authentication.password : "";
     return new ProbeClient;
 }
 static int esp_mqtt_client_register_event(ProbeClient* client, esp_mqtt_event_id_t, Callback callback, void* ctx) {
@@ -241,6 +244,18 @@ int main() {
     assert(s_bridge_state.load() == BridgeState::ResumeDue);
     assert(!mqtt_ha_ready_to_publish() && starts == 8);
     assert(mqtt_ha_ready_to_publish());
+
+    // MQTTS probe with runtime username + password forwards credentials to esp-mqtt over TLS.
+    largest_free = 64 * 1024;
+    assert(mqtt_probe_broker("mqtts://candidate:8883", "alice", "s3cr3t pass") == Result::Ok);
+    assert(last_cfg_stack_size == 8192 && last_cfg_crt_bundle == esp_crt_bundle_attach);
+    assert(last_cfg_username == "alice" && last_cfg_password == "s3cr3t pass");
+    assert(!mqtt_ha_ready_to_publish() && mqtt_ha_ready_to_publish());
+
+    // Anonymous probe passes null credential pointers (empty strings).
+    assert(mqtt_probe_broker("mqtt://candidate:1883") == Result::Ok);
+    assert(last_cfg_username.empty() && last_cfg_password.empty());
+    assert(!mqtt_ha_ready_to_publish() && mqtt_ha_ready_to_publish());
 
     // TLS handshake / cert verification error surfaces as TlsFailed.
     largest_free = 64 * 1024;

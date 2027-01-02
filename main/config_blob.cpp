@@ -57,6 +57,8 @@ static bool load_legacy(NvsStorageAdapter& cfg, ConfigBlob& out) {
     legacy.wifi_pass = CONFIG_TESLA_WIFI_PASSWORD;
     legacy.vin       = CONFIG_TESLA_VIN;
     legacy.mqtt_uri  = CONFIG_TESLA_MQTT_BROKER_URI;
+    legacy.mqtt_user = CONFIG_TESLA_MQTT_USERNAME;
+    legacy.mqtt_pass = CONFIG_TESLA_MQTT_PASSWORD;
     legacy.syslog_uri = CONFIG_TESLA_SYSLOG_SERVER;
     const auto read = [&cfg](const char* key, std::string& field) {
         std::string value;

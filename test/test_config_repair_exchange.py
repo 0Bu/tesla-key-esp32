@@ -99,12 +99,14 @@ class Exchange(unittest.TestCase):
         encoder = load('synthetic_encoder', HOST.parent / 'encode_request.py')
         config = dict(wifi_ssid='', wifi_pass='', vin='A' * 17, mqtt_uri='', syslog_uri='', ota_channel=0)
         for key, good, bad in (
-            ('mqtt_uri', ('', 'MQTTS://user:pass@broker:8883', 'broker:1', 'broker.example:8883',
+            ('mqtt_uri', ('', 'broker:1', 'broker.example:8883',
                           'mqtts://broker.example', 'mqtt://broker.example', 'mqtts://[2001:db8::1]',
-                          'mqtts://user:p%40ss@[2001:db8::1]:8883', 'xn--bcher-kva.example:1883',
-                          'u%3aser:p%2F%25@host:65535', '[::ffff:192.0.2.1]:1883',
+                          'xn--bcher-kva.example:1883',
+                          '[::ffff:192.0.2.1]:1883',
                           '[fe80::1%25eth0]:1883', '[1:2:3:4:5:6:7:8]:1', '[::]:1'),
              ('broker', 'broker:0', 'broker:65536', 'https://broker:8883', 'bad host:1',
+              'MQTTS://user:pass@broker:8883', 'mqtts://user:p%40ss@[2001:db8::1]:8883',
+              'u%3aser:p%2F%25@host:65535', 'user:pw@broker:8883',
               'mqtt://broker/path:2883', 'mqtt://broker/path', 'mqtts://broker?q', 'mqtts://broker#f',
               'broker?port:2883', 'broker#port:2883',
               'mqtts://', 'mqtts://user:pw@', 'mqtts://broker.example:',
@@ -122,10 +124,32 @@ class Exchange(unittest.TestCase):
         ):
             for value in good:
                 with self.subTest(key=key, value=value):
-                    self.assertTrue(encoder.blob({**config, key: value}))
+                    raw = encoder.blob({**config, key: value})
+                    self.assertTrue(raw)
+                    self.assertEqual(raw[4], 1)
             for value in bad:
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                     encoder.blob({**config, key: value})
+
+        # Adaptive ConfigBlob v2 with separate MQTT credentials + MQTTS enforcement.
+        for valid_auth in (
+            dict(mqtt_uri='mqtts://broker.example:8883', mqtt_user='ha', mqtt_pass='secret pass'),
+            dict(mqtt_uri='broker.example:8883', mqtt_user='ha', mqtt_pass=''),
+            dict(mqtt_uri='broker.example:1883', mqtt_user='u' * 64, mqtt_pass='p' * 128),
+        ):
+            raw = encoder.blob({**config, **valid_auth})
+            self.assertEqual(raw[4], 2)
+        for invalid_auth in (
+            dict(mqtt_uri='mqtt://broker.example:1883', mqtt_user='ha', mqtt_pass='secret'),
+            dict(mqtt_uri='MQTT://broker.example:8883', mqtt_user='ha', mqtt_pass=''),
+            dict(mqtt_uri='mqtts://broker.example:8883', mqtt_user='', mqtt_pass='secret'),
+            dict(mqtt_uri='', mqtt_user='ha', mqtt_pass=''),
+            dict(mqtt_uri='mqtts://broker.example:8883', mqtt_user='u' * 65, mqtt_pass=''),
+            dict(mqtt_uri='mqtts://broker.example:8883', mqtt_user='ha', mqtt_pass='p' * 129),
+            dict(mqtt_uri='mqtts://broker.example:8883', mqtt_user='ha\n', mqtt_pass='secret'),
+        ):
+            with self.subTest(invalid_auth=invalid_auth), self.assertRaises(ValueError):
+                encoder.blob({**config, **invalid_auth})
 
     def test_actual_exchange_boundaries(self):
         # Keep all seven V2 cases, then exercise attempted/partial/throwing/lost/terminal writes

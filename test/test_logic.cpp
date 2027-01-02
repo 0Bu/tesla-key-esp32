@@ -2586,7 +2586,7 @@ static void test_status_model() {
     in.key_present = true; in.key_fingerprint = "AB:CD:EF:01";
     in.key_created = 1750000000; in.paired = true; in.paired_at = 1750500000;
     in.wifi_connected = true; in.wifi_ssid = "HomeNet"; in.wifi_rssi = -55; in.wifi_std = "Wi-Fi 6";
-    in.mqtt_configured = true; in.mqtt_connected = true; in.mqtt_tls = true;
+    in.mqtt_configured = true; in.mqtt_connected = true; in.mqtt_tls = true; in.mqtt_auth = true;
     in.mqtt_broker = "mqtt.local:8883";
     in.syslog_configured = true; in.syslog_resolved = true; in.syslog_reachable = true;
     in.syslog_host = "syslog.lan"; in.syslog_port = 514;   // error absent → omitted
@@ -2658,6 +2658,7 @@ static void test_status_model() {
         "mqtt.configured=true\n"
         "mqtt.connected=true\n"
         "mqtt.tls=true\n"
+        "mqtt.auth=true\n"
         "mqtt.broker=\"mqtt.local:8883\"\n"
         "syslog{\n"
         "syslog.configured=true\n"
@@ -2820,6 +2821,7 @@ static void test_status_model() {
         "mqtt.configured=true\n"
         "mqtt.connected=false\n"
         "mqtt.tls=false\n"
+        "mqtt.auth=false\n"
         "mqtt.broker=\"mqtt.local:1883\"\n"
         "mqtt.error=\"connection refused\"\n"
         "syslog{\n"
@@ -2922,6 +2924,7 @@ static void test_status_model() {
         "mqtt.configured=false\n"
         "mqtt.connected=false\n"
         "mqtt.tls=false\n"
+        "mqtt.auth=false\n"
         "syslog{\n"
         "syslog.configured=false\n"
         "syslog.resolved=false\n"
@@ -3018,6 +3021,7 @@ static void test_status_model() {
         "mqtt.configured=false\n"
         "mqtt.connected=false\n"
         "mqtt.tls=false\n"
+        "mqtt.auth=false\n"
         "syslog{\n"
         "syslog.configured=false\n"
         "syslog.resolved=false\n"
@@ -3109,6 +3113,7 @@ static void test_status_model() {
         "mqtt.configured=false\n"
         "mqtt.connected=false\n"
         "mqtt.tls=false\n"
+        "mqtt.auth=false\n"
         "syslog{\n"
         "syslog.configured=false\n"
         "syslog.resolved=false\n"
@@ -6978,8 +6983,8 @@ static void test_mqtt_uri() {
     CHECK(tk::mqtt_trim("  host:1883 \r\n") == "host:1883");
     CHECK(tk::mqtt_trim("   ").empty());
 
-    // Plausibility: empty DISABLES and is fine; everything else needs host:port.
-    // Only case-insensitive mqtt:// and mqtts:// schemes are tolerated.
+    // Plausibility: empty DISABLES and is fine; everything else needs host:port (or explicit
+    // mqtt:// / mqtts://). Embedded userinfo ("user:pass@") is rejected on new saves.
     CHECK(tk::mqtt_broker_is_plausible(""));
     CHECK(tk::mqtt_broker_is_plausible("192.168.1.5:1883"));
     CHECK(tk::mqtt_broker_is_plausible("mqtt://broker.example:1883"));
@@ -6987,19 +6992,19 @@ static void test_mqtt_uri() {
     CHECK(tk::mqtt_broker_is_plausible("mqtts://broker.example:8883"));
     CHECK(tk::mqtt_broker_is_plausible("MQTTS://broker.example:8883"));
     CHECK(tk::mqtt_broker_is_plausible("mqtts://broker.example"));
-    CHECK(tk::mqtt_broker_is_plausible("MQTTS://User:Pass@Broker.Example"));
     CHECK(tk::mqtt_broker_is_plausible("mqtt://broker.example"));
     CHECK(tk::mqtt_broker_is_plausible("mqtts://[2001:db8::1]"));
     CHECK(tk::mqtt_broker_is_plausible("mqtt://[2001:db8::1]"));
     CHECK(tk::mqtt_broker_is_plausible("broker.example:8883"));
     CHECK(tk::mqtt_broker_is_plausible("[2001:db8::1]:8883"));
-    CHECK(tk::mqtt_broker_is_plausible("user:pw@broker.example:1883"));
-    for (const char* value : {"mqtts://user:p%40ss@[2001:db8::1]:8883", "xn--bcher-kva.example:1883",
-                              "u%3aser:p%2F%25@host:65535", "[::ffff:192.0.2.1]:1883",
+    for (const char* value : {"xn--bcher-kva.example:1883",
+                              "[::ffff:192.0.2.1]:1883",
                               "[fe80::1%25eth0]:1883", "[1:2:3:4:5:6:7:8]:1", "[::]:1"}) {
         CHECK(tk::mqtt_broker_is_plausible(value));
     }
-    for (const char* value : {"mqtt://broker/path:2883", "mqtt://broker/path", "mqtts://broker?q",
+    for (const char* value : {"MQTTS://User:Pass@Broker.Example", "user:pw@broker.example:1883",
+                              "mqtts://user:p%40ss@[2001:db8::1]:8883", "u%3aser:p%2F%25@host:65535",
+                              "mqtt://broker/path:2883", "mqtt://broker/path", "mqtts://broker?q",
                               "mqtts://broker#f", "broker?port:2883",
                               "broker#port:2883", "user:pw@:1883", "user@@host:1883",
                               "mqtts://", "mqtts://user:pw@", "mqtts://broker.example:",
@@ -7013,6 +7018,44 @@ static void test_mqtt_uri() {
                               "host_name:1", "bücher.example:1", "u|ser:pass@broker:1"}) {
         CHECK(!tk::mqtt_broker_is_plausible(value));
     }
+
+    // Separate username/password validation + MQTTS enforcement.
+    using MCE = tk::MqttConfigError;
+    CHECK(tk::mqtt_validate_config("", "", "") == MCE::None);
+    CHECK(tk::mqtt_validate_config("", "ha", "") == MCE::CredentialsWithoutBroker);
+    CHECK(tk::mqtt_validate_config("", "", "secret") == MCE::CredentialsWithoutBroker);
+    CHECK(tk::mqtt_validate_config("192.0.2.5:1883", "", "") == MCE::None);
+    CHECK(tk::mqtt_validate_config("mqtt://192.0.2.5:1883", "", "") == MCE::None);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example:8883", "ha", "s3cr3t pass") == MCE::None);
+    CHECK(tk::mqtt_validate_config("broker.example:8883", "ha", "secret") == MCE::None);
+    CHECK(tk::mqtt_validate_config("broker.example:1883", "ha", "secret") == MCE::None);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example", "token_only", "") == MCE::None);
+    CHECK(tk::mqtt_validate_config("broker.example:8883", std::string(64, 'u'), std::string(128, 'p')) == MCE::None);
+    CHECK(tk::mqtt_validate_config("mqtt://broker.example:1883", "ha", "secret") == MCE::AuthRequiresTls);
+    CHECK(tk::mqtt_validate_config("MQTT://broker.example:8883", "ha", "") == MCE::AuthRequiresTls);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example:8883", "", "secret") == MCE::PasswordWithoutUsername);
+    CHECK(tk::mqtt_validate_config("mqtts://user:pass@broker.example:8883", "", "") == MCE::EmbeddedCredentialsNotAllowed);
+    CHECK(tk::mqtt_validate_config("user:pass@broker.example:8883", "", "") == MCE::EmbeddedCredentialsNotAllowed);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example:8883", std::string(65, 'u'), "") == MCE::UsernameTooLong);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example:8883", "ha", std::string(129, 'p')) == MCE::PasswordTooLong);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example:8883", "ha\nbad", "ok") == MCE::InvalidCredentialChars);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example:8883", "ha", std::string("a\0b", 3)) == MCE::InvalidCredentialChars);
+    CHECK(tk::mqtt_validate_config("mqtts://broker.example:8883", "ha", "del\x7f") == MCE::InvalidCredentialChars);
+    CHECK(tk::mqtt_validate_config("not-a-broker", "ha", "secret") == MCE::InvalidBroker);
+
+    // Runtime/boot policy: preserves legacy stored mqtts:// / schemeless userinfo URIs across OTA,
+    // while failing closed on plaintext mqtt:// with any credentials or password-without-username.
+    CHECK(tk::mqtt_uri_has_userinfo("mqtts://user:pass@broker.example:8883"));
+    CHECK(tk::mqtt_uri_has_userinfo("user:pass@broker.example:8883"));
+    CHECK(!tk::mqtt_uri_has_userinfo("mqtts://broker.example:8883"));
+    CHECK(!tk::mqtt_uri_has_userinfo("mqtt://broker.example/path@ignored"));
+    CHECK(tk::mqtt_validate_runtime_config("", "", "") == MCE::None);
+    CHECK(tk::mqtt_validate_runtime_config("mqtts://user:pass@broker.example:8883", "", "") == MCE::None);
+    CHECK(tk::mqtt_validate_runtime_config("user:pass@broker.example:8883", "", "") == MCE::None);
+    CHECK(tk::mqtt_validate_runtime_config("mqtt://user:pass@broker.example:1883", "", "") == MCE::AuthRequiresTls);
+    CHECK(tk::mqtt_validate_runtime_config("mqtt://broker.example:1883", "ha", "secret") == MCE::AuthRequiresTls);
+    CHECK(tk::mqtt_validate_runtime_config("mqtts://broker.example:8883", "", "secret") == MCE::PasswordWithoutUsername);
+    CHECK(tk::mqtt_validate_runtime_config("mqtts://broker.example:8883", "ha", "secret") == MCE::None);
     CHECK(!tk::mqtt_broker_is_plausible("ws://broker.example:1883"));
     CHECK(!tk::mqtt_broker_is_plausible("wss://broker.example:8883"));
     CHECK(!tk::mqtt_broker_is_plausible("http://broker.example:1883"));
@@ -8471,7 +8514,7 @@ static void test_captive() {
 static void test_service_target_limits() {
     CHECK(tk::kServiceTargetInputMaxBytes == 64);
     CHECK(tk::kServiceTargetPreserveMaxBytes == 120);
-    CHECK(tk::kConfigBlobEncodedMax == 473 && tk::kConfigBlobCapBytes == 512);
+    CHECK(tk::kConfigBlobEncodedMax == 669 && tk::kConfigBlobCapBytes == 768);
     for (size_t size : {63u,64u,65u,119u,120u,121u}) {
         const std::string mqtt=std::string(size-5,'h')+":1883";
         const std::string syslog=std::string(size-4,'h')+":514";
@@ -8648,17 +8691,61 @@ static void test_config_store() {
     CHECK(!leg_out.has_ota);
     CHECK(leg_out.ota_channel == 0);
 
-    // Future version (version=2) is rejected by this build:
-    tk::ConfigBlobBuffer v2_syn{};
-    memcpy(v2_syn.data(), dev_buf.data(), dev_sz - 4);
-    v2_syn[4] = 2; // future version 2
-    const uint32_t v2_crc = tk::config_crc32(v2_syn.data(), dev_sz - 4);
-    v2_syn[dev_sz - 4] = static_cast<uint8_t>(v2_crc & 0xFF);
-    v2_syn[dev_sz - 3] = static_cast<uint8_t>((v2_crc >> 8) & 0xFF);
-    v2_syn[dev_sz - 2] = static_cast<uint8_t>((v2_crc >> 16) & 0xFF);
-    v2_syn[dev_sz - 1] = static_cast<uint8_t>((v2_crc >> 24) & 0xFF);
-    tk::ConfigBlob v2_out;
-    CHECK(!tk::config_blob_decode(v2_syn.data(), dev_sz, v2_out));
+    // Adaptive v2 encoding when runtime MQTT credentials are set (v1 when both empty).
+    {
+        tk::ConfigBlob v2_src = dev_src;
+        v2_src.mqtt_uri = "mqtts://broker.example:8883";
+        v2_src.mqtt_user = "ha_user";
+        v2_src.mqtt_pass = "super secret pass";
+        tk::ConfigBlobBuffer v2_buf{};
+        const size_t v2_sz = tk::config_blob_encode(v2_src, v2_buf.data(), v2_buf.size());
+        CHECK(v2_sz > 0 && v2_sz <= tk::kConfigBlobEncodedMax);
+        CHECK(v2_buf[4] == 2);
+        tk::ConfigBlob v2_out;
+        CHECK(tk::config_blob_decode(v2_buf.data(), v2_sz, v2_out));
+        CHECK(v2_out.mqtt_uri == v2_src.mqtt_uri);
+        CHECK(v2_out.mqtt_user == v2_src.mqtt_user);
+        CHECK(v2_out.mqtt_pass == v2_src.mqtt_pass);
+        CHECK(v2_out.has_ota && v2_out.ota_channel == 1);
+
+        // Clearing credentials reverts to a downgrade-compatible v1 blob.
+        v2_src.mqtt_user.clear();
+        v2_src.mqtt_pass.clear();
+        const size_t back_v1_sz = tk::config_blob_encode(v2_src, v2_buf.data(), v2_buf.size());
+        CHECK(back_v1_sz > 0 && v2_buf[4] == 1);
+
+        // Oversized MQTT username or password is refused without truncation.
+        tk::ConfigBlob over_user = v2_src;
+        over_user.mqtt_user.assign(tk::kConfigMaxMqttUserLen + 1, 'u');
+        CHECK(tk::config_blob_encode(over_user, v2_buf.data(), v2_buf.size()) == 0);
+        tk::ConfigBlob over_pass = v2_src;
+        over_pass.mqtt_pass.assign(tk::kConfigMaxMqttPassLen + 1, 'p');
+        CHECK(tk::config_blob_encode(over_pass, v2_buf.data(), v2_buf.size()) == 0);
+
+        // Truncated v2 blob (v1 body stamped with version=2 + valid CRC) is rejected.
+        tk::ConfigBlobBuffer trunc_v2{};
+        memcpy(trunc_v2.data(), dev_buf.data(), dev_sz - 4);
+        trunc_v2[4] = 2;
+        const uint32_t trunc_crc = tk::config_crc32(trunc_v2.data(), dev_sz - 4);
+        trunc_v2[dev_sz - 4] = static_cast<uint8_t>(trunc_crc & 0xFF);
+        trunc_v2[dev_sz - 3] = static_cast<uint8_t>((trunc_crc >> 8) & 0xFF);
+        trunc_v2[dev_sz - 2] = static_cast<uint8_t>((trunc_crc >> 16) & 0xFF);
+        trunc_v2[dev_sz - 1] = static_cast<uint8_t>((trunc_crc >> 24) & 0xFF);
+        tk::ConfigBlob trunc_out;
+        CHECK(!tk::config_blob_decode(trunc_v2.data(), dev_sz, trunc_out));
+
+        // Future version (version=3) is rejected by this build:
+        tk::ConfigBlobBuffer v3_syn{};
+        memcpy(v3_syn.data(), dev_buf.data(), dev_sz - 4);
+        v3_syn[4] = static_cast<uint8_t>(tk::kConfigBlobVersion + 1);
+        const uint32_t v3_crc = tk::config_crc32(v3_syn.data(), dev_sz - 4);
+        v3_syn[dev_sz - 4] = static_cast<uint8_t>(v3_crc & 0xFF);
+        v3_syn[dev_sz - 3] = static_cast<uint8_t>((v3_crc >> 8) & 0xFF);
+        v3_syn[dev_sz - 2] = static_cast<uint8_t>((v3_crc >> 16) & 0xFF);
+        v3_syn[dev_sz - 1] = static_cast<uint8_t>((v3_crc >> 24) & 0xFF);
+        tk::ConfigBlob v3_out;
+        CHECK(!tk::config_blob_decode(v3_syn.data(), dev_sz, v3_out));
+    }
 
     // Recovery-setup commit: fresh credentials retire the whole previous one-shot rollback state
     // (armed bit, backup pair and the last verdict), and leave every unrelated field alone.

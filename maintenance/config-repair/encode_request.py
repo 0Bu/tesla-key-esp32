@@ -13,6 +13,7 @@ import sys
 import zlib
 
 FIELDS={'wifi_ssid','wifi_pass','vin','mqtt_uri','syslog_uri','ota_channel'}
+OPTIONAL_FIELDS={'mqtt_user','mqtt_pass'}
 
 
 def private_read(path: Path, cap: int) -> bytes:
@@ -68,11 +69,8 @@ def service_target(value, *, mqtt):
         if not mqtt or scheme.lower() not in (b'mqtt', b'mqtts'):
             raise ValueError('invalid service scheme')
     if mqtt:
-        if any(c in authority for c in b'/?#') or authority.count(b'@') > 1:
+        if any(c in authority for c in b'/?#@'):
             raise ValueError('invalid MQTT authority')
-        userinfo, _, authority = authority.rpartition(b'@')
-        if re.search(rb"[^a-zA-Z0-9._!~*'();:&=+$,%\-]|%(?:00|(?![0-9a-fA-F]{2}))", userinfo):
-            raise ValueError('invalid MQTT credentials')
         if not authority:
             raise ValueError('invalid service host or port')
         if authority.startswith(b'['):
@@ -118,7 +116,8 @@ def service_target(value, *, mqtt):
 
 
 def blob(config):
-    if type(config) is not dict or set(config)!=FIELDS:raise ValueError('complete exact configuration required')
+    if type(config) is not dict or not FIELDS.issubset(config) or not set(config).issubset(FIELDS | OPTIONAL_FIELDS):
+        raise ValueError('complete exact configuration required')
     ssid=text(config['wifi_ssid'],32);password=text(config['wifi_pass'],64)
     if not ssid and password:raise ValueError('unconfigured WiFi must have empty password')
     if password and not (8<=len(password)<=63 or len(password)==64 and
@@ -126,15 +125,29 @@ def blob(config):
         raise ValueError('invalid WiFi password form')
     if type(config['ota_channel']) is not int or config['ota_channel'] not in (0,1):
         raise ValueError('explicit release/dev channel required')
+    mqtt_uri = service_target(config['mqtt_uri'], mqtt=True)
+    mqtt_user = text(config.get('mqtt_user', ''), 64)
+    mqtt_pass = text(config.get('mqtt_pass', ''), 128)
+    has_auth = bool(mqtt_user or mqtt_pass)
+    if not mqtt_uri and has_auth:
+        raise ValueError('MQTT credentials require a broker')
+    if mqtt_pass and not mqtt_user:
+        raise ValueError('MQTT password requires a username')
+    if has_auth and mqtt_uri.lower().startswith(b'mqtt://'):
+        raise ValueError('MQTT authentication requires TLS (mqtts://)')
     def field(raw):return struct.pack('<H',len(raw))+raw
-    # Mirror of existing TKC1/v1 codec: no new format, trial backups or legacy authority.
-    raw=b'TKC1\x01'+field(ssid)+field(password)+field(b'')+field(b'')
+    # Mirror of adaptive TKC1 v1/v2 codec: v1 when mqtt_user & mqtt_pass are empty, v2 otherwise.
+    version = b'\x02' if has_auth else b'\x01'
+    raw=b'TKC1'+version+field(ssid)+field(password)+field(b'')+field(b'')
     raw+=bytes([4|(8 if config['ota_channel'] else 0)])
     raw += field(vin(config['vin']))
-    raw += field(service_target(config['mqtt_uri'], mqtt=True))
+    raw += field(mqtt_uri)
     raw += field(service_target(config['syslog_uri'], mqtt=False))
+    if has_auth:
+        raw += field(mqtt_user)
+        raw += field(mqtt_pass)
     raw+=struct.pack('<I',zlib.crc32(raw)&0xffffffff)
-    if len(raw)>512:raise ValueError('replacement exceeds existing codec buffer')
+    if len(raw)>768:raise ValueError('replacement exceeds existing codec buffer')
     return raw
 
 
