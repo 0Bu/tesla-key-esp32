@@ -130,14 +130,17 @@ svg{display:block}
 .rows{padding:0; gap:0; overflow:hidden; width:100%}
 .row{display:flex; align-items:center; gap:10px; min-height:62px; padding-right:8px}
 .row+.row{border-top:1px solid var(--border)}
-.ri{flex:none; width:48px; align-self:stretch; background:var(--soft); color:var(--muted); display:grid; place-items:center}
-.ri svg{width:24px; height:24px; stroke-width:1.75}
-.rb{flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; padding:9px 0; font-size:14px;
-  line-height:1.4; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+.ri{flex:none; width:58px; align-self:stretch; background:var(--soft); color:var(--muted); display:grid; place-items:center;
+  container-type:size}
+.ri svg{width:30px; height:30px; width:clamp(24px,40cqh,34px); height:clamp(24px,40cqh,34px); stroke-width:1.65}
+.rb{flex:1; min-width:0; display:flex; flex-direction:column; justify-content:center; gap:2px; padding:11px 0; font-size:14px;
+  line-height:1.38; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
 .rl{font-weight:650}
-.rd{display:flex; flex-wrap:wrap; align-items:baseline; gap:1px 12px}
+.rd{display:flex; flex-direction:column; align-items:flex-start; gap:2px}
 .rs,.rbar{color:var(--muted)}
+.rs.ok,.rbar.ok{color:var(--ok-text)}
 .rs.warn,.rbar.warn{color:var(--warn-text)}
+.rs.err,.rbar.err{color:var(--accent-text)}
 .rv:empty,.rs:empty,.rbar:empty{display:none}
 .row-actions{display:flex; flex:none}
 .rbar{flex:none; width:44px; display:grid; place-items:center}
@@ -162,11 +165,8 @@ svg{display:block}
 .row-fw .otabar{position:absolute; bottom:0; left:0; right:0; height:3px; border-radius:0}
 .ver-btn{background:none; border:0; padding:2px 4px; margin:-2px -4px; align-self:flex-start; max-width:calc(100% + 8px);
   text-align:left; border-radius:6px; -webkit-tap-highlight-color:transparent}
-.ver-btn .rs{text-decoration:underline; text-underline-offset:3px}
 .ver-btn:hover{background:var(--soft)}
-.ver-btn:hover .rs{color:var(--fg)}
 .ver-btn:disabled,.ver-btn.disabled{cursor:default; pointer-events:none}
-.ver-btn:disabled .rs,.ver-btn.disabled .rs{text-decoration:none}
 .ib.avail{color:var(--ok-text); background:color-mix(in srgb,var(--ok) 12%,var(--soft))}
 .ib.avail:hover{background:color-mix(in srgb,var(--ok) 20%,var(--soft))}
 .chan-options{display:flex; flex-direction:column; gap:10px}

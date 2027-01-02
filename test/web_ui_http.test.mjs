@@ -4192,13 +4192,14 @@ test("render handles omitted eth.full_duplex, resolving syslog host:port, and in
   assert.doesNotMatch(element("wifiVal").innerHTML, /duplex/);
   assert.equal(element("syslogVal").innerHTML, "syslog.example:1514");
   assert.equal(element("syslogSt").innerHTML, "Resolving…");
+  assert.equal(element("syslogSt").className, "rs warn");
 
   context.render({
     syslog: { configured: true, resolved: true, reachable: true, host: "syslog.example", port: 514 }
   });
   assert.equal(element("syslogVal").innerHTML, "syslog.example:514");
   assert.equal(element("syslogSt").innerHTML, "Sending · UDP");
-  assert.equal(element("syslogSt").className, "rs");
+  assert.equal(element("syslogSt").className, "rs ok");
 
   context.render({
     syslog: { configured: true, resolved: true, reachable: false, host: "syslog.example", port: 514 }
@@ -4212,6 +4213,7 @@ test("render handles omitted eth.full_duplex, resolving syslog host:port, and in
     syslog: { configured: false, error: "invalid server configuration" }
   });
   assert.equal(element("syslogSt").innerHTML, "Error · invalid server configuration");
+  assert.equal(element("syslogSt").className, "rs err");
 });
 
 test("[#516 #1] feed waitReboot binds success to new boot, exact offered build, and confirmed verification", async () => {
@@ -4998,4 +5000,84 @@ test("failed startup progress diagnostics retain the lock across a failed full p
   assert.equal(element("fwCheckBtn").disabled, false);
   assert.equal(element("mqttBtn").disabled, false);
   assert.match(element("hicon").innerHTML, /Wake the car/);
+});
+
+test("settings rows stack status on the third line, scale row icons, omit channel underline, and color-code ok/warn/err tones", () => {
+  const css = fs.readFileSync(new URL("../main/www/style.css", import.meta.url), "utf8");
+  assert.match(css, /\.rd\{[^}]*flex-direction:column/);
+  assert.match(css, /\.ri\{[^}]*container-type:size/);
+  assert.match(css, /\.ri svg\{[^}]*clamp\(/);
+  assert.match(css, /\.rs\.ok,\.rbar\.ok\{color:var\(--ok-text\)\}/);
+  assert.match(css, /\.rs\.warn,\.rbar\.warn\{color:var\(--warn-text\)\}/);
+  assert.match(css, /\.rs\.err,\.rbar\.err\{color:var\(--accent-text\)\}/);
+  assert.doesNotMatch(css, /\.ver-btn\s+\.rs\{[^}]*text-decoration:underline/);
+
+  const { context, element } = loadUi();
+  // Healthy baseline: green (ok) across all active rows
+  context.render({
+    vin: "5YJ3E1EA1JF000001",
+    paired: true,
+    paired_at: 1782172800,
+    key_present: true,
+    key_fingerprint: "00:11:22:33",
+    key_created: 1782172800,
+    eth: { link: true, speed: 100, full_duplex: true },
+    ble: { connected: true, addr: "02:00:00:00:00:01", rssi: -64 },
+    link: "awake",
+    mqtt: { configured: true, connected: true, broker: "192.0.2.20:1883" },
+    syslog: { configured: true, resolved: true, reachable: true, host: "192.0.2.30", port: 514 },
+    version: "1.6.18",
+    ota: { channel: "release" }
+  });
+  assert.equal(element("vehSub").className, "rs ok");
+  assert.equal(element("keySub").className, "rs ok");
+  assert.equal(element("wifiSt").className, "rs ok");
+  assert.equal(element("bleSt").className, "rs ok");
+  assert.equal(element("bleBars").className, "rbar ok");
+  assert.equal(element("mqttSt").className, "rs ok");
+  assert.equal(element("syslogSt").className, "rs ok");
+  assert.equal(element("fwSub").className, "rs ok");
+
+  // Warnings (orange): weak 0-bar BLE (-91 dBm), dev channel, half-duplex Ethernet, reauth, unreachable syslog
+  context.render({
+    vin: "5YJ3E1EA1JF000001",
+    paired: true,
+    paired_at: 1782172800,
+    reauth: true,
+    key_present: true,
+    key_fingerprint: "00:11:22:33",
+    eth: { link: true, speed: 100, full_duplex: false },
+    ble: { connected: true, addr: "02:00:00:00:00:01", rssi: -91 },
+    link: "asleep",
+    mqtt: { configured: false },
+    syslog: { configured: true, resolved: true, reachable: false, host: "192.0.2.30", port: 514 },
+    version: "1.6.18-dev.13",
+    ota: { channel: "dev" }
+  });
+  assert.equal(element("vehSub").className, "rs warn");
+  assert.equal(element("keySub").className, "rs warn");
+  assert.equal(element("wifiSt").className, "rs warn");
+  assert.equal(element("bleSt").className, "rs warn");
+  assert.equal(element("bleBars").className, "rbar warn");
+  assert.equal(element("mqttSt").className, "rs");
+  assert.equal(element("syslogSt").className, "rs warn");
+  assert.equal(element("fwSub").className, "rs warn");
+
+  // Errors (red): missing key, network reconnecting, BLE disconnected, MQTT disconnected, Syslog error
+  context.render({
+    vin: "5YJ3E1EA1JF000001",
+    paired: false,
+    key_present: false,
+    wifi: {},
+    ble: { connected: false },
+    mqtt: { configured: true, connected: false, broker: "192.0.2.20:1883", error: "connection refused" },
+    syslog: { configured: true, error: "DNS lookup failed", host: "192.0.2.30", port: 514 },
+    version: "1.6.18",
+    ota: { channel: "release" }
+  });
+  assert.equal(element("keySub").className, "rs err");
+  assert.equal(element("wifiSt").className, "rs err");
+  assert.equal(element("bleSt").className, "rs err");
+  assert.equal(element("mqttSt").className, "rs err");
+  assert.equal(element("syslogSt").className, "rs err");
 });
