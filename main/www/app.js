@@ -889,7 +889,7 @@ function chargeFailMsg(reason,isCharging){
 /* ---------- sheets (replace prompt()/confirm()) ----------
    askText → Promise<string|null>, askConfirm → Promise<boolean>. One sheet at a time; opening
    another settles the first as cancelled. */
-var askResolve=null, askCancelValue=null, askReturnFocus=null, askHintFn=null, askValidateFn=null, askAuthMode=false;
+var askResolve=null, askCancelValue=null, askReturnFocus=null, askHintFn=null, askValidateFn=null, askAuthMode=false, askAuthVisibleFn=null;
 // Make the background inert while a modal is open.
 function isOpen(id){
   var m=$(id);
@@ -907,10 +907,32 @@ function syncModal(){
   var om=$("otaModal"); if(om) om.inert=isOpen('askModal') || chanOpen;
   var cm=$("chanModal"); if(cm) cm.inert=isOpen('askModal');
 }
+function askSyncAuthFields(){
+  var uf=$("askAuthUserField"), pf=$("askAuthPassField");
+  if(!askAuthMode){
+    if(uf&&uf.classList) uf.classList.add('hide');
+    if(pf&&pf.classList) pf.classList.add('hide');
+    return false;
+  }
+  var inp=$("askInput");
+  var show=!askAuthVisibleFn || !!askAuthVisibleFn(inp?inp.value:'');
+  if(uf&&uf.classList) uf.classList.toggle('hide',!show);
+  if(pf&&pf.classList) pf.classList.toggle('hide',!show);
+  if(!show){
+    var uInp=$("askAuthUser"), pInp=$("askAuthPass");
+    var uh=$("askAuthUserHint"), ph=$("askAuthPassHint");
+    if(uInp) uInp.value='';
+    if(pInp) pInp.value='';
+    if(uh) uh.textContent='';
+    if(ph) ph.textContent='';
+  }
+  return show;
+}
 function askValidate(){
   var inp=$("askInput"), ok=$("askOk"), err=$("askErr");
-  var uInp=askAuthMode?$("askAuthUser"):null, pInp=askAuthMode?$("askAuthPass"):null;
-  askPaintHint();
+  var showAuth=askSyncAuthFields();
+  var uInp=showAuth?$("askAuthUser"):null, pInp=showAuth?$("askAuthPass"):null;
+  askPaintHint(showAuth);
   if(!inp) return true;
   var msg=(askValidateFn&&typeof askValidateFn==='function')
     ?(askAuthMode?askValidateFn(inp.value||'', uInp?uInp.value:'', pInp?pInp.value:''):askValidateFn(inp.value||''))
@@ -933,6 +955,7 @@ function askOpen(o,cancelValue){
   askCancelValue=cancelValue;
   var text=!!o.input;
   askAuthMode=!!(text&&o.authFields);
+  askAuthVisibleFn=(askAuthMode&&typeof o.authFields==='function')?o.authFields:null;
   $("askTitle").textContent=o.title||'';
   var ic=$("askIcon"); if(ic&&ic.classList) ic.classList.toggle('hide',!o.destructive||text);
   var p=$("askText"); if(p){ p.textContent=o.text||''; if(p.classList) p.classList.toggle('hide',!o.text); }
@@ -980,13 +1003,14 @@ function askOpen(o,cancelValue){
   }
   return new Promise(function(resolve){ askResolve=resolve; });
 }
-function askPaintHint(){
+function askPaintHint(showAuth){
   var h=$("askHint"), inp=$("askInput");
-  var uInp=askAuthMode?$("askAuthUser"):null, pInp=askAuthMode?$("askAuthPass"):null;
+  var authOn=(typeof showAuth==='boolean')?showAuth:askAuthMode;
+  var uInp=authOn?$("askAuthUser"):null, pInp=authOn?$("askAuthPass"):null;
   if(h) h.textContent=(askHintFn&&inp)
     ?(askAuthMode?askHintFn(inp.value||'', uInp?uInp.value:'', pInp?pInp.value:''):askHintFn(inp.value||''))
     :'';
-  if(askAuthMode){
+  if(authOn){
     var uh=$("askAuthUserHint"), ph=$("askAuthPassHint");
     if(uh) uh.textContent=(uInp&&uInp.value)?(utf8Len(uInp.value)+' / 64'):'';
     if(ph) ph.textContent=(pInp&&pInp.value)?(utf8Len(pInp.value)+' / 128'):'';
@@ -997,6 +1021,7 @@ function askClose(value){
   syncModal();
   askValidateFn=null;
   askAuthMode=false;
+  askAuthVisibleFn=null;
   var err=$("askErr"), inp=$("askInput"), ok=$("askOk");
   var uf=$("askAuthUserField"), pf=$("askAuthPassField");
   var uInp=$("askAuthUser"), pInp=$("askAuthPass");
@@ -1161,21 +1186,28 @@ function editVin(){
     });
   });
 }
+function mqttBrokerUsesTls(x){
+  var v=trimServiceTarget(x);
+  if(!v) return false;
+  var s=v.indexOf('://');
+  if(s>=0) return v.slice(0,s).toLowerCase()==='mqtts';
+  var colon=v.lastIndexOf(':');
+  if(colon<=0) return false;
+  if(v[0]==='['){ if(v.indexOf(']')!==colon-1) return false; }
+  else if(v.indexOf(':')!==colon) return false;
+  var port=v.slice(colon+1);
+  return port==='8883'||port==='08883';
+}
 function editMqtt(){
   if(isOtaBusy() || cfgGuardBusy()) return Promise.resolve();
   var mq=state&&state.mqtt;
-  var cur=(mq&&mq.broker)?((mq.tls?'mqtts://':(/:8883$/.test(mq.broker)?'mqtt://':''))+mq.broker):'';
+  var cur=(mq&&mq.broker)?((mq.tls?'mqtts://':(/:0?8883$/.test(mq.broker)?'mqtt://':''))+mq.broker):'';
   var hadAuth=!!(mq&&mq.auth);
   return askText({
-    title:'MQTT broker', label:'Broker (IP:PORT or URI)', value:cur, placeholder:'broker.example:8883', mono:true, authFields:true,
-    hint:function(x,u,p){
-      var v=trimServiceTarget(x);
-      var hasAuth=!!(u||p);
-      if(!v) return 'Empty disables MQTT';
-      var s=v.indexOf('://'), sch=s>=0?v.slice(0,s).toLowerCase():'';
-      if(hasAuth && s>=0 && sch==='mqtt') return 'TLS required with auth (use mqtts://)';
-      var tls=s>=0 ? sch==='mqtts' : (hasAuth || /(?:^|\]|[^:]):0*8883$/.test(v));
-      return tls ? (hasAuth ? 'TLS (mqtts://) · auth' : 'TLS (mqtts://)') : 'Plaintext (mqtt://) · :8883 or mqtts:// for TLS';
+    title:'MQTT broker', label:'Host:Port', value:cur, placeholder:'broker.example:8883', mono:true,
+    authFields:mqttBrokerUsesTls,
+    hint:function(x){
+      return trimServiceTarget(x)?'':'Empty disables MQTT';
     },
     validate:function(x,u,p){
       var v=trimServiceTarget(x);
@@ -1213,9 +1245,6 @@ function editMqtt(){
       if(hasAuth && hasScheme && sch==='mqtt') return 'MQTT authentication requires TLS (mqtts://)';
       return null;
     },
-    note:hadAuth
-      ? 'Credentials are saved (hidden). Re-enter username and password to keep auth, or leave both empty for anonymous.'
-      : 'For Home Assistant. Username/password authentication requires TLS (mqtts://).',
     okLabel:'Save & connect'
   }).then(function(res){
     if(res==null) return;
