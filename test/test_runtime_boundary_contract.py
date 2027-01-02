@@ -282,6 +282,7 @@ EXPECTED_CALLBACKS = {
     "scan_timeout_cb",
     "form_get",
     "save_post",
+    "improv_sta_event_handler",
     "wifi_event_handler",
     "eth_event_handler",
     "mqtt_event_handler",
@@ -314,6 +315,7 @@ CONTAINED = {
     "on_reset_cb",
     "scan_timeout_cb",
     "form_get",
+    "improv_sta_event_handler",
     "wifi_event_handler",
     "eth_event_handler",
     "save_post",
@@ -787,6 +789,7 @@ F135_CALLBACK_CONTEXTS = {
     "subscribe_write_cb": "NimbleHost", "mtu_exchange_cb": "NimbleHost",
     "scan_timeout_cb": "BleScanTimer",
     "form_get": "CaptiveHttp", "save_post": "CaptiveHttp",
+    "improv_sta_event_handler": "WifiEvent",
     "wifi_event_handler": "WifiEvent", "eth_event_handler": "EthEvent",
     "mqtt_event_handler": "MqttEvent", "on_mqtt_probe": "MqttProbeEvent",
     "sntp_sync_time": "SntpSync", "handle_all": "Httpd", "app_main": "Main",
@@ -3959,7 +3962,9 @@ def require_explicit_idf_boot_error_contract(main_source: str, net_source: str,
     # host-tested policy (logic/setup_portal.hpp) and never restarts the device itself.
     terminal = " ".join(function_body_in(provisioning_source, "provisioning_run").split())
     if "portal_open(config_store, /*keep_station=*/false);" not in terminal or \
-            "while (true) { tk::StackWatchScope f135_portal_wait_exit(tk::StackWatch::Main); vTaskDelay(pdMS_TO_TICKS(1000)); }" not in terminal:
+            "while (true) { tk::StackWatchScope f135_portal_wait_exit(tk::StackWatch::Main);" not in terminal or \
+            "improv_poll_once(*improv, config_store);" not in terminal or \
+            "return" in scrub_cpp(function_body_in(provisioning_source, "provisioning_run")):
         raise AssertionError("first-time setup portal must stay terminal")
     retry = function_body_in(provisioning_source, "provisioning_run_with_retry")
     for token in ("const bool retry_station = tk::net_wifi_station_started();",

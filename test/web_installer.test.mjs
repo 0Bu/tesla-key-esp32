@@ -36,6 +36,10 @@ import {
   validateManifest
 } from "../docs/web-installer.mjs";
 import { CHIP_DEFINITIONS, WebSerialTransport } from "../docs/esp-serial-flasher.mjs";
+import {
+  IMPROV_ERROR, IMPROV_PACKET_TYPE, IMPROV_RPC, IMPROV_STATE,
+  decodeImprovRpcResult, encodeImprovPacket, encodeImprovRpcResult
+} from "../docs/improv-serial.mjs";
 
 const digest = (data) => createHash("sha256").update(data).digest("hex");
 const CHIPS = ["ESP32", "ESP32-S3", "ESP32-C3", "ESP32-C6"];
@@ -2464,7 +2468,10 @@ test("the installer's flash layout mirrors partitions.csv", () => {
 test("the published page shows one always visible log above the after-flashing card", () => {
   const html = fs.readFileSync(new URL("../docs/index.html", import.meta.url), "utf8");
   for (const id of ["web-installer", "connect-button", "disconnect-button", "reset-button", "flash-button",
-    "clean-flash-button", "serial-monitor-output", "serial-monitor-live", "firmware-version-value", "firmware-meta",
+    "clean-flash-button", "wifi-setup-modal", "wifi-modal-backdrop", "wifi-status-pill",
+    "wifi-scan-button", "wifi-skip-button", "wifi-setup-form", "wifi-ssid-select",
+    "wifi-ssid-input", "wifi-password-input", "wifi-password-toggle", "wifi-feedback", "wifi-connect-button",
+    "serial-monitor-output", "serial-monitor-live", "firmware-version-value", "firmware-meta",
     "firmware-channel-value", "firmware-source-link", "after-title"]) {
     assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1, id);
   }
@@ -2476,6 +2483,9 @@ test("the published page shows one always visible log above the after-flashing c
     assert.doesNotMatch(tag, /\shidden\b/, id);
   }
   assert.match(html, /<button[^>]*id="disconnect-button"[^>]*hidden disabled>/);
+  assert.match(html, /<div[^>]*id="wifi-setup-modal"[^>]*role="dialog"[^>]*aria-modal="true"[^>]*hidden>/);
+  assert.doesNotMatch(html, /id="wifi-button"|id="wifi-change-button"|id="wifi-connected-view"|wifi-steps|Change Wi-Fi/,
+    "single-step initial Clean-flash setup only");
   assert.match(html, /id="connect-button"[^>]*title="Restarts the board to check its chip, layout and firmware"/);
   assert.match(html, /href="https:\/\/github\.com\/0Bu\/tesla-key-esp32\/blob\/main\/docs\/USER_GUIDE\.md#updates-and-recovery"[^>]*>USB help<\/a>/);
   assert.match(html, /<div class="installer-group" aria-label="Firmware">\s*<button[^>]*id="flash-button"[^>]*>Flash<\/button>\s*<button[^>]*id="clean-flash-button"[^>]*>Clean flash<\/button>\s*<\/div>/);
@@ -2503,11 +2513,12 @@ test("the published page shows one always visible log above the after-flashing c
   assert.ok(after && after.index > html.indexOf('id="serial-monitor-output"'));
   assert.match(after[1], /<h2[^>]*id="after-title">After flashing<\/h2>/);
   assert.equal((after[1].match(/<li>/g) || []).length, 3);
-  assert.match(after[1], /<strong>Clean flash<\/strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation; then join <code>tesla-key-esp32-setup<\/code> and enter WiFi and VIN\. <strong>Flash<\/strong> keeps them only on a compatible <code>tesla-key-esp32<\/code> layout; if the log reports <code>Installed firmware unknown<\/code>, use Flash only for a known <code>tesla-key-esp32<\/code> installation, otherwise choose Clean flash\./);
-  assert.match(after[1], /<code>http:\/\/tesla-key-esp32\.local<\/code>\. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader/);
+  assert.match(after[1], /<strong>Clean flash<\/strong> erases WiFi, VIN, MQTT, the pairing key and sessions after a confirmation and opens USB Wi-Fi setup automatically \(or skip it to join <code>tesla-key-esp32-setup<\/code> and enter WiFi and VIN\)\. <strong>Flash<\/strong> keeps them only on a compatible <code>tesla-key-esp32<\/code> layout; if the log reports <code>Installed firmware unknown<\/code>, use Flash only for a known <code>tesla-key-esp32<\/code> installation, otherwise choose Clean flash\./);
+  assert.match(after[1], /<code>http:\/\/tesla-key-esp32\.local<\/code> \(opened automatically after USB Wi-Fi setup\) and enter your 17-character VIN if not already set\. Key setup and pairing run automatically; when pairing is needed, place a Tesla keycard on the console reader/);
   assert.doesNotMatch(html, /generate the key/i, "the key is created automatically; regenerating it destroys a pairing");
   assert.doesNotMatch(html, /Connecting restarts the board|Two USB ports\?/);
-  assert.doesNotMatch(html, /type="password"|name="vin"/i);
+  assert.doesNotMatch(html, /name="vin"/i);
+  assert.match(html, /id="wifi-password-input"[^>]*type="password"[^>]*autocomplete="off"/);
   // Licence notices ship with the page; every link opens beside a running install.
   assert.match(html, /<a href="\.\/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3\.0<\/a>/);
   assert.match(html, /<a href="\.\/THIRD_PARTY\.md" target="_blank" rel="noopener noreferrer">Third-party notices<\/a>/);
@@ -2621,4 +2632,128 @@ test("real EspSerialFlasher + WebSerialTransport probe cancels mid-reset delay a
   await op.settled;
   assert.equal(closed, true, "port closed cleanly after mid-reset abort");
   assert.equal(traceLines.length, countAtCancel, "no late ?trace lines after cancellation");
+});
+
+test("attachWebInstaller opens single-step Improv Wi-Fi modal only after Clean flash and opens tesla-key-esp32.local on success", async (t) => {
+  const port = lifecyclePort("ImprovBoard");
+  const enc = new TextEncoder();
+  const baseOpen = port.open.bind(port);
+  let improvWrites = 0;
+  const openedUrls = [];
+  const attachWritable = () => {
+    port.writable = {
+      locked: false,
+      getWriter() {
+        this.locked = true;
+        return {
+          async write(bytes) {
+            improvWrites++;
+            const payload = bytes.subarray(9, 9 + bytes[8]);
+            const rpc = decodeImprovRpcResult(payload);
+            if (!rpc) return;
+            if (rpc.command === IMPROV_RPC.GET_CURRENT_STATE) {
+              port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.CURRENT_STATE, [IMPROV_STATE.READY]));
+            } else if (rpc.command === IMPROV_RPC.GET_DEVICE_INFO) {
+              port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_DEVICE_INFO, ["tesla-key-esp32", "1.4.0", "ESP32-S3", "tesla-key"]));
+            } else if (rpc.command === IMPROV_RPC.GET_WIFI_NETWORKS) {
+              port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_WIFI_NETWORKS, ["Garage-IoT", "-66", "YES"]));
+              port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_WIFI_NETWORKS, ["Home-WiFi", "-49", "YES"]));
+              port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_WIFI_NETWORKS, []));
+            } else if (rpc.command === IMPROV_RPC.SEND_WIFI_SETTINGS) {
+              const [ssid, password] = rpc.strings;
+              port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.CURRENT_STATE, [IMPROV_STATE.PROVISIONING]));
+              if (password !== "correct-horse") {
+                port.emitBytes(enc.encode("W (900) wifi: authentication failed\r\n"));
+                port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.ERROR_STATE, [IMPROV_ERROR.UNABLE_TO_CONNECT]));
+                port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.CURRENT_STATE, [IMPROV_STATE.READY]));
+              } else {
+                port.emitBytes(enc.encode(`I (1200) wifi: connected to ${ssid}, IP 192.0.2.42\r\n`));
+                port.emitBytes(encodeImprovPacket(IMPROV_PACKET_TYPE.CURRENT_STATE, [IMPROV_STATE.PROVISIONED]));
+                port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.SEND_WIFI_SETTINGS, ["http://tesla-key-esp32.local"]));
+              }
+            }
+          },
+          releaseLock() { port.writable.locked = false; }
+        };
+      }
+    };
+  };
+  port.emitBytes = (bytes) => {
+    port.readController?.enqueue(bytes);
+  };
+  port.open = async (options) => {
+    await baseOpen(options);
+    attachWritable();
+  };
+
+  const priorSecureContext = globalThis.isSecureContext;
+  globalThis.isSecureContext = true;
+  t.after(() => { globalThis.isSecureContext = priorSecureContext; });
+  const dom = installerDom();
+  const fake = lifecycleFlasher();
+  const serial = {
+    async requestPort() { return port; },
+    async getPorts() { return [port]; },
+    addEventListener() {}
+  };
+  const fixture = firmwareFixture();
+  const controller = attachWebInstaller({
+    root: dom.root,
+    serial,
+    TransportCtor: fake.Transport,
+    FlasherCtor: fake.Flasher,
+    fetchImpl: fixture.fetch,
+    cryptoImpl: webcrypto,
+    locationImpl: { href: "https://example.test/tesla-key-esp32/", pathname: "/tesla-key-esp32/" },
+    followLog: true,
+    improvProbeDelayMs: 5,
+    improvProbeTimeoutMs: 500,
+    improvProbeRetryDelayMs: 0,
+    confirmEraseImpl: () => true,
+    openUrlImpl: (url) => { openedUrls.push(url); return null; },
+    delay: noDelay
+  });
+  t.after(() => controller.disconnect());
+  await controller.ready;
+
+  // 1. Plain connect never probes or opens the Wi-Fi popup.
+  await controller.connect();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(dom.element("wifi-setup-modal").hidden, true, "plain Connect must not open Wi-Fi popup");
+  assert.equal(improvWrites, 0, "plain Connect must not write Improv probes to console");
+
+  // 2. Normal Flash (keeping NVS) never probes or opens the Wi-Fi popup.
+  await controller.install({ eraseFirst: false });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(dom.element("wifi-setup-modal").hidden, true, "normal Flash must not open Wi-Fi popup");
+  assert.equal(improvWrites, 0, "normal Flash must not write Improv probes to console");
+
+  // 3. Clean flash opens the single-step Wi-Fi modal automatically and scans networks.
+  await controller.install({ eraseFirst: true });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(dom.element("wifi-setup-modal").hidden, false, "Clean flash opens initial Wi-Fi modal");
+  assert.equal(dom.element("wifi-ssid-select").value, "Home-WiFi", "strongest scanned network is selected first");
+  assert.equal(dom.element("wifi-status-pill").dataset.state, "ready");
+
+  // Wrong password stays in the modal with an inline error and never leaks binary Improv frames into the log.
+  dom.element("wifi-password-input").value = "wrong-pass";
+  await controller.connectWifi();
+  assert.equal(dom.element("wifi-setup-modal").hidden, false);
+  assert.equal(dom.element("wifi-status-pill").dataset.state, "error");
+  assert.match(dom.element("wifi-feedback").textContent, /Unable to connect/);
+  assert.doesNotMatch(dom.element("serial-monitor-output").textContent, /IMPROV/);
+  assert.match(dom.element("serial-monitor-output").textContent, /authentication failed/);
+  assert.deepEqual(openedUrls, []);
+
+  // Correct password immediately closes the modal, clears password, and opens tesla-key-esp32.local in a new tab.
+  dom.element("wifi-password-input").value = "correct-horse";
+  const outcome = await controller.connectWifi();
+  assert.equal(outcome.state, IMPROV_STATE.PROVISIONED);
+  assert.equal(dom.element("wifi-setup-modal").hidden, true, "modal closes immediately on successful Wi-Fi connect");
+  assert.equal(dom.element("wifi-password-input").value, "", "password cleared after successful setup");
+  assert.deepEqual(openedUrls, ["http://tesla-key-esp32.local/"]);
+  assert.match(dom.element("serial-monitor-output").textContent, /opening http:\/\/tesla-key-esp32\.local\//);
+  assert.doesNotMatch(dom.element("serial-monitor-output").textContent, /blocked automatic tab/);
+
+  await controller.disconnect();
 });

@@ -192,6 +192,7 @@ if [ "$REQUIRE_ALL" = 1 ]; then
         test/logic_test_ownership.json \
         scripts/run-fuzz-smoke.sh \
         test/esp_serial_flasher.test.mjs \
+        test/improv_serial.test.mjs \
         test/serial_port_release.test.mjs \
         test/web_installer.test.mjs \
         test/web_ui_http.test.mjs \
@@ -399,7 +400,7 @@ fi
 if command -v node >/dev/null 2>&1; then
     gate_group=browser
     run_gate "Node web UI contracts" 120 node --test \
-        test/esp_serial_flasher.test.mjs test/serial_port_release.test.mjs test/web_installer.test.mjs test/web_ui_http.test.mjs
+        test/esp_serial_flasher.test.mjs test/improv_serial.test.mjs test/serial_port_release.test.mjs test/web_installer.test.mjs test/web_ui_http.test.mjs
     gate_group=shared
     run_gate "Tesla protocol vectors" 120 node --test test/tesla_protocol_vectors.test.mjs
     gate_group=shared

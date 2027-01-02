@@ -14,6 +14,10 @@ import {
 import {
   DEFAULT_BAUD_RATE, DEFAULT_SERIAL_BUFFER_SIZE, EspSerialFlasher, WebSerialTransport, abortableDelay, md5Bytes
 } from "./esp-serial-flasher.mjs";
+import {
+  IMPROV_ERROR, IMPROV_STATE, ImprovSerialClient, createImprovSerialStream, improvErrorMessage,
+  improvStateLabel, sanitizeImprovUrl
+} from "./improv-serial.mjs";
 
 const PROJECT_NAME = "tesla-key-esp32";
 const SOURCE_COMMIT_URL = "https://github.com/0Bu/tesla-key-esp32/commit/";
@@ -30,6 +34,15 @@ const FLASH_OPERATION_TIMEOUT_MS = 180000;
 // The new firmware prints its version early in its boot log; a missing line is a warning, not a
 // failed installation, because the image is already on flash.
 const BOOT_VERIFICATION_TIMEOUT_MS = 20000;
+// Wait briefly after the monitor starts before probing Improv Serial so the firmware finishes
+// early boot output; retry once quietly if the chip is still starting up after a flash.
+const IMPROV_PROBE_DELAY_MS = 600;
+const IMPROV_PROBE_TIMEOUT_MS = 1200;
+const IMPROV_PROBE_RETRY_DELAY_MS = 2200;
+const IMPROV_SCAN_TIMEOUT_MS = 10000;
+const IMPROV_PROVISION_TIMEOUT_MS = 30000;
+const MANUAL_SSID_VALUE = "__manual__";
+const DEFAULT_DEVICE_URL = "http://tesla-key-esp32.local/";
 // Web Serial defaults to a 255-byte buffer unless told otherwise. Chrome then drains USB only as
 // fast as the page reads, and the flasher stub on USB-Serial/JTAG drops data it cannot send in
 // time. A large buffer makes such losses rare; the installed-firmware check also reads in small steps.
@@ -1136,10 +1149,14 @@ export function attachWebInstaller({
   SerialPortCtor = globalThis.SerialPort,
   followLog = true, // open the live log after connecting and after installing
   trace = false, // also log the flasher's packet trace (diagnostics; the page enables it with ?trace)
+  improvProbeDelayMs = IMPROV_PROBE_DELAY_MS,
+  improvProbeTimeoutMs = IMPROV_PROBE_TIMEOUT_MS,
+  improvProbeRetryDelayMs = IMPROV_PROBE_RETRY_DELAY_MS,
   delay = sleep, // reset pulses and retry pauses
   now = () => globalThis.performance?.now?.() ?? Date.now(), // the reconnect grace clock (monotonic)
   // Clean flash deletes the configuration and pairing; it needs its own confirmation.
-  confirmEraseImpl = (message) => globalThis.confirm?.(message) === true
+  confirmEraseImpl = (message) => globalThis.confirm?.(message) === true,
+  openUrlImpl = (url) => globalThis.open?.(url, "_blank", "noopener,noreferrer")
 }) {
   if (!root) throw new Error("The installer root is missing.");
 
@@ -1149,6 +1166,18 @@ export function attachWebInstaller({
   const resetButton = element("reset-button");
   const flashButton = element("flash-button");
   const cleanFlashButton = element("clean-flash-button");
+  const wifiModal = element("wifi-setup-modal");
+  const wifiBackdrop = element("wifi-modal-backdrop");
+  const wifiStatusPill = element("wifi-status-pill");
+  const wifiScanButton = element("wifi-scan-button");
+  const wifiSkipButton = element("wifi-skip-button");
+  const wifiForm = element("wifi-setup-form");
+  const wifiSsidSelect = element("wifi-ssid-select");
+  const wifiSsidInput = element("wifi-ssid-input");
+  const wifiPasswordInput = element("wifi-password-input");
+  const wifiPasswordToggle = element("wifi-password-toggle");
+  const wifiFeedback = element("wifi-feedback");
+  const wifiConnectButton = element("wifi-connect-button");
   const monitorOutput = element("serial-monitor-output");
   const monitorLive = element("serial-monitor-live");
   const versionValue = element("firmware-version-value");
@@ -1164,6 +1193,23 @@ export function attachWebInstaller({
   let expectedTables = null;
   let monitorPendingLine = "";
   let bootCheck = null;
+  // Set only after a successful Clean flash; cleared once initial Wi-Fi setup succeeds, is skipped,
+  // or the session ends.
+  let pendingInitialWifi = null;
+  let wifiState = {
+    detected: false,
+    open: false,
+    manualSsid: false,
+    scanning: false,
+    provisioning: false,
+    deviceState: null,
+    networks: [],
+    redirectUrl: "",
+    feedback: "",
+    feedbackLevel: "info",
+    probeTimer: null,
+    client: null
+  };
   // Connect pairs the chosen port (the chooser grants this page access); Disconnect unpairs it again.
   const canForget = supportsSerialForget(serial, SerialPortCtor);
   const serialSupported = Boolean(
@@ -1332,7 +1378,293 @@ export function attachWebInstaller({
     });
     syncControls();
   };
+  const clearWifiPassword = () => {
+    if (!wifiPasswordInput) return;
+    wifiPasswordInput.value = "";
+    wifiPasswordInput.type = "password";
+    if (wifiPasswordToggle) {
+      wifiPasswordToggle.textContent = "Show";
+      wifiPasswordToggle.setAttribute("aria-label", "Show password");
+    }
+  };
+
+  const DEFAULT_WIFI_HELP = "Leave empty for an open network; otherwise use 8–63 UTF-8 bytes or a 64-hex PSK.";
+
+  const updateWifiPasswordPlaceholder = () => {
+    if (!wifiPasswordInput || !wifiSsidSelect) return;
+    const selected = wifiState.networks.find((item) => item.ssid === wifiSsidSelect.value);
+    wifiPasswordInput.placeholder = selected && !selected.secured
+      ? "Open network (no password)"
+      : "••••••••";
+  };
+
+  const renderWifiNetworkOptions = () => {
+    if (!wifiSsidSelect) return;
+    const previous = wifiSsidSelect.value;
+    const doc = wifiSsidSelect.ownerDocument;
+    wifiSsidSelect.replaceChildren();
+    if (wifiState.networks.length === 0) {
+      const manual = doc.createElement("option");
+      manual.value = MANUAL_SSID_VALUE;
+      manual.textContent = wifiState.scanning ? "Scanning for networks…" : "Enter network name manually";
+      wifiSsidSelect.append(manual);
+      wifiSsidSelect.value = MANUAL_SSID_VALUE;
+    } else {
+      for (const network of wifiState.networks) {
+        const option = doc.createElement("option");
+        option.value = network.ssid;
+        const lock = network.secured ? "Secured" : "Open";
+        option.textContent = `${network.ssid} (${network.rssi} dBm · ${lock})`;
+        wifiSsidSelect.append(option);
+      }
+      const manual = doc.createElement("option");
+      manual.value = MANUAL_SSID_VALUE;
+      manual.textContent = "Enter network name manually…";
+      wifiSsidSelect.append(manual);
+      if (wifiState.manualSsid) {
+        wifiSsidSelect.value = MANUAL_SSID_VALUE;
+      } else if (previous && wifiState.networks.some((n) => n.ssid === previous)) {
+        wifiSsidSelect.value = previous;
+      } else {
+        wifiSsidSelect.value = wifiState.networks[0].ssid;
+      }
+    }
+    if (wifiSsidInput) {
+      wifiSsidInput.hidden = wifiSsidSelect.value !== MANUAL_SSID_VALUE;
+    }
+    updateWifiPasswordPlaceholder();
+  };
+
+  const syncWifiModal = () => {
+    if (!wifiModal) return;
+    const wasHidden = wifiModal.hidden;
+    const visible = Boolean(current?.compatible && wifiState.detected && wifiState.open);
+    wifiModal.hidden = !visible;
+    root.dataset.wifiModal = visible ? "true" : "false";
+    const body = wifiModal.ownerDocument?.body;
+    body?.classList?.toggle?.("modal-open", visible);
+    const busy = wifiState.scanning || wifiState.provisioning;
+
+    if (wifiStatusPill) {
+      let pillState = "ready";
+      let pillLabel = "USB · Improv";
+      if (wifiState.provisioning) { pillState = "busy"; pillLabel = "Connecting…"; }
+      else if (wifiState.scanning) { pillState = "busy"; pillLabel = "Scanning…"; }
+      else if (wifiState.feedbackLevel === "error") { pillState = "error"; pillLabel = "Error"; }
+      else if (wifiState.deviceState === IMPROV_STATE.AWAITING_AUTHORIZATION) {
+        pillState = "busy"; pillLabel = improvStateLabel(wifiState.deviceState);
+      }
+      wifiStatusPill.dataset.state = pillState;
+      wifiStatusPill.textContent = pillLabel;
+    }
+
+    if (wifiScanButton) {
+      wifiScanButton.disabled = busy || !wifiState.client;
+      wifiScanButton.textContent = wifiState.scanning ? "Scanning…" : "Rescan";
+    }
+    if (wifiSsidSelect) wifiSsidSelect.disabled = busy;
+    if (wifiSsidInput) {
+      wifiSsidInput.disabled = busy;
+      wifiSsidInput.hidden = !wifiSsidSelect || wifiSsidSelect.value !== MANUAL_SSID_VALUE;
+    }
+    if (wifiPasswordInput) wifiPasswordInput.disabled = busy;
+    if (wifiPasswordToggle) wifiPasswordToggle.disabled = busy;
+    if (wifiSkipButton) wifiSkipButton.disabled = wifiState.provisioning;
+    if (wifiConnectButton) {
+      wifiConnectButton.disabled = busy || !wifiState.client || wifiState.deviceState === IMPROV_STATE.AWAITING_AUTHORIZATION;
+      wifiConnectButton.textContent = wifiState.provisioning ? "Connecting…" : "Save & connect";
+      wifiConnectButton.setAttribute("aria-busy", wifiState.provisioning ? "true" : "false");
+    }
+    if (wifiFeedback) {
+      wifiFeedback.textContent = wifiState.feedback || DEFAULT_WIFI_HELP;
+      wifiFeedback.dataset.level = wifiState.feedback ? wifiState.feedbackLevel : "info";
+    }
+    if (visible && wasHidden) {
+      (wifiSsidSelect && !wifiSsidSelect.disabled ? wifiSsidSelect : wifiSkipButton)?.focus?.();
+    }
+  };
+
+  const closeWifiModal = () => {
+    if (wifiState.provisioning) return;
+    pendingInitialWifi = null;
+    wifiState.open = false;
+    if (wifiSsidInput) wifiSsidInput.value = "";
+    clearWifiPassword();
+    syncWifiModal();
+  };
+
+  const resetWifiState = ({ clearPending = true } = {}) => {
+    if (clearPending) pendingInitialWifi = null;
+    if (wifiState.probeTimer) clearTimeout(wifiState.probeTimer);
+    wifiState.client?.dispose();
+    wifiState = {
+      detected: false,
+      open: false,
+      manualSsid: false,
+      scanning: false,
+      provisioning: false,
+      deviceState: null,
+      networks: [],
+      redirectUrl: "",
+      feedback: "",
+      feedbackLevel: "info",
+      probeTimer: null,
+      client: null
+    };
+    if (wifiSsidInput) wifiSsidInput.value = "";
+    clearWifiPassword();
+    renderWifiNetworkOptions();
+    syncWifiModal();
+  };
+
+  const scanWifiNetworks = async () => {
+    const client = wifiState.client;
+    if (!client || wifiState.scanning || wifiState.provisioning) return [];
+    wifiState.scanning = true;
+    wifiState.feedback = "Scanning for nearby 2.4 GHz Wi-Fi networks…";
+    wifiState.feedbackLevel = "info";
+    renderWifiNetworkOptions();
+    syncWifiModal();
+    try {
+      const networks = await client.scanNetworks({ timeoutMs: IMPROV_SCAN_TIMEOUT_MS });
+      if (wifiState.client !== client) return [];
+      wifiState.networks = networks;
+      wifiState.scanning = false;
+      wifiState.feedback = networks.length > 0 ? "" : "No networks returned by scan. Enter your Wi-Fi name manually.";
+      wifiState.feedbackLevel = "info";
+      renderWifiNetworkOptions();
+      syncWifiModal();
+      return networks;
+    } catch (error) {
+      if (wifiState.client !== client) return [];
+      wifiState.scanning = false;
+      wifiState.feedback = `${errorMessage(error)} Enter your Wi-Fi name manually.`;
+      wifiState.feedbackLevel = "info";
+      renderWifiNetworkOptions();
+      syncWifiModal();
+      return [];
+    }
+  };
+
+  // Opens initial Wi-Fi setup only after a successful flash when the board reports no configured
+  // Wi-Fi (READY or AWAITING_AUTHORIZATION). Boards that already have Wi-Fi (PROVISIONED) never
+  // open a change popup.
+  const handleImprovDetected = (session, client, state) => {
+    if (!isCurrent(session) || wifiState.client !== client) return;
+    if (!pendingInitialWifi || pendingInitialWifi.session !== session) return;
+    wifiState.deviceState = state;
+    if (client.redirectUrl) wifiState.redirectUrl = client.redirectUrl;
+
+    if (state === IMPROV_STATE.PROVISIONED) {
+      if (!wifiState.open && !wifiState.provisioning) {
+        pendingInitialWifi = null;
+        return;
+      }
+      return;
+    }
+
+    if (state !== IMPROV_STATE.READY && state !== IMPROV_STATE.AWAITING_AUTHORIZATION) return;
+    const firstOpen = !wifiState.open;
+    wifiState.detected = true;
+    wifiState.open = true;
+    if (firstOpen) {
+      if (state === IMPROV_STATE.READY) {
+        appendStatusLine("No Wi-Fi configured; opening USB Wi-Fi setup");
+      } else {
+        appendStatusLine("Wi-Fi setup requires pressing the device button", "warning");
+        wifiState.feedback = improvErrorMessage(IMPROV_ERROR.NOT_AUTHORIZED);
+        wifiState.feedbackLevel = "info";
+      }
+      renderWifiNetworkOptions();
+    }
+    syncWifiModal();
+    if (firstOpen && state === IMPROV_STATE.READY && wifiState.networks.length === 0) {
+      scanWifiNetworks();
+    }
+  };
+
+  const connectWifi = async ({ ssid, password = "" } = {}) => {
+    const client = wifiState.client;
+    const session = current;
+    if (!client || !isCurrent(session) || wifiState.provisioning) return null;
+    const chosenSsid = typeof ssid === "string"
+      ? ssid.trim()
+      : (wifiSsidSelect && wifiSsidSelect.value !== MANUAL_SSID_VALUE
+        ? wifiSsidSelect.value
+        : (wifiSsidInput?.value || "").trim());
+    const chosenPassword = typeof ssid === "string" ? password : (wifiPasswordInput?.value || "");
+    if (!chosenSsid) {
+      wifiState.feedback = "Enter or select a Wi-Fi network name.";
+      wifiState.feedbackLevel = "error";
+      syncWifiModal();
+      wifiSsidInput?.focus?.();
+      return null;
+    }
+    wifiState.provisioning = true;
+    wifiState.feedback = `Connecting board to "${chosenSsid}"…`;
+    wifiState.feedbackLevel = "info";
+    syncWifiModal();
+    appendStatusLine(`Sending Wi-Fi settings for "${chosenSsid}"`);
+    try {
+      const outcome = await client.provision({
+        ssid: chosenSsid,
+        password: chosenPassword,
+        timeoutMs: IMPROV_PROVISION_TIMEOUT_MS
+      });
+      if (wifiState.client !== client || !isCurrent(session)) return null;
+      const targetUrl = sanitizeImprovUrl(outcome?.redirectUrl || client.redirectUrl || "") || DEFAULT_DEVICE_URL;
+      wifiState.provisioning = false;
+      wifiState.deviceState = IMPROV_STATE.PROVISIONED;
+      wifiState.redirectUrl = targetUrl;
+      wifiState.open = false;
+      wifiState.feedback = "";
+      wifiState.feedbackLevel = "info";
+      pendingInitialWifi = null;
+      if (wifiSsidInput) wifiSsidInput.value = "";
+      clearWifiPassword();
+      syncWifiModal();
+      // window.open with noopener,noreferrer always returns null per the HTML standard even when
+      // the new tab opens cleanly; report the target URL neutrally in the log.
+      openUrlImpl?.(targetUrl);
+      appendStatusLine(`Wi-Fi connected to "${chosenSsid}" · opening ${targetUrl} (reload in a few seconds if the device is still restarting)`, "ok");
+      return { ...outcome, redirectUrl: targetUrl };
+    } catch (error) {
+      if (wifiState.client !== client || !isCurrent(session)) return null;
+      wifiState.provisioning = false;
+      wifiState.feedback = errorMessage(error);
+      wifiState.feedbackLevel = "error";
+      appendStatusLine(`Wi-Fi setup failed: ${errorMessage(error)}`, "error");
+      syncWifiModal();
+      return null;
+    }
+  };
+
+  const probeImprov = async ({ session = current, allowRetry = false } = {}) => {
+    const client = wifiState.client;
+    if (!client || !isCurrent(session)) return null;
+    if (!pendingInitialWifi || pendingInitialWifi.session !== session) return null;
+    if (wifiState.detected) return { state: wifiState.deviceState, deviceInfo: client.deviceInfo, redirectUrl: wifiState.redirectUrl };
+    try {
+      const result = await client.probe({ timeoutMs: improvProbeTimeoutMs });
+      if (!isCurrent(session) || wifiState.client !== client) return null;
+      if (result) {
+        handleImprovDetected(session, client, result.state);
+        return result;
+      }
+      if (allowRetry && !wifiState.detected && pendingInitialWifi?.session === session && improvProbeRetryDelayMs > 0) {
+        wifiState.probeTimer = setTimeout(() => {
+          wifiState.probeTimer = null;
+          probeImprov({ session, allowRetry: false });
+        }, improvProbeRetryDelayMs);
+      }
+      return null;
+    } catch (_error) {
+      return null;
+    }
+  };
+
   const setDisconnected = () => {
+    resetWifiState();
     root.dataset.connected = "false";
     root.dataset.flashing = "false";
     root.dataset.finished = "false";
@@ -1344,6 +1676,7 @@ export function attachWebInstaller({
   const stopMonitor = async ({ session = current, keepOpen = false } = {}) => {
     const operation = session?.monitor;
     if (!operation) return;
+    if (isCurrent(session)) resetWifiState();
     operation.keepOpen = keepOpen;
     operation.cancel();
     if (isCurrent(session)) {
@@ -1418,6 +1751,8 @@ export function attachWebInstaller({
     let loop;
     let cancelReader;
     let loopError;
+    let improvClient = null;
+    let improvWriteChain = Promise.resolve();
     const cancelCapturedReader = () => {
       if (readerAttached && !cancelReader) {
         cancelReader = Promise.resolve().then(() => { if (readerAttached) return reader.cancel(); });
@@ -1435,16 +1770,60 @@ export function attachWebInstaller({
         if (!port.readable) throw new Error("The serial input stream is unavailable.");
         reader = port.readable.getReader();
         readerAttached = true;
+        const canWriteImprov = typeof port.writable?.getWriter === "function";
+        const writeImprovBytes = (bytes) => {
+          const run = async () => {
+            if (owned.cancelled || !isCurrent(session) || !canWriteImprov || !port.writable) {
+              throw errorWithName("SerialOperationCancelledError", "Monitor stopped.");
+            }
+            const writer = port.writable.getWriter();
+            try {
+              await writer.write(bytes);
+            } finally {
+              try { writer.releaseLock(); } catch (_error) { /* writer already released */ }
+            }
+          };
+          const task = improvWriteChain.then(run, run);
+          improvWriteChain = task.catch(() => {});
+          return task;
+        };
+        if (canWriteImprov) {
+          improvClient = new ImprovSerialClient({
+            write: writeImprovBytes,
+            onTrace: sessionTrace(session),
+            onState: (state) => {
+              if (owned.cancelled || !isCurrent(session) || wifiState.client !== improvClient) return;
+              handleImprovDetected(session, improvClient, state);
+            },
+            onRedirectUrl: (url) => {
+              if (owned.cancelled || !isCurrent(session) || wifiState.client !== improvClient) return;
+              wifiState.redirectUrl = url;
+              syncWifiModal();
+            }
+          });
+        }
         const decoder = new TextDecoder();
+        const improvStream = createImprovSerialStream({
+          onLogBytes: (bytes) => {
+            if (!owned.cancelled && isCurrent(session)) appendMonitor(decoder.decode(bytes, { stream: true }));
+          },
+          onPacket: (packet) => {
+            if (!owned.cancelled && isCurrent(session)) improvClient?.feedPacket(packet);
+          }
+        });
         loop = (async () => {
           try {
             while (true) {
               const { value, done } = await reader.read();
               if (owned.cancelled || !isCurrent(session)) break;
               if (done) break;
-              appendMonitor(decoder.decode(value, { stream: true }));
+              if (typeof value === "string") appendMonitor(value);
+              else improvStream.push(value);
             }
-            if (!owned.cancelled && isCurrent(session)) appendMonitor(decoder.decode(), { flush: true });
+            if (!owned.cancelled && isCurrent(session)) {
+              improvStream.flush();
+              appendMonitor(decoder.decode(), { flush: true });
+            }
           } catch (error) { loopError = error; }
           finally {
             try { reader.releaseLock(); readerAttached = false; } catch (error) { loopError ||= error; }
@@ -1460,10 +1839,12 @@ export function attachWebInstaller({
         if (loopError) throw loopError;
       }, async (owned) => {
         let error;
+        improvClient?.dispose();
         cancelCapturedReader();
         if (cancelReader) { try { await cancelReader; } catch (failure) { error = failure; } }
         if (loop) { try { await loop; } catch (failure) { error ||= failure; } }
-        if (owned.keepOpen) return { released: !port.readable?.locked, error };
+        try { await improvWriteChain; } catch (_failure) { /* cancelled write already settled */ }
+        if (owned.keepOpen) return { released: !port.readable?.locked && !port.writable?.locked, error };
         if (serialPortIsOpen(port)) {
           try { await port.close(); } catch (failure) { return { released: false, error: error || failure }; }
         }
@@ -1471,10 +1852,11 @@ export function attachWebInstaller({
       }, captureOwnership(session));
       token.operation = operation;
       session.monitor = operation;
-      operation.onCancel = () => { stop.resolve(); cancelCapturedReader(); };
+      operation.onCancel = () => { improvClient?.dispose(); stop.resolve(); cancelCapturedReader(); };
       operation.settled.then((outcome) => {
         readyMonitor.reject(outcome.error || outcome.cleanupError || new Error("The serial monitor stopped before it was ready."));
         if (!isCurrent(session) || session.monitor !== operation) return;
+        resetWifiState();
         const error = outcome.cleanupError ? cleanupFailure(outcome.error, outcome.cleanupError, port) :
           outcome.error?.name !== "SerialOperationCancelledError" ? outcome.error : null;
         if (error) setLive("error", "Error");
@@ -1492,6 +1874,19 @@ export function attachWebInstaller({
       setLive("live", "Live");
       appendStatusLine("Monitor 115200 baud");
       startBootTimer(session);
+      if (improvClient && isCurrent(session)) {
+        wifiState.client = improvClient;
+        if (pendingInitialWifi && pendingInitialWifi.session === session) {
+          if (improvClient.detected && improvClient.state !== null) {
+            handleImprovDetected(session, improvClient, improvClient.state);
+          } else if (improvProbeDelayMs >= 0) {
+            wifiState.probeTimer = setTimeout(() => {
+              wifiState.probeTimer = null;
+              probeImprov({ session, allowRetry: true });
+            }, improvProbeDelayMs);
+          }
+        }
+      }
     } catch (error) {
       operation?.cancel(error);
       const reported = operation && !operation.bodyFinished
@@ -1585,6 +1980,7 @@ export function attachWebInstaller({
   const reset = async () => {
     const session = current;
     if (!session?.compatible || foreground) return;
+    pendingInitialWifi = null;
     const monitor = session.monitor;
     const lease = serialPortLease(session.port);
     if (!monitor || lease !== monitor.lease || lease.phase !== "monitor" || !monitor.readyFinished || monitor.cancelled) {
@@ -1595,6 +1991,18 @@ export function attachWebInstaller({
     foreground = token;
     syncControls();
     try {
+      if (wifiState.probeTimer) { clearTimeout(wifiState.probeTimer); wifiState.probeTimer = null; }
+      wifiState.detected = false;
+      wifiState.open = false;
+      wifiState.scanning = false;
+      wifiState.provisioning = false;
+      wifiState.deviceState = null;
+      wifiState.networks = [];
+      wifiState.feedback = "";
+      wifiState.feedbackLevel = "info";
+      if (wifiSsidInput) wifiSsidInput.value = "";
+      clearWifiPassword();
+      syncWifiModal();
       appendStatusLine("Reset to firmware");
       await resetToUserFirmware(session.port, delay, () => monitor.guard());
     } catch (error) {
@@ -1675,8 +2083,15 @@ export function attachWebInstaller({
     }
     // Follow the boot of the new firmware, or of whatever a failed install left, on the same port.
     if (!followLog || !isCurrent(session)) return;
-    if (installed) bootCheck = { session, version, timer: null, pending: "" };
-    if (serialPortIsOpen(session.port) && !serialPortLease(session.port)) await startMonitor();
+    if (installed) {
+      bootCheck = { session, version, timer: null, pending: "" };
+    }
+    if (serialPortIsOpen(session.port) && !serialPortLease(session.port)) {
+      if (installed && eraseFirst) pendingInitialWifi = { session };
+      await startMonitor();
+    } else {
+      pendingInitialWifi = null;
+    }
   };
   // The Disconnect button also unpairs: after the port is closed, the browser forgets this page's
   // permission, so the next Connect asks again. Unplugging the device only disconnects.
@@ -1729,6 +2144,52 @@ export function attachWebInstaller({
   connectButton.addEventListener("click", () => connect());
   disconnectButton.addEventListener("click", disconnectAndUnpair);
   resetButton.addEventListener("click", reset);
+  wifiSkipButton?.addEventListener("click", closeWifiModal);
+  wifiBackdrop?.addEventListener("click", closeWifiModal);
+  wifiModal?.ownerDocument?.addEventListener?.("keydown", (event) => {
+    if (!wifiState.open) return;
+    if (event.key === "Escape") {
+      closeWifiModal();
+      return;
+    }
+    if (event.key === "Tab") {
+      const focusables = [wifiScanButton, wifiSsidSelect, wifiSsidInput, wifiPasswordInput,
+        wifiPasswordToggle, wifiSkipButton, wifiConnectButton]
+        .filter((el) => el && !el.hidden && !el.disabled);
+      if (focusables.length === 0) return;
+      const active = wifiModal.ownerDocument.activeElement;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey && (active === first || !focusables.includes(active))) {
+        event.preventDefault();
+        last.focus?.();
+      } else if (!event.shiftKey && (active === last || !focusables.includes(active))) {
+        event.preventDefault();
+        first.focus?.();
+      }
+    }
+  });
+  wifiScanButton?.addEventListener("click", () => scanWifiNetworks());
+  wifiSsidSelect?.addEventListener("change", () => {
+    const manual = wifiSsidSelect.value === MANUAL_SSID_VALUE;
+    wifiState.manualSsid = manual;
+    if (wifiSsidInput) {
+      wifiSsidInput.hidden = !manual;
+      if (manual) wifiSsidInput.focus();
+    }
+    updateWifiPasswordPlaceholder();
+  });
+  wifiPasswordToggle?.addEventListener("click", () => {
+    if (!wifiPasswordInput) return;
+    const showing = wifiPasswordInput.type === "text";
+    wifiPasswordInput.type = showing ? "password" : "text";
+    wifiPasswordToggle.textContent = showing ? "Show" : "Hide";
+    wifiPasswordToggle.setAttribute("aria-label", showing ? "Show password" : "Hide password");
+  });
+  wifiForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    connectWifi();
+  });
   flashButton.addEventListener("click", () => install());
   cleanFlashButton.addEventListener("click", () => install({ eraseFirst: true }));
   if (typeof serial?.addEventListener === "function") {
@@ -1776,7 +2237,8 @@ export function attachWebInstaller({
   });
 
   return {
-    connect, reconnectPaired, disconnect, disconnectAndUnpair, reset, install, startMonitor, stopMonitor, ready,
+    connect, reconnectPaired, disconnect, disconnectAndUnpair, reset, install, startMonitor, stopMonitor,
+    probeImprov, scanWifiNetworks, connectWifi, ready,
     getSelectedPort: () => current?.port || null,
     isConnected: () => Boolean(current?.compatible)
   };

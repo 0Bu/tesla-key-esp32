@@ -64,6 +64,8 @@ idf_component_register(
         lwip
         esp_driver_gpio
         esp_driver_spi
+        esp_driver_uart
+        esp_driver_usb_serial_jtag
         esp_timer
         bootloader_support
         espcoredump
@@ -109,10 +111,10 @@ target_compile_options(${COMPONENT_LIB} PRIVATE
     -Werror=unused-result
 )
 
-# Size-optimize the OTA implementation, MQTT bridge, MCP server and HTTP config/status handlers
-# to fit the signed C6 app in its slot. Every other project unit keeps -Og. The effective-build
-# gate admits only this exact list, owner and ordered -Og -Os vector; stack reports and
-# independent byte rebuilds still apply.
+# Size-optimize the OTA implementation, MQTT bridge, HTTP/MCP/config handlers, and first-time
+# provisioning to fit the signed C6 app in its slot. Every other project unit keeps -Og.
+# The effective-build gate admits only this exact list, owner and ordered -Og -Os vector;
+# stack reports and independent byte rebuilds still apply.
 set_source_files_properties(
     "http_ota.cpp"
     "ota_update.cpp"
@@ -125,9 +127,17 @@ set_source_files_properties(
 if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)
     set_source_files_properties(
         "mqtt_ha.cpp"
+        "syslog.cpp"
+        "diag_crash.cpp"
+        "net.cpp"
         "http_config.cpp"
         "http_status.cpp"
+        "http_api.cpp"
+        "http_server.cpp"
+        "http_common.cpp"
+        "config_blob.cpp"
         "mcp_server.cpp"
+        "provisioning.cpp"
         PROPERTIES COMPILE_OPTIONS "-Os"
     )
 endif()
