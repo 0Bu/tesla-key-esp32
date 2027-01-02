@@ -1415,6 +1415,12 @@ test("WebSerialTransport adopts an open port and releases its read loop without 
 
 function installerDom() {
   const elements = new Map();
+  const docListeners = new Map();
+  const ownerDocument = {
+    createElement: () => makeElement(),
+    listeners: docListeners,
+    addEventListener(name, callback) { docListeners.set(name, callback); }
+  };
   const makeElement = () => ({
     dataset: {}, textContent: "", className: "", hidden: true, disabled: false, href: "", title: "",
     // Scrolling stands in for layout: one pixel per character of text.
@@ -1425,7 +1431,7 @@ function installerDom() {
     setAttribute(name, value) { this.attributes.set(name, value); },
     append(child) { this.children.push(child); this.textContent += child.textContent; },
     replaceChildren() { this.children = []; this.textContent = ""; },
-    ownerDocument: { createElement: () => makeElement() }
+    ownerDocument
   });
   const root = {
     dataset: {}, attributes: new Map(),
@@ -2468,9 +2474,9 @@ test("the installer's flash layout mirrors partitions.csv", () => {
 test("the published page shows one always visible log above the after-flashing card", () => {
   const html = fs.readFileSync(new URL("../docs/index.html", import.meta.url), "utf8");
   for (const id of ["web-installer", "connect-button", "disconnect-button", "reset-button", "flash-button",
-    "clean-flash-button", "wifi-setup-modal", "wifi-modal-backdrop", "wifi-status-pill",
+    "clean-flash-button", "wifi-setup-modal", "wifi-modal-backdrop",
     "wifi-scan-button", "wifi-skip-button", "wifi-setup-form", "wifi-ssid-select",
-    "wifi-ssid-input", "wifi-password-input", "wifi-password-toggle", "wifi-feedback", "wifi-connect-button",
+    "wifi-ssid-input", "wifi-password-field", "wifi-password-input", "wifi-password-toggle", "wifi-feedback", "wifi-connect-button",
     "serial-monitor-output", "serial-monitor-live", "firmware-version-value", "firmware-meta",
     "firmware-channel-value", "firmware-source-link", "after-title"]) {
     assert.equal((html.match(new RegExp(`id="${id}"`, "g")) || []).length, 1, id);
@@ -2519,6 +2525,13 @@ test("the published page shows one always visible log above the after-flashing c
   assert.doesNotMatch(html, /Connecting restarts the board|Two USB ports\?/);
   assert.doesNotMatch(html, /name="vin"/i);
   assert.match(html, /id="wifi-password-input"[^>]*type="password"[^>]*autocomplete="off"/);
+  assert.match(html, /\.wifi-select \{[^}]*appearance:none;[^}]*padding-right:40px;/);
+  assert.match(html, /<div class="wifi-swrap">\s*<select class="wifi-select" id="wifi-ssid-select"><\/select>\s*<svg class="wifi-caret"/);
+  assert.doesNotMatch(html, /Connect your <strong>tesla-key-esp32<\/strong> to your home 2\.4 GHz Wi-Fi over USB/);
+  assert.doesNotMatch(html, /Leave empty for an open network/);
+  assert.doesNotMatch(html, /Once connected, <code>tesla-key-esp32\.local<\/code> opens automatically/);
+  assert.doesNotMatch(html, /wifi-status-pill|wifi-badge|USB · Improv/);
+  assert.match(html, /<p class="wifi-help" id="wifi-feedback" role="status" aria-live="polite" hidden><\/p>/);
   // Licence notices ship with the page; every link opens beside a running install.
   assert.match(html, /<a href="\.\/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3\.0<\/a>/);
   assert.match(html, /<a href="\.\/THIRD_PARTY\.md" target="_blank" rel="noopener noreferrer">Third-party notices<\/a>/);
@@ -2657,6 +2670,7 @@ test("attachWebInstaller opens single-step Improv Wi-Fi modal only after Clean f
               port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_DEVICE_INFO, ["tesla-key-esp32", "1.4.0", "ESP32-S3", "tesla-key"]));
             } else if (rpc.command === IMPROV_RPC.GET_WIFI_NETWORKS) {
               port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_WIFI_NETWORKS, ["Garage-IoT", "-66", "YES"]));
+              port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_WIFI_NETWORKS, ["Guest-Open", "-60", "NO"]));
               port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_WIFI_NETWORKS, ["Home-WiFi", "-49", "YES"]));
               port.emitBytes(encodeImprovRpcResult(IMPROV_RPC.GET_WIFI_NETWORKS, []));
             } else if (rpc.command === IMPROV_RPC.SEND_WIFI_SETTINGS) {
@@ -2733,13 +2747,28 @@ test("attachWebInstaller opens single-step Improv Wi-Fi modal only after Clean f
   await new Promise((resolve) => setTimeout(resolve, 60));
   assert.equal(dom.element("wifi-setup-modal").hidden, false, "Clean flash opens initial Wi-Fi modal");
   assert.equal(dom.element("wifi-ssid-select").value, "Home-WiFi", "strongest scanned network is selected first");
-  assert.equal(dom.element("wifi-status-pill").dataset.state, "ready");
+  assert.equal(dom.element("wifi-password-field").hidden, false, "secured network asks for password");
+  assert.equal(dom.element("wifi-feedback").hidden, true, "feedback stays hidden when there is no status or error");
+  assert.equal(dom.element("wifi-modal-backdrop").listeners.get("click"), undefined, "backdrop click must not close modal");
+  dom.element("wifi-setup-modal").ownerDocument.listeners.get("keydown")?.({ key: "Escape" });
+  assert.equal(dom.element("wifi-setup-modal").hidden, false, "Escape must not close modal");
+
+  // Selecting an open network hides the password field and clears any typed password.
+  dom.element("wifi-password-input").value = "temp-secret";
+  dom.element("wifi-ssid-select").value = "Guest-Open";
+  dom.element("wifi-ssid-select").listeners.get("change")?.();
+  assert.equal(dom.element("wifi-password-field").hidden, true, "open network hides password field");
+  assert.equal(dom.element("wifi-password-input").value, "", "switching to open network clears password");
+  dom.element("wifi-ssid-select").value = "Home-WiFi";
+  dom.element("wifi-ssid-select").listeners.get("change")?.();
+  assert.equal(dom.element("wifi-password-field").hidden, false, "secured network restores password field");
 
   // Wrong password stays in the modal with an inline error and never leaks binary Improv frames into the log.
   dom.element("wifi-password-input").value = "wrong-pass";
   await controller.connectWifi();
   assert.equal(dom.element("wifi-setup-modal").hidden, false);
-  assert.equal(dom.element("wifi-status-pill").dataset.state, "error");
+  assert.equal(dom.element("wifi-feedback").hidden, false);
+  assert.equal(dom.element("wifi-feedback").dataset.level, "error");
   assert.match(dom.element("wifi-feedback").textContent, /Unable to connect/);
   assert.doesNotMatch(dom.element("serial-monitor-output").textContent, /IMPROV/);
   assert.match(dom.element("serial-monitor-output").textContent, /authentication failed/);

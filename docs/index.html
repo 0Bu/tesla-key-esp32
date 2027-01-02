@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'sha256-jivEUskKJUJDPFtzFXYYCc2JwOASbjkj+wSMOdS/B08='; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'sha256-3Sjr48s4zuIr5TxOU/KY4vOftX0gmiHRAMHMk+wFiHc='; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'; worker-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#e82127">
 <title>Install tesla-key-esp32</title>
@@ -126,14 +126,6 @@ body.modal-open { overflow:hidden; }
 }
 .wifi-logo svg { width:20px; height:20px; fill:currentColor; }
 .wifi-title { margin:0; font-size:20px; font-weight:650; letter-spacing:-.3px; line-height:1.2; }
-.wifi-badge {
-  flex:none; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:650;
-  color:var(--muted); background:var(--soft);
-}
-.wifi-badge[data-state="busy"] { color:var(--accent-hover); background:var(--accent-tint); }
-.wifi-badge[data-state="error"] { color:var(--err); background:color-mix(in srgb,var(--err) 14%,var(--card)); }
-.wifi-sub { margin:0; font-size:13.5px; color:var(--muted); line-height:1.45; }
-.wifi-sub strong { color:var(--fg); font-weight:650; }
 .wifi-form { display:flex; flex-direction:column; gap:14px; }
 .wifi-field { display:flex; flex-direction:column; gap:7px; }
 .wifi-field-top {
@@ -146,11 +138,20 @@ body.modal-open { overflow:hidden; }
 }
 .wifi-scan-btn:hover:not(:disabled) { color:var(--fg); background:var(--soft); }
 .wifi-scan-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.wifi-swrap { position:relative; }
 .wifi-input, .wifi-select {
   width:100%; min-height:48px; padding:0 14px; border-radius:12px; border:1px solid var(--line);
   background:var(--soft); color:var(--fg); font:inherit; font-size:15px;
   transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease;
 }
+.wifi-select { appearance:none; -webkit-appearance:none; padding-right:40px; cursor:pointer; }
+.wifi-select:disabled { cursor:default; }
+.wifi-caret {
+  position:absolute; right:14px; top:50%; transform:translateY(-50%); width:16px; height:16px;
+  pointer-events:none; fill:none; stroke:var(--muted); stroke-width:1.75;
+  stroke-linecap:round; stroke-linejoin:round;
+}
+.wifi-select:disabled + .wifi-caret { opacity:.6; }
 .wifi-input::placeholder { color:var(--muted); opacity:.75; }
 .wifi-input:focus, .wifi-select:focus {
   outline:none; background:var(--card); border-color:var(--accent);
@@ -251,23 +252,23 @@ body.modal-open { overflow:hidden; }
           <span class="wifi-logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></span>
           <h2 class="wifi-title" id="wifi-setup-title">Wi-Fi setup</h2>
         </div>
-        <span class="wifi-badge" id="wifi-status-pill" data-state="ready">USB · Improv</span>
       </div>
 
       <form class="wifi-form" id="wifi-setup-form" novalidate>
-        <p class="wifi-sub">Connect your <strong>tesla-key-esp32</strong> to your home 2.4 GHz Wi-Fi over USB. Once connected, <code>tesla-key-esp32.local</code> opens automatically.</p>
-
         <div class="wifi-field">
           <div class="wifi-field-top">
             <label for="wifi-ssid-select">Wi-Fi network (SSID)</label>
             <button class="wifi-scan-btn" type="button" id="wifi-scan-button">Rescan</button>
           </div>
-          <select class="wifi-select" id="wifi-ssid-select"></select>
+          <div class="wifi-swrap">
+            <select class="wifi-select" id="wifi-ssid-select"></select>
+            <svg class="wifi-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+          </div>
           <input class="wifi-input" id="wifi-ssid-input" type="text" maxlength="32"
                  placeholder="MyHomeNetwork" autocomplete="off" spellcheck="false" hidden>
         </div>
 
-        <div class="wifi-field">
+        <div class="wifi-field" id="wifi-password-field">
           <div class="wifi-field-top">
             <label for="wifi-password-input">Wi-Fi password</label>
           </div>
@@ -276,8 +277,8 @@ body.modal-open { overflow:hidden; }
                    placeholder="••••••••" autocomplete="off" spellcheck="false">
             <button class="wifi-eye" type="button" id="wifi-password-toggle" aria-label="Show password">Show</button>
           </div>
-          <p class="wifi-help" id="wifi-feedback" role="status" aria-live="polite">Leave empty for an open network; otherwise use 8–63 UTF-8 bytes or a 64-hex PSK.</p>
         </div>
+        <p class="wifi-help" id="wifi-feedback" role="status" aria-live="polite" hidden></p>
 
         <div class="wifi-actions">
           <button class="wifi-pill" type="button" id="wifi-skip-button">Skip</button>
