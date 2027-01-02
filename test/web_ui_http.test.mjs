@@ -1217,6 +1217,102 @@ test("editMqtt supports separate username/password auth, enforces MQTTS, and cle
   await openSyslog;
 });
 
+test("editMqtt keeps the dialog open while checking, shows probe errors inline, and closes only on success or cancel", async () => {
+  const { context, element, fire } = loadUi({ listeners: true });
+  const requests = [];
+  const toasts = [];
+  context.toast = (msg, kind, key) => toasts.push({ msg, kind, key });
+
+  let resolvePost;
+  context.fetch = (url, opts) => {
+    requests.push([url, JSON.parse(opts.body)]);
+    return new Promise((resolve) => { resolvePost = resolve; });
+  };
+
+  context.state = { mqtt: { configured: true, broker: "old.example:1883", tls: false, auth: false } };
+  const editDone = context.editMqtt();
+  element("askInput").value = "bad.example:8883";
+  context.askValidate();
+  element("askAuthUser").value = "ha";
+  element("askAuthPass").value = "s3cr3t";
+  context.askValidate();
+
+  // Submit starts inline probe: modal stays open, fields/buttons locked, button shows Checking…
+  context.askSubmit();
+  assert.equal(element("askModal").classList.contains("hide"), false);
+  assert.equal(element("askOk").textContent, "Checking…");
+  assert.equal(element("askOk").disabled, true);
+  assert.equal(element("askCancel").disabled, true);
+  assert.equal(element("askInput").disabled, true);
+  assert.equal(element("askAuthUser").disabled, true);
+  assert.equal(element("askAuthPass").disabled, true);
+  assert.equal(context.cfgBusy, true);
+  assert.equal(toasts.length, 0, "no redundant load toast while checking inline");
+  assert.deepEqual(requests.splice(0), [["/set_mqtt", { broker: "bad.example:8883", username: "ha", password: "s3cr3t" }]]);
+
+  // Duplicate submit, cancel click, backdrop click, and Escape are ignored while probe is in flight.
+  context.askSubmit();
+  element("askCancel").onclick();
+  fire("click", { target: element("askBackdrop") });
+  fire("keydown", { key: "Escape", preventDefault() {} });
+  assert.equal(requests.length, 0);
+  assert.equal(element("askModal").classList.contains("hide"), false);
+
+  // Server probe failure keeps the modal open, preserves input values, and displays the error inline.
+  const errReason = "broker TLS handshake or certificate verification failed — not saved";
+  resolvePost({ ok: false, status: 502, async json() { return { response: { result: false, reason: errReason } }; } });
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(element("askModal").classList.contains("hide"), false);
+  assert.equal(element("askErr").classList.contains("hide"), false);
+  assert.equal(element("askErr").textContent, errReason);
+  assert.equal(element("askInput").classList.contains("invalid"), true);
+  assert.equal(element("askInput").value, "bad.example:8883");
+  assert.equal(element("askAuthUser").value, "ha");
+  assert.equal(element("askAuthPass").value, "s3cr3t");
+  assert.equal(element("askInput").disabled, false);
+  assert.equal(element("askAuthUser").disabled, false);
+  assert.equal(element("askAuthPass").disabled, false);
+  assert.equal(element("askCancel").disabled, false);
+  assert.equal(element("askOk").disabled, false);
+  assert.equal(element("askOk").textContent, "Save & connect");
+  assert.equal(context.cfgBusy, false);
+  assert.equal(toasts.length, 0, "inline failure does not emit duplicate error toast");
+
+  // Editing clears the inline server error; fixing the broker and retrying succeeds and closes the modal.
+  element("askInput").value = "good.example:8883";
+  context.askValidate();
+  assert.equal(element("askErr").classList.contains("hide"), true);
+  assert.equal(element("askInput").classList.contains("invalid"), false);
+
+  context.askSubmit();
+  assert.equal(element("askOk").textContent, "Checking…");
+  resolvePost({ ok: true, status: 200, async json() { return { response: { result: true, reason: "MQTT broker saved — rebooting" } }; } });
+  await editDone;
+
+  assert.equal(element("askModal").classList.contains("hide"), true);
+  assert.equal(context.cfgBusy, false);
+  assert.deepEqual(requests.splice(0), [["/set_mqtt", { broker: "good.example:8883", username: "ha", password: "s3cr3t" }]]);
+  assert.deepEqual(toasts.at(-1), { msg: "MQTT broker saved — rebooting", kind: "info", key: "mqtt" });
+
+  // OTA preemption (askClose(null)) during an in-flight probe closes cleanly and ignores late failures.
+  const preempted = context.editMqtt();
+  element("askInput").value = "slow.example:1883";
+  context.askValidate();
+  context.askSubmit();
+  assert.equal(element("askOk").textContent, "Checking…");
+  context.askClose(null);
+  await preempted;
+  assert.equal(element("askModal").classList.contains("hide"), true);
+  assert.equal(element("askInput").disabled, false);
+  assert.equal(element("askCancel").disabled, false);
+  resolvePost({ ok: false, status: 502, async json() { return { response: { result: false, reason: "late error" } }; } });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(element("askModal").classList.contains("hide"), true);
+  assert.equal(element("askErr").textContent, "");
+  assert.equal(context.cfgBusy, false);
+});
+
 
 test("loadOtaChangelog fetches /ota/changelog and returns text or empty string on 204", async () => {
   const { context } = loadUi();
