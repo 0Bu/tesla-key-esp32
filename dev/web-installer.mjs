@@ -16,7 +16,7 @@ import {
 } from "./esp-serial-flasher.mjs";
 import {
   IMPROV_ERROR, IMPROV_STATE, ImprovSerialClient, createImprovSerialStream, improvErrorMessage,
-  improvStateLabel, sanitizeImprovUrl
+  sanitizeImprovUrl
 } from "./improv-serial.mjs";
 
 const PROJECT_NAME = "tesla-key-esp32";
@@ -1167,13 +1167,12 @@ export function attachWebInstaller({
   const flashButton = element("flash-button");
   const cleanFlashButton = element("clean-flash-button");
   const wifiModal = element("wifi-setup-modal");
-  const wifiBackdrop = element("wifi-modal-backdrop");
-  const wifiStatusPill = element("wifi-status-pill");
   const wifiScanButton = element("wifi-scan-button");
   const wifiSkipButton = element("wifi-skip-button");
   const wifiForm = element("wifi-setup-form");
   const wifiSsidSelect = element("wifi-ssid-select");
   const wifiSsidInput = element("wifi-ssid-input");
+  const wifiPasswordField = element("wifi-password-field");
   const wifiPasswordInput = element("wifi-password-input");
   const wifiPasswordToggle = element("wifi-password-toggle");
   const wifiFeedback = element("wifi-feedback");
@@ -1388,14 +1387,20 @@ export function attachWebInstaller({
     }
   };
 
-  const DEFAULT_WIFI_HELP = "Leave empty for an open network; otherwise use 8–63 UTF-8 bytes or a 64-hex PSK.";
-
-  const updateWifiPasswordPlaceholder = () => {
-    if (!wifiPasswordInput || !wifiSsidSelect) return;
+  const isSelectedNetworkOpen = () => {
+    if (!wifiSsidSelect || wifiSsidSelect.value === MANUAL_SSID_VALUE) return false;
     const selected = wifiState.networks.find((item) => item.ssid === wifiSsidSelect.value);
-    wifiPasswordInput.placeholder = selected && !selected.secured
-      ? "Open network (no password)"
-      : "••••••••";
+    return Boolean(selected && !selected.secured);
+  };
+
+  const syncWifiPasswordField = () => {
+    const open = isSelectedNetworkOpen();
+    if (wifiPasswordField) wifiPasswordField.hidden = open;
+    if (open) {
+      clearWifiPassword();
+    } else if (wifiPasswordInput) {
+      wifiPasswordInput.placeholder = "••••••••";
+    }
   };
 
   const renderWifiNetworkOptions = () => {
@@ -1432,7 +1437,7 @@ export function attachWebInstaller({
     if (wifiSsidInput) {
       wifiSsidInput.hidden = wifiSsidSelect.value !== MANUAL_SSID_VALUE;
     }
-    updateWifiPasswordPlaceholder();
+    syncWifiPasswordField();
   };
 
   const syncWifiModal = () => {
@@ -1445,19 +1450,6 @@ export function attachWebInstaller({
     body?.classList?.toggle?.("modal-open", visible);
     const busy = wifiState.scanning || wifiState.provisioning;
 
-    if (wifiStatusPill) {
-      let pillState = "ready";
-      let pillLabel = "USB · Improv";
-      if (wifiState.provisioning) { pillState = "busy"; pillLabel = "Connecting…"; }
-      else if (wifiState.scanning) { pillState = "busy"; pillLabel = "Scanning…"; }
-      else if (wifiState.feedbackLevel === "error") { pillState = "error"; pillLabel = "Error"; }
-      else if (wifiState.deviceState === IMPROV_STATE.AWAITING_AUTHORIZATION) {
-        pillState = "busy"; pillLabel = improvStateLabel(wifiState.deviceState);
-      }
-      wifiStatusPill.dataset.state = pillState;
-      wifiStatusPill.textContent = pillLabel;
-    }
-
     if (wifiScanButton) {
       wifiScanButton.disabled = busy || !wifiState.client;
       wifiScanButton.textContent = wifiState.scanning ? "Scanning…" : "Rescan";
@@ -1469,6 +1461,7 @@ export function attachWebInstaller({
     }
     if (wifiPasswordInput) wifiPasswordInput.disabled = busy;
     if (wifiPasswordToggle) wifiPasswordToggle.disabled = busy;
+    syncWifiPasswordField();
     if (wifiSkipButton) wifiSkipButton.disabled = wifiState.provisioning;
     if (wifiConnectButton) {
       wifiConnectButton.disabled = busy || !wifiState.client || wifiState.deviceState === IMPROV_STATE.AWAITING_AUTHORIZATION;
@@ -1476,7 +1469,8 @@ export function attachWebInstaller({
       wifiConnectButton.setAttribute("aria-busy", wifiState.provisioning ? "true" : "false");
     }
     if (wifiFeedback) {
-      wifiFeedback.textContent = wifiState.feedback || DEFAULT_WIFI_HELP;
+      wifiFeedback.textContent = wifiState.feedback;
+      wifiFeedback.hidden = !wifiState.feedback;
       wifiFeedback.dataset.level = wifiState.feedback ? wifiState.feedbackLevel : "info";
     }
     if (visible && wasHidden) {
@@ -1592,7 +1586,9 @@ export function attachWebInstaller({
       : (wifiSsidSelect && wifiSsidSelect.value !== MANUAL_SSID_VALUE
         ? wifiSsidSelect.value
         : (wifiSsidInput?.value || "").trim());
-    const chosenPassword = typeof ssid === "string" ? password : (wifiPasswordInput?.value || "");
+    const chosenPassword = typeof ssid === "string"
+      ? password
+      : (isSelectedNetworkOpen() ? "" : (wifiPasswordInput?.value || ""));
     if (!chosenSsid) {
       wifiState.feedback = "Enter or select a Wi-Fi network name.";
       wifiState.feedbackLevel = "error";
@@ -2145,16 +2141,13 @@ export function attachWebInstaller({
   disconnectButton.addEventListener("click", disconnectAndUnpair);
   resetButton.addEventListener("click", reset);
   wifiSkipButton?.addEventListener("click", closeWifiModal);
-  wifiBackdrop?.addEventListener("click", closeWifiModal);
   wifiModal?.ownerDocument?.addEventListener?.("keydown", (event) => {
     if (!wifiState.open) return;
-    if (event.key === "Escape") {
-      closeWifiModal();
-      return;
-    }
     if (event.key === "Tab") {
-      const focusables = [wifiScanButton, wifiSsidSelect, wifiSsidInput, wifiPasswordInput,
-        wifiPasswordToggle, wifiSkipButton, wifiConnectButton]
+      const passwordVisible = !wifiPasswordField?.hidden;
+      const focusables = [wifiScanButton, wifiSsidSelect, wifiSsidInput,
+        ...(passwordVisible ? [wifiPasswordInput, wifiPasswordToggle] : []),
+        wifiSkipButton, wifiConnectButton]
         .filter((el) => el && !el.hidden && !el.disabled);
       if (focusables.length === 0) return;
       const active = wifiModal.ownerDocument.activeElement;
@@ -2177,7 +2170,7 @@ export function attachWebInstaller({
       wifiSsidInput.hidden = !manual;
       if (manual) wifiSsidInput.focus();
     }
-    updateWifiPasswordPlaceholder();
+    syncWifiPasswordField();
   });
   wifiPasswordToggle?.addEventListener("click", () => {
     if (!wifiPasswordInput) return;
