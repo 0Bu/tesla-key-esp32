@@ -79,21 +79,21 @@ def check(shell: str) -> None:
                 ("improv-serial.mjs", root / "docs/improv-serial.mjs"),
                 ("serial-port-release.mjs", root / "docs/serial-port-release.mjs"),
                 ("web-installer.mjs", root / "docs/web-installer.mjs"),
-                ("vendor/esp-flasher-stub-1.5.0-esp32.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32.json"),
-                ("vendor/esp-flasher-stub-1.5.0-esp32c3.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32c3.json"),
-                ("vendor/esp-flasher-stub-1.5.0-esp32c6.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32c6.json"),
-                ("vendor/esp-flasher-stub-1.5.0-esp32s3.json", root / "docs/vendor/esp-flasher-stub-1.5.0-esp32s3.json"),
-                ("vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE", root / "docs/vendor/esp-flasher-stub-1.5.0.LICENSE-APACHE"),
-                ("vendor/esp-flasher-stub-1.5.0.LICENSE-MIT", root / "docs/vendor/esp-flasher-stub-1.5.0.LICENSE-MIT"),
+                ("vendor/esp-flasher-stub-2.2.0-esp32.json", root / "docs/vendor/esp-flasher-stub-2.2.0-esp32.json"),
+                ("vendor/esp-flasher-stub-2.2.0-esp32c3.json", root / "docs/vendor/esp-flasher-stub-2.2.0-esp32c3.json"),
+                ("vendor/esp-flasher-stub-2.2.0-esp32c6.json", root / "docs/vendor/esp-flasher-stub-2.2.0-esp32c6.json"),
+                ("vendor/esp-flasher-stub-2.2.0-esp32s3.json", root / "docs/vendor/esp-flasher-stub-2.2.0-esp32s3.json"),
+                ("vendor/esp-flasher-stub-2.2.0.LICENSE-APACHE", root / "docs/vendor/esp-flasher-stub-2.2.0.LICENSE-APACHE"),
+                ("vendor/esp-flasher-stub-2.2.0.LICENSE-MIT", root / "docs/vendor/esp-flasher-stub-2.2.0.LICENSE-MIT"),
             ):
                 assert (output / relative).read_bytes() == source.read_bytes(), relative
             assert sorted(p.name for p in (output / "vendor").iterdir()) == [
-                "esp-flasher-stub-1.5.0-esp32.json",
-                "esp-flasher-stub-1.5.0-esp32c3.json",
-                "esp-flasher-stub-1.5.0-esp32c6.json",
-                "esp-flasher-stub-1.5.0-esp32s3.json",
-                "esp-flasher-stub-1.5.0.LICENSE-APACHE",
-                "esp-flasher-stub-1.5.0.LICENSE-MIT",
+                "esp-flasher-stub-2.2.0-esp32.json",
+                "esp-flasher-stub-2.2.0-esp32c3.json",
+                "esp-flasher-stub-2.2.0-esp32c6.json",
+                "esp-flasher-stub-2.2.0-esp32s3.json",
+                "esp-flasher-stub-2.2.0.LICENSE-APACHE",
+                "esp-flasher-stub-2.2.0.LICENSE-MIT",
             ]
             footer = (output / "index.html").read_text().split('<footer class="installer-footer">', 1)[1].split("</footer>", 1)[0]
             assert 'href="./LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a>' in footer

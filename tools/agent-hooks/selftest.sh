@@ -49,7 +49,7 @@ if AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/body-ok.md" \
   echo "selftest: missing conditional \$feature-docs unexpectedly passed" >&2
   exit 1
 fi
-for pages_file in "docs/esp-serial-flasher.mjs" "docs/improv-serial.mjs" "docs/vendor/esp-flasher-stub-1.5.0-esp32.json"; do
+for pages_file in "docs/esp-serial-flasher.mjs" "docs/improv-serial.mjs" "docs/vendor/esp-flasher-stub-2.2.0-esp32.json"; do
   printf '%s\n' "$pages_file" >"$tmp/files-pages.txt"
   if AGENT_POLICY_CI=1 AGENT_PR_BODY_FILE="$tmp/body-ok.md" \
     AGENT_PR_HEAD_SHA="$head_sha" AGENT_CHANGED_FILES_FILE="$tmp/files-pages.txt" \

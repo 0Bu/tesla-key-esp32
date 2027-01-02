@@ -1,5 +1,5 @@
 // Standalone, dependency-free Web Serial ROM/stub flasher for the four supported Espressif targets:
-// ESP32, ESP32-C3, ESP32-C6, and ESP32-S3, using pinned official esp-flasher-stub v1.5.0 payloads
+// ESP32, ESP32-C3, ESP32-C6, and ESP32-S3, using pinned official esp-flasher-stub v2.2.0 payloads
 // (Apache-2.0 OR MIT). Protocol constants and register layouts follow Espressif's ROM/stub
 // bootloader protocol and ESP-IDF v6.1.1.
 
@@ -14,7 +14,7 @@ export const ESP_FLASH_WRITE_SIZE = 0x4000;
 export const ESP_ROM_RAM_BLOCK = 0x1800;
 export const ESP_USB_OTG_RAM_BLOCK = 0x800;
 export const ESP_CHECKSUM_MAGIC = 0xef;
-export const ESP_FLASHER_STUB_VERSION = "1.5.0";
+export const ESP_FLASHER_STUB_VERSION = "2.2.0";
 
 export const ESP_MEM_BEGIN = 0x05;
 export const ESP_MEM_END = 0x06;
@@ -657,7 +657,7 @@ export const CHIP_DEFINITIONS = Object.freeze([
     getMinorChipVersion: async (flasher, options) => (await readEsp32Revision(flasher, options)).minor,
     getChipDescription: describeEsp32,
     stubPath: `./vendor/esp-flasher-stub-${ESP_FLASHER_STUB_VERSION}-esp32.json`,
-    stubSha256: "d033e0acd4d849d7f6586200a5de661a61533ebf436f5e3b06491a750fa3cfb3"
+    stubSha256: "0ea454861cdbbad67126a96a1231dd8fe86554eda528e1c1ad5740e054576d5d"
   }),
   Object.freeze({
     chipName: "ESP32-C3",
@@ -682,7 +682,7 @@ export const CHIP_DEFINITIONS = Object.freeze([
     getMinorChipVersion: async (flasher, options) => (await readEsp32C3Revision(flasher, options)).minor,
     getChipDescription: describeEsp32C3,
     stubPath: `./vendor/esp-flasher-stub-${ESP_FLASHER_STUB_VERSION}-esp32c3.json`,
-    stubSha256: "c3124cdc662459d791a2ede74fe47a130b5283310a683f92d638b00156ca33f2"
+    stubSha256: "f7a743c914f8c79e59f2aa5d534f34216129ef7006d710986390017ad2c3923d"
   }),
   Object.freeze({
     chipName: "ESP32-C6",
@@ -710,7 +710,7 @@ export const CHIP_DEFINITIONS = Object.freeze([
     getMinorChipVersion: async (flasher, options) => (await readEsp32C6Revision(flasher, options)).minor,
     getChipDescription: describeEsp32C6,
     stubPath: `./vendor/esp-flasher-stub-${ESP_FLASHER_STUB_VERSION}-esp32c6.json`,
-    stubSha256: "7db82662a9ffdb1f8f0a6627564ca7db4a93a59ae8d2daaa73c8733a29e5256a"
+    stubSha256: "f377445743bd1a85a479b0901dbc7bba49441a45bc3c4c8a5ff90ababfa1cfbd"
   }),
   Object.freeze({
     chipName: "ESP32-S3",
@@ -738,7 +738,7 @@ export const CHIP_DEFINITIONS = Object.freeze([
     getMinorChipVersion: async (flasher, options) => (await readEsp32S3Revision(flasher, options)).minor,
     getChipDescription: describeEsp32S3,
     stubPath: `./vendor/esp-flasher-stub-${ESP_FLASHER_STUB_VERSION}-esp32s3.json`,
-    stubSha256: "7b414c1efb473c724e5b62e8fa0785370111c407a7b1f70b3afe747a47390403"
+    stubSha256: "02363c2674ee9d8df3d2087ae3e68a3090b6cba14fa85c7c75c78c5d11e97ede"
   })
 ]);
 
