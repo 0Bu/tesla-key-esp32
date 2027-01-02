@@ -186,7 +186,9 @@ int main() {
     assert(retained == "offline" && s_need_discovery);
     assert(pub(s_avail.c_str(), "online"));
     stop_ok = true;
+    const TickType_t t_before_probe_pause = now;
     assert(mqtt_ha_pause_for_probe() && !s_connected && !mqtt_ha_ready_to_publish());
+    assert(now - t_before_probe_pause == tk::kMqttOtaPauseReclaimMs);
     assert(retained == "offline" && !pub(s_avail.c_str(), "online"));
     assert(!mqtt_ha_pause_for_probe());
     mqtt_ha_resume_after_probe();

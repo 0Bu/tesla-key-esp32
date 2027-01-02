@@ -35,7 +35,7 @@ curl -s "http://${DEVICE_IP:?set DEVICE_IP to the approved board address}/status
   ble:  {connected: .ble.connected, rssi: .ble.rssi,
          connect_fail: .ble.connect_fail, car_connectable: .ble.car_connectable},
   mqtt: {configured: .mqtt.configured, connected: .mqtt.connected,
-         tls: .mqtt.tls, error: .mqtt.error},
+         tls: .mqtt.tls, auth: .mqtt.auth, error: .mqtt.error},
   sys:  {board_mac: .sys.board_mac,
          largest_block: .sys.largest_block, free_heap: .sys.free_heap,
          uptime_s: .sys.uptime_s, reset_reason: .sys.reset_reason,
@@ -89,7 +89,7 @@ owns the policy. A healthy current sample does not explain a past reboot.
 |---|---|---|
 | BLE failures, non-connectable advert | Connection limit/another holder; weak signal is another possibility | One board per car, range/other connection check; do not infer a firmware defect |
 | `last_reboot:heap:<n>` | Sustained exhaustion was handled; repeated restarts do not solve its cause | Inspect prior heap/activity evidence; preserve watchdog limits |
-| MQTT disconnected, uptime stable | Network or broker/TLS failure, not proof of crash | Inspect transport/error; never downgrade TLS silently |
+| MQTT disconnected, uptime stable | Network, broker, auth, or TLS failure, not proof of crash | Inspect transport/auth/error; never downgrade TLS silently |
 | `/ota/status` `download or image validation failed` | Wrong authority is one possibility; transport/corruption/chip/revision also need exclusion | Verified `$usb-recovery` only after matching evidence and separate approval |
 | Boot loop before app_main after local flash | Unsigned app fails startup signature check | Signed-artifact recovery, separately authorized |
 | `reauth:true` or `paired:false` | Attention hint or no observed stored VCSEC session; neither proves deletion on the car. `reauth` may coexist with `paired:true`. | Preserve identity and stored sessions; inspect the evidence. Same-key enrollment retries automatically; if it is needed, propose the user's step from the [User guide](../../../docs/USER_GUIDE.md#pairing-and-identity): NFC keycard on the reader, then the touchscreen confirmation. |

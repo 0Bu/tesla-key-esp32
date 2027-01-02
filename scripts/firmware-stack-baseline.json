@@ -15,7 +15,6 @@
         "CMakeFiles/__idf_main.dir/board.cpp.su": {},
         "CMakeFiles/__idf_main.dir/command_exec.cpp.su": {},
         "CMakeFiles/__idf_main.dir/config_blob.cpp.su": {
-          "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::cfg_load_for_update(NvsStorageAdapter&, ConfigBlob&)": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::load_legacy(NvsStorageAdapter&, ConfigBlob&)": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::ConfigUpdateResult tk::cfg_update_ota_channel(NvsStorageAdapter&, uint8_t, bool (*)(const ConfigBlob&))": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::WifiTrialResolution tk::cfg_resolve_wifi_trial(NvsStorageAdapter&, WifiTrialResolution (*)(const ConfigBlob&), bool)": 272,
@@ -134,7 +133,6 @@
         "CMakeFiles/__idf_main.dir/board.cpp.su": {},
         "CMakeFiles/__idf_main.dir/command_exec.cpp.su": {},
         "CMakeFiles/__idf_main.dir/config_blob.cpp.su": {
-          "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::cfg_load_for_update(NvsStorageAdapter&, ConfigBlob&)": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::load_legacy(NvsStorageAdapter&, ConfigBlob&)": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::ConfigUpdateResult tk::cfg_update_ota_channel(NvsStorageAdapter&, uint8_t, bool (*)(const ConfigBlob&))": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::WifiTrialResolution tk::cfg_resolve_wifi_trial(NvsStorageAdapter&, WifiTrialResolution (*)(const ConfigBlob&), bool)": 272,
@@ -254,7 +252,6 @@
         "CMakeFiles/__idf_main.dir/board.cpp.su": {},
         "CMakeFiles/__idf_main.dir/command_exec.cpp.su": {},
         "CMakeFiles/__idf_main.dir/config_blob.cpp.su": {
-          "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::cfg_load_for_update(NvsStorageAdapter&, ConfigBlob&)": 256,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::load_legacy(NvsStorageAdapter&, ConfigBlob&)": 256,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::ConfigUpdateResult tk::cfg_update_ota_channel(NvsStorageAdapter&, uint8_t, bool (*)(const ConfigBlob&))": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::WifiTrialResolution tk::cfg_resolve_wifi_trial(NvsStorageAdapter&, WifiTrialResolution (*)(const ConfigBlob&), bool)": 272,
@@ -373,7 +370,6 @@
         "CMakeFiles/__idf_main.dir/board.cpp.su": {},
         "CMakeFiles/__idf_main.dir/command_exec.cpp.su": {},
         "CMakeFiles/__idf_main.dir/config_blob.cpp.su": {
-          "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::cfg_load_for_update(NvsStorageAdapter&, ConfigBlob&)": 256,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: bool tk::load_legacy(NvsStorageAdapter&, ConfigBlob&)": 256,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::ConfigUpdateResult tk::cfg_update_ota_channel(NvsStorageAdapter&, uint8_t, bool (*)(const ConfigBlob&))": 272,
           "/COMPONENT_MAIN_DIR/config_blob.cpp :: tk::WifiTrialResolution tk::cfg_resolve_wifi_trial(NvsStorageAdapter&, WifiTrialResolution (*)(const ConfigBlob&), bool)": 272,

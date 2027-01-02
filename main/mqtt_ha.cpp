@@ -848,7 +848,11 @@ bool mqtt_ha_pause_for_probe() noexcept {
     if (!s_configured.load()) return true;
     auto running = BridgeState::Running;
     if (!s_bridge_state.compare_exchange_strong(running, BridgeState::Paused)) return false;
-    return mqtt_ha_stop_paused_client() == MqttStopPausedResult::Stopped;
+    if (mqtt_ha_stop_paused_client() != MqttStopPausedResult::Stopped) return false;
+    // Yield briefly so FreeRTOS Idle reclaims the stopped mqtt_task stack (8 KiB for MQTTS)
+    // before the probe worker samples INTERNAL largest free block and allocates its client.
+    vTaskDelay(pdMS_TO_TICKS(tk::kMqttOtaPauseReclaimMs));
+    return true;
 }
 
 void mqtt_ha_resume_after_probe() noexcept {

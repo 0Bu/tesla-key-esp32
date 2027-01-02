@@ -12,7 +12,7 @@ normal services. App-only firmware replacement alone cannot repair corrupt setti
 | Failure | Key-preserving route |
 |---|---|
 | Pre-HTTP clock, driver, memory, network or startup failure | Retain serial evidence and diagnose the failing component. Use a compatible signed app-only install for a firmware defect. |
-| Recognized `TKC1` v1 corrupt CRC/body or truncated blob with its five-byte header | Consider cfg-only repair if existing NVS/key and independent board/key/VIN evidence pass and both identity journals are absent. Foreign, headerless and over-bound data refuse. |
+| Recognized `TKC1` v1/v2 corrupt CRC/body or truncated blob with its five-byte header | Consider cfg-only repair if existing NVS/key and independent board/key/VIN evidence pass and both identity journals are absent. Foreign, headerless and over-bound data refuse. |
 | Intact newer or unknown schema | Use a verified signed reader for that schema. An old reader cannot classify an unknown version as corruption. |
 | NVS init/open/type/read failure or missing/unparseable private key | USB diagnosis. Damaged secret storage needs a separate backup/recovery decision. Preserving NVS cannot recreate lost bytes. |
 | VIN or key journal, including malformed/empty entries, or ambiguous identity initialization | Preserve evidence and diagnose the specific transaction. Do not infer VIN from mirrors, damaged data or a short fingerprint. |
@@ -42,7 +42,7 @@ intentionally empty—MQTT, Syslog, and OTA channel; clears trial backups/flags 
 replacement rather than field recovery).
 
 Under its `ConfigRestart` owner, the device rechecks identity, journals, and raw image, reads only a
-recognized corrupt v1 blob, and fingerprints every other logical NVS entry internally (including
+recognized corrupt v1/v2 blob, and fingerprints every other logical NVS entry internally (including
 unknown namespaces/keys and stale legacy mirrors). Unsupported types, >96 retained entries,
 >4096-byte values, or any read/hash error refuse; no raw retained value or retention digest is sent
 to the host. The owner seals before the single `cfg` set/commit attempt. `Confirmed` requires a

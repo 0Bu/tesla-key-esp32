@@ -105,14 +105,13 @@ bool cfg_load(NvsStorageAdapter& cfg, ConfigBlob& out) {
 }
 
 bool cfg_load_for_update(NvsStorageAdapter& cfg, ConfigBlob& out) {
-    ConfigBlob loaded;
-    const ConfigLoadState state = cfg_load_state(cfg, loaded);
-    if (state == ConfigLoadState::Error) {
+    // cfg_load_state() stages locally inside both load_legacy() and config_blob_decode(),
+    // leaving `out` untouched on Error without needing another ConfigBlob on the caller's stack.
+    if (cfg_load_state(cfg, out) == ConfigLoadState::Error) {
         ESP_LOGE(TAG, "config blob unreadable — refusing to build a configuration change on "
                       "legacy mirrors");
         return false;
     }
-    out = std::move(loaded);
     return true;
 }
 

@@ -140,19 +140,24 @@ Receipt repair_once(Attempt& once, Store& store, Owner& owner,
     if (!once.begin()) { receipt.outcome=Outcome::AlreadyTerminal; return receipt; }
     try {
         if (!authority_matches(request,evidence) || request.replacement_size > kMaxBlob) return receipt;
-        ConfigBlob replacement;
-        if (!config_blob_decode(request.replacement.data(),request.replacement_size,replacement) ||
-            !replacement_is_complete(replacement,
-                std::string_view(request.known_vin.data(),request.known_vin.size()))) return receipt;
         Wiped<kMaxBlob> canonical;
-        const auto canonical_size=config_blob_encode(replacement,canonical.bytes.data(),canonical.bytes.size());
+        std::size_t canonical_size = 0;
+        {
+            ConfigBlob replacement;
+            if (!config_blob_decode(request.replacement.data(),request.replacement_size,replacement) ||
+                !replacement_is_complete(replacement,
+                    std::string_view(request.known_vin.data(),request.known_vin.size()))) return receipt;
+            canonical_size=config_blob_encode(replacement,canonical.bytes.data(),canonical.bytes.size());
+        }
         if (!canonical_size || canonical_size!=request.replacement_size ||
             std::memcmp(canonical.bytes.data(),request.replacement.data(),canonical_size)!=0) return receipt;
-        Wiped<kMaxBlob> current;
-        std::size_t current_size=0;
-        const auto raw=store.read_cfg(current.bytes.data(),current.bytes.size(),current_size);
-        if (classify_blob(raw,current.bytes.data(),current_size)!=BlobClass::RepairableCurrentCorruption)
-            return receipt;
+        {
+            Wiped<kMaxBlob> current;
+            std::size_t current_size=0;
+            const auto raw=store.read_cfg(current.bytes.data(),current.bytes.size(),current_size);
+            if (classify_blob(raw,current.bytes.data(),current_size)!=BlobClass::RepairableCurrentCorruption)
+                return receipt;
+        }
         Digest before{},after{};
         if (!store.retention_digest_excluding_cfg(before)) return receipt;
         // Consume the effect boundary BEFORE even nvs_set_blob. Any failure may have landed data;

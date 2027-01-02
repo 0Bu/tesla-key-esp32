@@ -35,10 +35,12 @@ every changed fact, compare code, tests, web UI, and all documented mirrors:
   the host-tested main/logic/net_link.hpp, mirrored by the numbers quoted in the
   "WiFi / LAN connectivity" section of docs/ARCHITECTURE.md. Distinct from the car-BLE link
   state; the watchdog must never reboot.
-- MQTT transport and TLS defaulting: the schemeless-broker rule in mqtt_ha_start (credentials
-  imply mqtts:// with no plaintext fallback) surfaces in /status mqtt.tls/mqtt.error, the web
-  UI's secured row, and the MQTT sections of docs/API.md, docs/ARCHITECTURE.md and — for
-  transport trust claims — docs/SECURITY.md.
+- MQTT transport, runtime auth, and TLS enforcement: `POST /set_mqtt`, `main/logic/mqtt_uri.hpp`,
+  and `mqtt_ha_start` (separate username/password fields require `mqtts://` with no plaintext
+  fallback and reject embedded `user:pass@` on new saves) surface in `/status`
+  `mqtt.tls`/`mqtt.auth`/`mqtt.error`, the web UI's MQTT row (`· secured`, `· auth`, `Error · ...`),
+  and the MQTT sections of `docs/API.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md` and — for
+  transport trust claims — `docs/SECURITY.md`.
 - Durable wall-clock stamps (key_created, paired_at, MQTT boot_time) gate on
   clock_is_authoritative() in main/time_sync.hpp; a clock merely restored from NVS is not
   authoritative.

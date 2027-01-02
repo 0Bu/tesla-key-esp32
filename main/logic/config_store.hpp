@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include "nvs_contract.hpp"
 #include "mqtt_uri.hpp"
 #include "service_target_limits.hpp"
@@ -317,7 +318,7 @@ inline bool config_blob_decode(const uint8_t* in, size_t len, ConfigBlob& out) {
 
     c.wifi_rollback_active = (flags & 1u) != 0;
     c.wifi_rolled_back     = (flags & 2u) != 0;
-    out = c;
+    out = std::move(c);
     return true;
 }
 
