@@ -406,7 +406,11 @@ def mutations(root: Path) -> list[tuple[str | None, Mutation]]:
         ("must start with columns", lambda r: edit(r, doc, "| Setting | Value | File | Feature ID |", "| Setting | Value | Feature ID | File |")),
         ("component esp_adc has no used-table row", lambda r: edit(r, "main/CMakeLists.txt", "    REQUIRES\n", "    REQUIRES\n        esp_adc\n")),
         ("names esp_eth, which is not a current component", lambda r: edit(r, "main/CMakeLists.txt", "        esp_eth\n", "")),
-        ("names esp_driver_uart, which is not a current component", lambda r: edit(r, "main/CMakeLists.txt", "list(APPEND TESLA_REPAIR_REQUIRES esp_driver_uart)", "")),
+        ("names esp_driver_uart, which is not a current component", lambda r: (
+            edit(r, "main/CMakeLists.txt", "list(APPEND TESLA_REPAIR_REQUIRES esp_driver_uart)", ""),
+            edit(r, "main/CMakeLists.txt", "        esp_driver_uart\n", ""),
+        )),
+        (None, lambda r: edit(r, "main/CMakeLists.txt", "        esp_driver_uart\n", "")),
         ("unexpected CMake variable ${EXTRA}", lambda r: edit(r, "main/CMakeLists.txt", "    REQUIRES\n", "    REQUIRES\n        ${EXTRA}\n")),
         (None, lambda r: edit(r, "main/CMakeLists.txt", "        esp_eth\n", "        esp_eth # Wired networking\n")),
         (None, lambda r: edit(r, "main/CMakeLists.txt", "        esp_eth\n", '        "esp_eth"\n')),
@@ -414,9 +418,11 @@ def mutations(root: Path) -> list[tuple[str | None, Mutation]]:
                              "#[=[\nidf_component_register(\n    REQUIRES esp_adc\n)\n"
                              "list(APPEND TESLA_REPAIR_REQUIRES esp_adc)\n]=]\n"
                              "# TESLA_REPAIR_REQUIREMENTS_BEGIN")),
-        ("names esp_driver_uart, which is not a current component", lambda r: edit(
-            r, "main/CMakeLists.txt", "    list(APPEND TESLA_REPAIR_REQUIRES esp_driver_uart)",
-            "    # list(APPEND TESLA_REPAIR_REQUIRES esp_driver_uart)")),
+        ("names esp_driver_uart, which is not a current component", lambda r: (
+            edit(r, "main/CMakeLists.txt", "    list(APPEND TESLA_REPAIR_REQUIRES esp_driver_uart)",
+                 "    # list(APPEND TESLA_REPAIR_REQUIRES esp_driver_uart)"),
+            edit(r, "main/CMakeLists.txt", "        esp_driver_uart\n", ""),
+        )),
         ("component espressif/led_strip has no used-table row", lambda r: edit(r, "main/idf_component.yml", "dependencies:\n", "dependencies:\n  espressif/led_strip:\n    version: \"==3.0.0\"\n")),
         ("component espressif/esp_lcd_st7735 has no used-table row", lambda r: edit(r, "main/idf_component.yml", "dependencies:\n", "dependencies:\n  \"espressif/esp_lcd_st7735\":\n    version: \"==1.0.0\"\n")),
         ("sdkconfig assignment missing", lambda r: append(r, "sdkconfig.defaults", "CONFIG_ESP_WIFI_AMPDU_RX_ENABLED=n\n")),

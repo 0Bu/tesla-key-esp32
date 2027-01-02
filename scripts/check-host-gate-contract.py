@@ -759,6 +759,7 @@ def validate(root: Path) -> None:
         "scripts/run-fuzz-smoke.sh",
         "scripts/verify-vendored-stub.sh",
         "test/esp_serial_flasher.test.mjs",
+        "test/improv_serial.test.mjs",
         "test/web_ui_browser_gate.py",
         "test/test_web_ui_browser_gate.py",
         "test/test_browser_cdp.py",

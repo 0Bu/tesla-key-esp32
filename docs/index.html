@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'sha256-q1KdqsHh9bcYJwmtCK+trImsbqQhTKZNBFLw/3Xk480='; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'sha256-jivEUskKJUJDPFtzFXYYCc2JwOASbjkj+wSMOdS/B08='; connect-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-src 'none'; worker-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#e82127">
 <title>Install tesla-key-esp32</title>
@@ -10,16 +10,16 @@
 :root {
   color-scheme: light dark;
   --bg:#F6F7F9; --card:#FFFFFF; --fg:#1A1D21; --muted:#5B626B; --line:#E6E8EC; --soft:#F1F3F5;
-  --accent:#E82127; --accent-hover:#BD151B; --accent-tint:#FFF0F1;
-  --log-bg:#F9FAFB; --log-fg:#3A4048; --warn:#9A5800; --err:#C42B2B; --ok:#18794E;
+  --accent:#E82127; --accent-hover:#BD151B; --accent-tint:#FFF0F1; --scrim:rgba(16,20,28,.42);
+  --log-bg:#F9FAFB; --log-fg:#3A4048; --warn:#9A5800; --err:#C42B2B; --ok:#16A34A;
   --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg:#0F1115; --card:#171A20; --fg:#F2F3F5; --muted:#9AA1AB; --line:#262A31; --soft:#1F242C;
-    --accent:#E82127; --accent-hover:#FF3B41; --accent-tint:#2D171A;
-    --log-bg:#12151A; --log-fg:#C8D0D9; --warn:#E5A445; --err:#F08080; --ok:#70D5A0;
+    --bg:#0F1115; --card:#171A20; --fg:#F2F3F5; --muted:#9AA1AB; --line:#2A2F38; --soft:#1F242C;
+    --accent:#E82127; --accent-hover:#FF3B41; --accent-tint:#2D171A; --scrim:rgba(0,0,0,.65);
+    --log-bg:#12151A; --log-fg:#C8D0D9; --warn:#E5A445; --err:#FF6B70; --ok:#22C55E;
   }
 }
 * { box-sizing:border-box; }
@@ -106,6 +106,87 @@ button:disabled { cursor:default; opacity:.5; }
 .installer-footer { margin:14px 4px 0; color:var(--muted); font-size:12px; text-align:center; }
 .installer-footer a { color:inherit; }
 
+/* Initial Wi-Fi setup modal styled to match the firmware's own setup and modal sheets. */
+body.modal-open { overflow:hidden; }
+.wifi-modal {
+  position:fixed; inset:0; z-index:20; display:flex; align-items:center; justify-content:center; padding:16px;
+}
+.wifi-backdrop { position:absolute; inset:0; background:var(--scrim); animation:wifi-fade .15s ease; }
+.wifi-sheet {
+  position:relative; width:100%; max-width:420px; max-height:calc(100vh - 32px); max-height:calc(100dvh - 32px);
+  overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:20px;
+  box-shadow:0 20px 60px rgba(0,0,0,.3); padding:24px 22px;
+  display:flex; flex-direction:column; gap:14px; animation:wifi-sheet .22s cubic-bezier(.2,.7,.3,1);
+}
+.wifi-top { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.wifi-brand { display:flex; align-items:center; gap:12px; min-width:0; }
+.wifi-logo {
+  width:38px; height:38px; flex:none; border-radius:11px; background:var(--accent); color:#fff;
+  display:grid; place-items:center; box-shadow:0 2px 8px rgba(232,33,39,.35);
+}
+.wifi-logo svg { width:20px; height:20px; fill:currentColor; }
+.wifi-title { margin:0; font-size:20px; font-weight:650; letter-spacing:-.3px; line-height:1.2; }
+.wifi-badge {
+  flex:none; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:650;
+  color:var(--muted); background:var(--soft);
+}
+.wifi-badge[data-state="busy"] { color:var(--accent-hover); background:var(--accent-tint); }
+.wifi-badge[data-state="error"] { color:var(--err); background:color-mix(in srgb,var(--err) 14%,var(--card)); }
+.wifi-sub { margin:0; font-size:13.5px; color:var(--muted); line-height:1.45; }
+.wifi-sub strong { color:var(--fg); font-weight:650; }
+.wifi-form { display:flex; flex-direction:column; gap:14px; }
+.wifi-field { display:flex; flex-direction:column; gap:7px; }
+.wifi-field-top {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  font-size:11.5px; font-weight:650; letter-spacing:.5px; text-transform:uppercase; color:var(--muted);
+}
+.wifi-scan-btn {
+  padding:2px 6px; border:0; border-radius:6px; background:none; color:var(--muted);
+  font-size:12px; font-weight:600; text-transform:none; letter-spacing:0; cursor:pointer;
+}
+.wifi-scan-btn:hover:not(:disabled) { color:var(--fg); background:var(--soft); }
+.wifi-scan-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.wifi-input, .wifi-select {
+  width:100%; min-height:48px; padding:0 14px; border-radius:12px; border:1px solid var(--line);
+  background:var(--soft); color:var(--fg); font:inherit; font-size:15px;
+  transition:border-color .15s ease,background-color .15s ease,box-shadow .15s ease;
+}
+.wifi-input::placeholder { color:var(--muted); opacity:.75; }
+.wifi-input:focus, .wifi-select:focus {
+  outline:none; background:var(--card); border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(232,33,39,.14);
+}
+.wifi-input:disabled, .wifi-select:disabled { opacity:.6; }
+.wifi-pwrap { position:relative; }
+.wifi-pwrap .wifi-input { padding-right:62px; }
+.wifi-eye {
+  position:absolute; right:6px; top:50%; transform:translateY(-50%); background:none; border:0;
+  padding:9px; color:var(--muted); cursor:pointer; font-size:12.5px; font-weight:600; border-radius:8px;
+}
+.wifi-eye:hover:not(:disabled) { color:var(--fg); }
+.wifi-eye:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.wifi-help { margin:0; font-size:12px; color:var(--muted); line-height:1.4; }
+.wifi-help[data-level="error"] { color:var(--err); font-weight:550; }
+.wifi-actions { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:4px; }
+.wifi-pill {
+  min-height:50px; padding:0 16px; border-radius:999px; font-size:15px; font-weight:650;
+  border:1px solid var(--line); background:transparent; color:var(--fg); cursor:pointer;
+  display:inline-flex; align-items:center; justify-content:center; text-decoration:none;
+  transition:transform .08s ease,background-color .15s ease,border-color .15s ease;
+}
+.wifi-pill:hover:not(:disabled) { background:var(--soft); }
+.wifi-pill:active:not(:disabled) { transform:scale(.985); }
+.wifi-pill:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.wifi-pill-primary {
+  border:0; background:var(--accent); color:#fff; box-shadow:0 6px 20px rgba(232,33,39,.32);
+}
+.wifi-pill-primary:hover:not(:disabled) { background:var(--accent-hover); }
+@keyframes wifi-fade { from { opacity:0; } to { opacity:1; } }
+@keyframes wifi-sheet { from { transform:scale(.96); opacity:0; } to { transform:none; opacity:1; } }
+
+@media (prefers-reduced-motion:reduce) {
+  .wifi-backdrop, .wifi-sheet { animation:none; }
+}
 @media (max-width:520px) {
   body { padding:12px; }
   .installer-card { padding:16px; }
@@ -161,6 +242,50 @@ button:disabled { cursor:default; opacity:.5; }
     <a href="./THIRD_PARTY.md" target="_blank" rel="noopener noreferrer">Third-party notices</a> ·
     <a href="https://github.com/0Bu/tesla-key-esp32/blob/main/docs/USER_GUIDE.md#updates-and-recovery" target="_blank" rel="noopener noreferrer">USB help</a> ·
     <a href="https://github.com/0Bu/tesla-key-esp32" target="_blank" rel="noopener noreferrer">Source</a> · not affiliated with Tesla, Inc.</footer>
+
+  <div class="wifi-modal" id="wifi-setup-modal" role="dialog" aria-modal="true" aria-labelledby="wifi-setup-title" hidden>
+    <div class="wifi-backdrop" id="wifi-modal-backdrop"></div>
+    <div class="wifi-sheet">
+      <div class="wifi-top">
+        <div class="wifi-brand">
+          <span class="wifi-logo" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/></svg></span>
+          <h2 class="wifi-title" id="wifi-setup-title">Wi-Fi setup</h2>
+        </div>
+        <span class="wifi-badge" id="wifi-status-pill" data-state="ready">USB · Improv</span>
+      </div>
+
+      <form class="wifi-form" id="wifi-setup-form" novalidate>
+        <p class="wifi-sub">Connect your <strong>tesla-key-esp32</strong> to your home 2.4 GHz Wi-Fi over USB. Once connected, <code>tesla-key-esp32.local</code> opens automatically.</p>
+
+        <div class="wifi-field">
+          <div class="wifi-field-top">
+            <label for="wifi-ssid-select">Wi-Fi network (SSID)</label>
+            <button class="wifi-scan-btn" type="button" id="wifi-scan-button">Rescan</button>
+          </div>
+          <select class="wifi-select" id="wifi-ssid-select"></select>
+          <input class="wifi-input" id="wifi-ssid-input" type="text" maxlength="32"
+                 placeholder="MyHomeNetwork" autocomplete="off" spellcheck="false" hidden>
+        </div>
+
+        <div class="wifi-field">
+          <div class="wifi-field-top">
+            <label for="wifi-password-input">Wi-Fi password</label>
+          </div>
+          <div class="wifi-pwrap">
+            <input class="wifi-input" id="wifi-password-input" type="password" maxlength="64"
+                   placeholder="••••••••" autocomplete="off" spellcheck="false">
+            <button class="wifi-eye" type="button" id="wifi-password-toggle" aria-label="Show password">Show</button>
+          </div>
+          <p class="wifi-help" id="wifi-feedback" role="status" aria-live="polite">Leave empty for an open network; otherwise use 8–63 UTF-8 bytes or a 64-hex PSK.</p>
+        </div>
+
+        <div class="wifi-actions">
+          <button class="wifi-pill" type="button" id="wifi-skip-button">Skip</button>
+          <button class="wifi-pill wifi-pill-primary" type="submit" id="wifi-connect-button">Save &amp; connect</button>
+        </div>
+      </form>
+    </div>
+  </div>
 </main>
 
 <script type="module" src="./installer-bootstrap.mjs"></script>

@@ -74,6 +74,7 @@
 #include "logic/ping_probe.hpp"
 #include "logic/runtime_admission.hpp"
 #include "logic/identity_recovery.hpp"
+#include "logic/improv_serial.hpp"
 #include "logic/charge_control.hpp"
 #include "logic/reset_reason.hpp"
 #include "logic/crashinfo.hpp"
@@ -13072,6 +13073,177 @@ static void test_crypto_warmup() {
     }
 }
 
+static void test_improv_serial() {
+    uint8_t frame[tk::kImprovMaxPacketBytes];
+
+    // 1. State and error packet encoding + checksum + trailing LF.
+    const size_t st_len = tk::improv_encode_state(tk::ImprovState::Ready, frame, sizeof(frame));
+    CHECK(st_len == 12);
+    CHECK(std::memcmp(frame, "IMPROV", 6) == 0);
+    CHECK(frame[6] == tk::kImprovVersion);
+    CHECK(frame[7] == static_cast<uint8_t>(tk::ImprovPacketType::CurrentState));
+    CHECK(frame[8] == 1);
+    CHECK(frame[9] == static_cast<uint8_t>(tk::ImprovState::Ready));
+    CHECK(frame[10] == tk::improv_checksum(frame, 10));
+    CHECK(frame[11] == 0x0A);
+    CHECK(tk::improv_encode_state(tk::ImprovState::Ready, frame, 11) == 0);  // fail closed
+
+    const size_t err_len = tk::improv_encode_error(tk::ImprovError::UnableToConnect, frame, sizeof(frame));
+    CHECK(err_len == 12);
+    CHECK(frame[7] == static_cast<uint8_t>(tk::ImprovPacketType::ErrorState));
+    CHECK(frame[9] == static_cast<uint8_t>(tk::ImprovError::UnableToConnect));
+    CHECK(frame[10] == tk::improv_checksum(frame, 10));
+
+    // 2. RPC result encoding (device info + empty scan terminator + capacity rejection).
+    const std::string_view info[] = {"tesla-key-esp32", "1.4.0", "ESP32-S3", "tesla-key-esp32"};
+    const size_t info_len = tk::improv_encode_rpc_result(tk::ImprovRpc::GetDeviceInfo, info, 4, frame, sizeof(frame));
+    CHECK(info_len > 13);
+    CHECK(frame[7] == static_cast<uint8_t>(tk::ImprovPacketType::RpcResult));
+    CHECK(frame[9] == static_cast<uint8_t>(tk::ImprovRpc::GetDeviceInfo));
+    CHECK(frame[info_len - 2] == tk::improv_checksum(frame, info_len - 2));
+    CHECK(frame[info_len - 1] == 0x0A);
+    CHECK(tk::improv_encode_rpc_result(tk::ImprovRpc::GetDeviceInfo, info, 4, frame, info_len - 1) == 0);
+
+    const size_t end_len = tk::improv_encode_rpc_result(tk::ImprovRpc::GetWifiNetworks, nullptr, 0, frame, sizeof(frame));
+    CHECK(end_len == 13);
+    CHECK(frame[8] == 2 && frame[9] == static_cast<uint8_t>(tk::ImprovRpc::GetWifiNetworks) && frame[10] == 0);
+
+    // 3. RSSI formatting bounds.
+    char rssi_buf[8];
+    CHECK(tk::improv_format_rssi(-47, rssi_buf, sizeof(rssi_buf)) == "-47");
+    CHECK(tk::improv_format_rssi(0, rssi_buf, sizeof(rssi_buf)) == "0");
+    CHECK(tk::improv_format_rssi(-150, rssi_buf, sizeof(rssi_buf)) == "-127");
+    CHECK(tk::improv_format_rssi(12, rssi_buf, sizeof(rssi_buf)) == "0");
+
+    // 4. Streaming parser: noise + overlapping "IIMPROV" prefix + GET_CURRENT_STATE.
+    tk::ImprovParser parser;
+    tk::ImprovCommand cmd{};
+    std::string captured_ssid;
+    std::string captured_pass;
+    auto build_rpc = [&](uint8_t cmd_id, const uint8_t* body, size_t body_len, uint8_t* dst) -> size_t {
+        uint8_t payload[255];
+        payload[0] = cmd_id;
+        payload[1] = static_cast<uint8_t>(body_len);
+        if (body_len > 0) std::memcpy(payload + 2, body, body_len);
+        return tk::improv_encode_packet(tk::ImprovPacketType::RpcCommand, payload, 2 + body_len, dst, tk::kImprovMaxPacketBytes);
+    };
+    auto feed_all = [&](const uint8_t* bytes, size_t len) -> tk::ImprovFeedStatus {
+        tk::ImprovFeedStatus last = tk::ImprovFeedStatus::NeedMore;
+        for (size_t i = 0; i < len; ++i) {
+            const auto st = parser.feed(bytes[i], cmd);
+            if (st == tk::ImprovFeedStatus::ValidCommand) {
+                // Views alias the parser buffer until the next feed() or reset(); capture at return.
+                captured_ssid.assign(cmd.ssid.data(), cmd.ssid.size());
+                captured_pass.assign(cmd.password.data(), cmd.password.size());
+            }
+            if (st != tk::ImprovFeedStatus::NeedMore) last = st;
+        }
+        return last;
+    };
+
+    const uint8_t noise[] = {'x', 'I', 'M', 'I'};
+    CHECK(feed_all(noise, sizeof(noise)) == tk::ImprovFeedStatus::NeedMore);
+    const size_t q_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::GetCurrentState), nullptr, 0, frame);
+    CHECK(feed_all(frame, q_len - 1) == tk::ImprovFeedStatus::ValidCommand);  // without trailing LF
+    CHECK(cmd.command == tk::ImprovRpc::GetCurrentState);
+
+    // 5. SEND_WIFI_SETTINGS decoding (normal + open network + bad checksum + trailing garbage).
+    const uint8_t wifi_body[] = {
+        4, 'H', 'o', 'm', 'e',
+        8, 's', '3', 'c', 'r', '3', 't', '!', '!'
+    };
+    const size_t w_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::SendWifiSettings), wifi_body, sizeof(wifi_body), frame);
+    CHECK(feed_all(frame, w_len) == tk::ImprovFeedStatus::ValidCommand);
+    CHECK(cmd.command == tk::ImprovRpc::SendWifiSettings);
+    CHECK(captured_ssid == "Home");
+    CHECK(captured_pass == "s3cr3t!!");
+    // Trailing LF already ran the deferred buffer wipe so secret bytes do not linger.
+    CHECK(cmd.password.empty() || cmd.password[0] == '\0');
+
+    const uint8_t open_body[] = {5, 'G', 'u', 'e', 's', 't', 0};
+    const size_t o_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::SendWifiSettings), open_body, sizeof(open_body), frame);
+    CHECK(feed_all(frame, o_len) == tk::ImprovFeedStatus::ValidCommand);
+    CHECK(captured_ssid == "Guest" && captured_pass.empty());
+
+    // Bad checksum must fail closed and recover cleanly on the next packet.
+    frame[o_len - 2] ^= 0x55;
+    CHECK(feed_all(frame, o_len) == tk::ImprovFeedStatus::ChecksumError);
+    const size_t s_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::GetWifiNetworks), nullptr, 0, frame);
+    CHECK(feed_all(frame, s_len) == tk::ImprovFeedStatus::ValidCommand);
+    CHECK(cmd.command == tk::ImprovRpc::GetWifiNetworks);
+
+    // Unknown RPC command and malformed payload lengths.
+    const size_t u_len = build_rpc(0x7F, nullptr, 0, frame);
+    CHECK(feed_all(frame, u_len) == tk::ImprovFeedStatus::UnknownCommand);
+
+    const uint8_t extra[] = {1};
+    const size_t bad_state_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::GetCurrentState), extra, sizeof(extra), frame);
+    CHECK(feed_all(frame, bad_state_len) == tk::ImprovFeedStatus::InvalidPacket);
+
+    const uint8_t trunc_wifi[] = {4, 'H', 'o', 'm', 'e'};  // missing password length byte
+    const size_t bad_wifi_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::SendWifiSettings), trunc_wifi, sizeof(trunc_wifi), frame);
+    CHECK(feed_all(frame, bad_wifi_len) == tk::ImprovFeedStatus::InvalidPacket);
+
+    // 6. Extra boundary coverage: empty SendWifiSettings, overflowing lengths, trailing bytes,
+    //    payload_len < 2, data_len mismatch, max payload_len = 255, wrong version/type + 'I' resync,
+    //    and encoder overflow/null-pointer rejection.
+    const size_t empty_wifi = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::SendWifiSettings), nullptr, 0, frame);
+    CHECK(feed_all(frame, empty_wifi) == tk::ImprovFeedStatus::InvalidPacket);
+
+    const uint8_t over_ssid[] = {10, 'H', 'o', 'm', 'e', 0};
+    const size_t over_ssid_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::SendWifiSettings), over_ssid, sizeof(over_ssid), frame);
+    CHECK(feed_all(frame, over_ssid_len) == tk::ImprovFeedStatus::InvalidPacket);
+
+    const uint8_t trail_wifi[] = {2, 'O', 'K', 1, 'x', 99};
+    const size_t trail_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::SendWifiSettings), trail_wifi, sizeof(trail_wifi), frame);
+    CHECK(feed_all(frame, trail_len) == tk::ImprovFeedStatus::InvalidPacket);
+
+    // payload_len = 1 (< 2)
+    const uint8_t tiny_p[1] = {0x02};
+    const size_t tiny_len = tk::improv_encode_packet(tk::ImprovPacketType::RpcCommand, tiny_p, 1, frame, sizeof(frame));
+    CHECK(feed_all(frame, tiny_len) == tk::ImprovFeedStatus::InvalidPacket);
+
+    // data_len != payload_len - 2
+    const uint8_t mismatch_p[3] = {0x02, 0x05, 0x00};
+    const size_t mis_len = tk::improv_encode_packet(tk::ImprovPacketType::RpcCommand, mismatch_p, 3, frame, sizeof(frame));
+    CHECK(feed_all(frame, mis_len) == tk::ImprovFeedStatus::InvalidPacket);
+
+    // Max-length packet (payload_len = 255, exercises buf_[264] under ASan/UBSan).
+    uint8_t max_body[253] = {};
+    max_body[0] = 32;
+    std::memset(max_body + 1, 'A', 32);
+    max_body[33] = 219;
+    std::memset(max_body + 34, 'B', 219);
+    const size_t max_len = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::SendWifiSettings), max_body, sizeof(max_body), frame);
+    CHECK(max_len == tk::kImprovMaxPacketBytes);
+    CHECK(feed_all(frame, max_len) == tk::ImprovFeedStatus::ValidCommand);
+    CHECK(captured_ssid.size() == 32 && captured_pass.size() == 219);
+    CHECK(captured_ssid == std::string(32, 'A') && captured_pass == std::string(219, 'B'));
+
+    // Wrong version followed immediately by 'I' starting a real packet, and wrong type followed by 'I'.
+    const uint8_t bad_ver[] = {'I', 'M', 'P', 'R', 'O', 'V'};
+    for (uint8_t b : bad_ver) CHECK(parser.feed(b, cmd) == tk::ImprovFeedStatus::NeedMore);
+    CHECK(parser.feed(frame[0], cmd) == tk::ImprovFeedStatus::InvalidPacket);  // 'I' re-arms pos_=1
+    // Feed remaining bytes of a GET_CURRENT_STATE frame starting after 'I'.
+    const size_t st_q = build_rpc(static_cast<uint8_t>(tk::ImprovRpc::GetCurrentState), nullptr, 0, frame);
+    CHECK(feed_all(frame + 1, st_q - 1) == tk::ImprovFeedStatus::ValidCommand);
+    CHECK(cmd.command == tk::ImprovRpc::GetCurrentState);
+
+    // Wrong type byte = 'I' re-arms pos_=1 too.
+    for (uint8_t b : bad_ver) CHECK(parser.feed(b, cmd) == tk::ImprovFeedStatus::NeedMore);
+    CHECK(parser.feed(tk::kImprovVersion, cmd) == tk::ImprovFeedStatus::NeedMore);
+    CHECK(parser.feed(frame[0], cmd) == tk::ImprovFeedStatus::InvalidPacket);
+    CHECK(feed_all(frame + 1, st_q - 1) == tk::ImprovFeedStatus::ValidCommand);
+    CHECK(cmd.command == tk::ImprovRpc::GetCurrentState);
+
+    // Encoder bounds: >253 total RPC result bytes and null output pointer rejected cleanly.
+    std::string big_str(254, 'z');
+    const std::string_view big_arr[1] = {big_str};
+    CHECK(tk::improv_encode_rpc_result(tk::ImprovRpc::GetDeviceInfo, big_arr, 1, frame, sizeof(frame)) == 0);
+    CHECK(tk::improv_encode_rpc_result(tk::ImprovRpc::GetDeviceInfo, info, 4, nullptr, sizeof(frame)) == 0);
+    CHECK(tk::improv_encode_packet(tk::ImprovPacketType::CurrentState, nullptr, 1, frame, sizeof(frame)) == 0);
+}
+
 int main() {
     test_shared_unhealthy_restart_ledger();
     test_stack_context_logic();
@@ -13173,6 +13345,7 @@ int main() {
     test_service_target_limits();
     test_config_store();
     test_status_sys_and_redaction();
+    test_improv_serial();
 
     if (g_failures == 0) {
         std::printf("OK  %d checks passed\n", g_checks);

@@ -22,6 +22,7 @@ stub_esp32s3="$vendor_dir/esp-flasher-stub-${version}-esp32s3.json"
 license_apache="$vendor_dir/esp-flasher-stub-${version}.LICENSE-APACHE"
 license_mit="$vendor_dir/esp-flasher-stub-${version}.LICENSE-MIT"
 flasher_mjs="$repo_root/docs/esp-serial-flasher.mjs"
+improv_serial_mjs="$repo_root/docs/improv-serial.mjs"
 bootstrap_mjs="$repo_root/docs/installer-bootstrap.mjs"
 web_installer_mjs="$repo_root/docs/web-installer.mjs"
 serial_release_mjs="$repo_root/docs/serial-port-release.mjs"
@@ -36,7 +37,7 @@ sha256() {
 [[ -d "$vendor_dir" && ! -L "$vendor_dir" ]] || { echo "missing/unsafe vendor directory: $vendor_dir" >&2; exit 1; }
 
 for path in "$stub_esp32" "$stub_esp32c3" "$stub_esp32c6" "$stub_esp32s3" \
-            "$license_apache" "$license_mit" "$flasher_mjs" "$bootstrap_mjs" \
+            "$license_apache" "$license_mit" "$flasher_mjs" "$improv_serial_mjs" "$bootstrap_mjs" \
             "$web_installer_mjs" "$serial_release_mjs" "$index_html" "$third_party_md"; do
   [[ -f "$path" && ! -L "$path" ]] || { echo "missing/unsafe vendored or installer file: $path" >&2; exit 1; }
 done
@@ -96,7 +97,7 @@ verify_chip_pin esp32 "$expected_esp32_sha256"
 verify_chip_pin esp32c3 "$expected_esp32c3_sha256"
 verify_chip_pin esp32c6 "$expected_esp32c6_sha256"
 verify_chip_pin esp32s3 "$expected_esp32s3_sha256"
-if grep -Fq "esptool-js" "$bootstrap_mjs" "$flasher_mjs" "$web_installer_mjs" "$serial_release_mjs" "$index_html" "$third_party_md"; then
+if grep -Fq "esptool-js" "$bootstrap_mjs" "$flasher_mjs" "$improv_serial_mjs" "$web_installer_mjs" "$serial_release_mjs" "$index_html" "$third_party_md"; then
   echo "installer modules and notices must not reference or bundle esptool-js" >&2; exit 1;
 fi
 grep -Fq "esp-flasher-stub ${version}" "$third_party_md" || {

@@ -98,6 +98,7 @@ In the USB installer, **Connect** restarts the board to read its chip, partition
 If the installer reports an unsupported partition layout, it stops inspecting the board after reading the partition table and offers **Clean flash**. The installer checks the table’s MD5 checksum when present, its end marker, the OTA slot numbering and the flash ranges. To keep configuration, the installed table must have exactly one partition named `nvs`, with type `data/nvs`, offset `0x9000` and size `0x6000`. Compatible older layouts without a checksum or coredump partition can still keep their settings.
 
 - After an install the log shows `Booted <version>`, or a warning after 20 s.
+- After a **Clean flash**, the installer automatically detects first-time setup over USB (Improv Wi-Fi Serial), shows a Wi-Fi setup dialog to scan and join a 2.4 GHz network without switching to the setup AP, and opens the device UI in a new tab once connected. Ordinary **Flash** (keeping NVS) skips this dialog.
 - A single authorized port can auto-reconnect and reset the board. After a board reset or with
   several authorized ports, follow the log's prompt to click **Connect**.
 - After a timeout, wait for the serial operation to release the port. If the port remains reserved,
