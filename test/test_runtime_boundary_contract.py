@@ -5634,7 +5634,8 @@ def require_runtime_source_contracts() -> None:
                    "mqtt_ha_pause_for_probe()", "esp_mqtt_client_start")
     mqtt_apply = function_body("apply_mqtt_submission_")
     require_before("MQTT config_restart lease precedes broker probe", mqtt_apply,
-                   "rq.context->config_restart.try_begin()", "mqtt_probe_broker(std::move(uri))")
+                   "rq.context->config_restart.try_begin()",
+                   "mqtt_probe_broker(std::move(uri), submitted.username, submitted.password)")
     require_before("MQTT probe join", mqtt_probe, "esp_mqtt_client_stop", "owner.started = false")
     if "MqttProbeResourceOwner<EspMqttProbeOps> owner" not in SOURCES["http_config.cpp"]:
         raise AssertionError("MQTT probe: production path no longer uses the tested RAII owner")

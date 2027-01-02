@@ -129,18 +129,18 @@ Boards running a build without target RAM settings refuse OTA checks with `not e
 
 ## Home Assistant (MQTT)
 
-Edit the broker (`host:port` or `mqtt[s]://host[:port]`) in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new address with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. Active `mqtts://` bridges also publish `offline` and pause briefly during OTA checks and updates so TLS memory stays available, then reconnect automatically if the device does not reboot. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
+Edit the broker (`host:port` or `mqtt[s]://host[:port]`) and optional **Username** / **Password** in the web UI's **MQTT** row. The device briefly pauses the existing bridge to test the new settings with its normal client ID. A successful test saves the configuration and reboots. After a failed test the bridge reconnects to its saved broker. Active `mqtts://` bridges also publish `offline` and pause briefly during OTA checks and updates so TLS memory stays available, then reconnect automatically if the device does not reboot. [MQTT Discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery)
 adds a **Tesla Key** device with read-only telemetry.
 
-Use `host:8883` or `mqtts://host[:port]` for TLS (verified against bundled CA roots with SNI and no plaintext fallback; use explicit `mqtt://host:8883` only if you intentionally run plaintext on port `8883`), and check `mqtt.tls` and `mqtt.error` in `/status`.
+Use `host:8883` or `mqtts://host[:port]` for TLS (verified against bundled CA roots with SNI and no plaintext fallback; use explicit `mqtt://host:8883` only for anonymous plaintext on port `8883`). Setting a username or password requires TLS (`mqtts://`; schemeless `host:port` with credentials selects `mqtts://`, while explicit `mqtt://` with credentials is rejected). Each save replaces the full MQTT configuration — re-enter credentials when updating an authenticated broker, or leave both empty to switch to anonymous — and check `mqtt.tls`, `mqtt.auth` and `mqtt.error` in `/status`.
 [Transport selection and trust](SECURITY.md#mqtt-transport)
 
-Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key Configuration*.
+Build defaults are in `scripts/idf-docker.sh idf.py menuconfig` → *Tesla Key Configuration* (used only before the first saved runtime configuration).
 
 | Option | Default | Purpose |
 |--------|---------|---------|
-| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Broker (`mqtt://host[:port]`, `mqtts://host[:port]`, or `host:port`; `:8883` and credentials default to `mqtts://`; empty = disabled). Overridden by the broker saved through the web UI. |
-| `CONFIG_TESLA_MQTT_USERNAME` / `_PASSWORD` | `""` | Broker auth (optional). |
+| `CONFIG_TESLA_MQTT_BROKER_URI` | `""` | Initial broker (`mqtt://host[:port]`, `mqtts://host[:port]`, or `host:port`; `:8883` and credentials select `mqtts://`; empty = disabled). Overridden by the runtime configuration saved through the web UI. |
+| `CONFIG_TESLA_MQTT_USERNAME` / `_PASSWORD` | `""` | Initial broker auth (optional; requires `mqtts://`; overridden by runtime saves). |
 | `CONFIG_TESLA_MQTT_DISCOVERY_PREFIX` | `homeassistant` | HA discovery prefix. |
 | `CONFIG_TESLA_MQTT_BASE_TOPIC` | `tesla-key` | State-topic prefix. |
 | `CONFIG_TESLA_MQTT_PUBLISH_INTERVAL_S` | `15` | Republish cadence (also publishes on every reconnect). |

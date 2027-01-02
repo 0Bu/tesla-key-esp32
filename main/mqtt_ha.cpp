@@ -59,11 +59,12 @@ static std::atomic<bool>         s_need_discovery{false};
 // the MQTT event callback — a cross-task scalar, so atomic gives it a defined value.
 static std::atomic<bool>         s_configured{false};
 static std::atomic<bool>         s_tls{false};           // connection uses mqtts:// (TLS)
+static std::atomic<bool>         s_auth{false};          // credentials configured (fields or legacy userinfo)
 
 // Last connection error, surfaced in /status so the web UI can explain a stuck connection
 // (especially a TLS handshake failure, since we never silently fall back to plaintext mqtt).
 // An atomic code (mapped to text in mqtt_ha_last_error) avoids locking a string across tasks.
-enum MqttErr { ME_NONE = 0, ME_TRANSPORT, ME_TLS, ME_REFUSED, ME_OTHER, ME_CONFIG };
+enum MqttErr { ME_NONE = 0, ME_TRANSPORT, ME_TLS, ME_REFUSED, ME_OTHER, ME_CONFIG, ME_AUTH_TLS, ME_AUTH_INVALID };
 static std::atomic<int>          s_last_err{ME_NONE};
 static std::atomic<bool> s_disconnect_reported{false};
 
@@ -692,6 +693,8 @@ static void mqtt_ha_cleanup_start_failure() noexcept {
     s_client_started = false;
     s_connected = false;
     s_need_discovery = false;
+    s_tls.store(false);
+    s_auth.store(false);
     s_configured.store(false);
 }
 
@@ -699,32 +702,45 @@ static bool mqtt_ha_start_impl(VehicleController& vehicle,
                                NvsStorageAdapter& config_store) {
     s_vehicle = &vehicle;
 
-    // Resolve broker URI: NVS "mqtt_uri" (web UI) overrides the Kconfig default. An
-    // empty value (incl. an explicit "" stored to disable) leaves MQTT off.
+    // Resolve broker URI and credentials: NVS ConfigBlob overrides the Kconfig defaults
+    // (seeded only before the first blob save). An empty broker URI leaves MQTT off.
     tk::ConfigBlob stored_cfg;
     if (tk::cfg_load_state(config_store, stored_cfg) == tk::ConfigLoadState::Error) {
         s_last_err.store(ME_CONFIG);
         ESP_LOGE(TAG, "MQTT configuration is unreadable");
         return false;
     }
-    s_uri = stored_cfg.mqtt_uri;
-    s_uri = tk::mqtt_trim(s_uri);
+    s_uri = tk::mqtt_trim(stored_cfg.mqtt_uri);
+    s_user = stored_cfg.mqtt_user;
+    s_pass = stored_cfg.mqtt_pass;
 
     if (s_uri.empty()) {
         ESP_LOGI(TAG, "MQTT disabled (no broker configured)");
+        s_tls.store(false);
+        s_auth.store(false);
         s_configured = false;
         return true;   // nothing to start is a healthy outcome, not a failure
     }
-    s_user   = CONFIG_TESLA_MQTT_USERNAME;
-    s_pass   = CONFIG_TESLA_MQTT_PASSWORD;
+    const tk::MqttConfigError cfg_err = tk::mqtt_validate_runtime_config(s_uri, s_user, s_pass);
+    if (cfg_err != tk::MqttConfigError::None) {
+        s_last_err.store(cfg_err == tk::MqttConfigError::AuthRequiresTls ? ME_AUTH_TLS : ME_AUTH_INVALID);
+        s_tls.store(false);
+        s_auth.store(false);
+        s_configured.store(false);
+        ESP_LOGE(TAG, "MQTT configuration rejected (%s) — bridge disabled",
+                 tk::mqtt_config_error_reason(cfg_err));
+        return false;
+    }
     s_prefix = CONFIG_TESLA_MQTT_DISCOVERY_PREFIX;
 
     // Scheme (credential-aware TLS default) — the rule lives in logic/mqtt_uri.hpp, because
     // /set_mqtt's save-time pre-flight has to dial the SAME URI this does. A probe that succeeded
     // against a differently-derived URI would be a green check for a broker the bridge never
     // connects to, which is worse than no check at all.
-    s_uri = tk::mqtt_effective_uri(s_uri, !s_user.empty() || !s_pass.empty());
+    const bool has_auth = !s_user.empty() || !s_pass.empty() || tk::mqtt_uri_has_userinfo(s_uri);
+    s_uri = tk::mqtt_effective_uri(s_uri, has_auth);
     s_tls = tk::mqtt_uri_is_tls(s_uri);
+    s_auth = has_auth;
     // Status, UI defaults and logs receive only the credential-free authority. Keep s_uri intact
     // for the client itself: removing userinfo there would break authentication.
     s_broker_disp = tk::mqtt_broker_display(s_uri);
@@ -832,7 +848,11 @@ bool mqtt_ha_pause_for_probe() noexcept {
     if (!s_configured.load()) return true;
     auto running = BridgeState::Running;
     if (!s_bridge_state.compare_exchange_strong(running, BridgeState::Paused)) return false;
-    return mqtt_ha_stop_paused_client() == MqttStopPausedResult::Stopped;
+    if (mqtt_ha_stop_paused_client() != MqttStopPausedResult::Stopped) return false;
+    // Yield briefly so FreeRTOS Idle reclaims the stopped mqtt_task stack (8 KiB for MQTTS)
+    // before the probe worker samples INTERNAL largest free block and allocates its client.
+    vTaskDelay(pdMS_TO_TICKS(tk::kMqttOtaPauseReclaimMs));
+    return true;
 }
 
 void mqtt_ha_resume_after_probe() noexcept {
@@ -889,13 +909,17 @@ void mqtt_ha_resume_after_ota() noexcept {
 bool mqtt_ha_configured() { return s_configured.load(); }
 bool mqtt_ha_connected()  { return s_configured.load() && s_connected.load(); }
 bool mqtt_ha_tls()        { return s_configured.load() && s_tls.load(); }
+bool mqtt_ha_auth()       { return s_configured.load() && s_auth.load(); }
 std::string mqtt_ha_broker() { return s_configured.load() ? s_broker_disp : std::string{}; }
 
 // Human-readable last connection error ("" when none / connected). Surfaced in /status.
 std::string mqtt_ha_last_error() {
-    if (s_last_err.load() == ME_CONFIG) return "stored configuration is unreadable";
+    const int err = s_last_err.load();
+    if (err == ME_CONFIG) return "stored configuration is unreadable";
+    if (err == ME_AUTH_TLS) return tk::mqtt_config_error_reason(tk::MqttConfigError::AuthRequiresTls);
+    if (err == ME_AUTH_INVALID) return "stored MQTT credentials are invalid";
     if (!s_configured.load() || s_connected.load()) return {};
-    switch (s_last_err.load()) {
+    switch (err) {
     case ME_TRANSPORT: return "transport error (DNS, host or port?)";
     case ME_TLS:       return "TLS handshake or certificate verification failed";
     case ME_REFUSED:   return "broker refused connection (credentials?)";

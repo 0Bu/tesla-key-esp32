@@ -1059,12 +1059,12 @@ test("broker and syslog validation mirror the firmware whitespace set and byte l
   assert.equal(await check(() => context.editMqtt(), "MQTT://192.0.2.20:1883"), "");
   assert.equal(await check(() => context.editMqtt(), "MQTTS://broker.example:8883"), "");
   for (const good of ["mqtts://broker.example", "mqtt://broker.example", "mqtts://[2001:db8::1]",
-                      "broker.example:8883", "mqtts://user:p%40ss@[2001:db8::1]:8883",
-                      "xn--bcher-kva.example:1883", "u%3aser:p%2F%25@host:65535",
+                      "broker.example:8883", "xn--bcher-kva.example:1883",
                       "[::ffff:192.0.2.1]:1883", "[fe80::1%25eth0]:1883",
                       "[1:2:3:4:5:6:7:8]:1", "[::]:1"])
     assert.equal(await check(() => context.editMqtt(), good), "", good);
-  for (const bad of ["mqtt://broker/path:2883", "mqtt://broker/path", "mqtts://broker?q",
+  for (const bad of ["mqtts://user:p%40ss@[2001:db8::1]:8883", "u%3aser:p%2F%25@host:65535",
+                     "user:pass@broker.example:8883", "mqtt://broker/path:2883", "mqtt://broker/path", "mqtts://broker?q",
                      "mqtts://broker#f", "broker?port:2883", "broker#port:2883",
                      "mqtts://", "mqtts://user:pw@", "mqtts://broker.example:",
                      "mqtts://[2001:db8::1]:", "mqtts://[2001:db8::1]x",
@@ -1080,6 +1080,100 @@ test("broker and syslog validation mirror the firmware whitespace set and byte l
     assert.equal(await check(() => context.editMqtt(), bad), "Unsupported scheme — use mqtt:// or mqtts://");
   }
   assert.equal(await check(() => context.editSyslog(), "192.0.2.30"), "");
+});
+
+test("editMqtt supports separate username/password auth, enforces MQTTS, and clears auth cleanly", async () => {
+  const { context, element } = loadUi();
+  const requests = [];
+  context.fetch = async (path, options) => {
+    requests.push([path, JSON.parse(options.body)]);
+    return { ok: true, status: 200, json: async () => ({ response: { result: true, reason: "MQTT broker saved — rebooting" } }) };
+  };
+
+  // Status row shows secured · auth when both flags are set.
+  context.render({
+    vin: "5YJ3E1EA7KF000316",
+    mqtt: { configured: true, connected: true, tls: true, auth: true, broker: "broker.example:8883" }
+  });
+  assert.equal(element("mqttSt").innerHTML, "Connected · secured · auth");
+
+  // Auth fields are visible in editMqtt and hidden in editSyslog.
+  context.state = { mqtt: { configured: true, broker: "broker.example:8883", tls: true, auth: true } };
+  const openAuth = context.editMqtt();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), false);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), false);
+  assert.match(element("askNote").textContent, /Credentials are saved/);
+
+  // Explicit mqtt:// with credentials is rejected; schemeless host:port upgrades hint to TLS.
+  element("askInput").value = "mqtt://broker.example:1883";
+  element("askAuthUser").value = "ha";
+  element("askAuthPass").value = "secret pass";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, true);
+  assert.match(element("askErr").textContent, /requires TLS \(mqtts:\/\/\)/);
+  assert.match(element("askHint").textContent, /TLS required/);
+
+  // Password without username is rejected.
+  element("askInput").value = "mqtts://broker.example:8883";
+  element("askAuthUser").value = "";
+  element("askAuthPass").value = "secret";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, true);
+  assert.match(element("askErr").textContent, /requires a username/);
+
+  // Credentials with empty broker are rejected.
+  element("askInput").value = "";
+  element("askAuthUser").value = "ha";
+  element("askAuthPass").value = "";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, true);
+  assert.match(element("askErr").textContent, /require a broker/);
+
+  // Length limits (64 B user, 128 B pass) and control chars are enforced.
+  element("askInput").value = "broker.example:1883";
+  element("askAuthUser").value = "u".repeat(65);
+  element("askAuthPass").value = "";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, true);
+  assert.match(element("askErr").textContent, /64 bytes/);
+
+  element("askAuthUser").value = "ha";
+  element("askAuthPass").value = "p".repeat(129);
+  context.askValidate();
+  assert.equal(element("askOk").disabled, true);
+  assert.match(element("askErr").textContent, /128 bytes/);
+
+  element("askAuthPass").value = "bad\npass";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, true);
+  assert.match(element("askErr").textContent, /control characters/);
+
+  // Valid schemeless broker + user + password (with space) submits all three fields.
+  element("askInput").value = "broker.example:1883";
+  element("askAuthUser").value = "ha";
+  element("askAuthPass").value = "s3cr3t pass";
+  context.askValidate();
+  assert.equal(element("askOk").disabled, false);
+  assert.match(element("askHint").textContent, /TLS \(mqtts:\/\/\) · auth/);
+  context.askSubmit();
+  await openAuth;
+  assert.deepEqual(requests.splice(0), [["/set_mqtt", { broker: "broker.example:1883", username: "ha", password: "s3cr3t pass" }]]);
+
+  // Submitting the same broker with empty user/pass when auth was previously active is NOT
+  // skipped as unchanged — it posts {broker} so firmware clears credentials (stateless).
+  context.state = { mqtt: { configured: true, broker: "broker.example:8883", tls: true, auth: true } };
+  const clearAuth = context.editMqtt();
+  assert.equal(element("askInput").value, "mqtts://broker.example:8883");
+  context.askSubmit();
+  await clearAuth;
+  assert.deepEqual(requests.splice(0), [["/set_mqtt", { broker: "mqtts://broker.example:8883" }]]);
+
+  // Opening editSyslog hides the auth fields.
+  const openSyslog = context.editSyslog();
+  assert.equal(element("askAuthUserField").classList.contains("hide"), true);
+  assert.equal(element("askAuthPassField").classList.contains("hide"), true);
+  context.askClose(null);
+  await openSyslog;
 });
 
 

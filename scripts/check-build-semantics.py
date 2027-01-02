@@ -26,8 +26,10 @@ COMPILE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".s"}
 MAIN_SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx"}
 # Exact application units size-optimized for the signed OTA slot.
 APP_ONLY_SIZE_SOURCES = frozenset({
-    "main/mqtt_ha.cpp", "main/http_config.cpp", "main/http_status.cpp",
-    "main/http_api.cpp", "main/mcp_server.cpp", "main/provisioning.cpp",
+    "main/mqtt_ha.cpp", "main/syslog.cpp", "main/diag_crash.cpp", "main/net.cpp",
+    "main/http_config.cpp", "main/http_status.cpp",
+    "main/http_api.cpp", "main/http_server.cpp", "main/http_common.cpp",
+    "main/config_blob.cpp", "main/mcp_server.cpp", "main/provisioning.cpp",
 })
 OTA_SIZE_SOURCES = frozenset({
     "main/http_ota.cpp", "main/ota_update.cpp", "main/ota_transport.cpp",
@@ -46,9 +48,15 @@ OTA_SIZE_COMPILE_BLOCK = '''set_source_files_properties(
 if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)
     set_source_files_properties(
         "mqtt_ha.cpp"
+        "syslog.cpp"
+        "diag_crash.cpp"
+        "net.cpp"
         "http_config.cpp"
         "http_status.cpp"
         "http_api.cpp"
+        "http_server.cpp"
+        "http_common.cpp"
+        "config_blob.cpp"
         "mcp_server.cpp"
         "provisioning.cpp"
         PROPERTIES COMPILE_OPTIONS "-Os"
@@ -2464,23 +2472,35 @@ def self_test_build_graph_contract(repository_root: Path) -> None:
             ("wrong MQTT size-profile role", main_cmake_text.replace(
                 "if(NOT CONFIG_TESLA_CONFIG_REPAIR_USB)", "if(CONFIG_TESLA_CONFIG_REPAIR_USB)")),
             ("wrong MQTT size-profile unit", main_cmake_text.replace(
-                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"mqtt_ha.cpp"', '"syslog.cpp"'))),
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"mqtt_ha.cpp"', '"board.cpp"'))),
+            ("wrong syslog size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"syslog.cpp"', '"board.cpp"'))),
+            ("wrong diag crash size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"diag_crash.cpp"', '"board.cpp"'))),
+            ("wrong net size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"net.cpp"', '"board.cpp"'))),
             ("wrong HTTP config size-profile unit", main_cmake_text.replace(
-                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_config.cpp"', '"syslog.cpp"'))),
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_config.cpp"', '"board.cpp"'))),
             ("wrong HTTP status size-profile unit", main_cmake_text.replace(
-                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_status.cpp"', '"syslog.cpp"'))),
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_status.cpp"', '"board.cpp"'))),
             ("wrong HTTP API size-profile unit", main_cmake_text.replace(
-                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_api.cpp"', '"syslog.cpp"'))),
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_api.cpp"', '"board.cpp"'))),
+            ("wrong HTTP server size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_server.cpp"', '"board.cpp"'))),
+            ("wrong HTTP common size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"http_common.cpp"', '"board.cpp"'))),
+            ("wrong config blob size-profile unit", main_cmake_text.replace(
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"config_blob.cpp"', '"board.cpp"'))),
             ("wrong MCP server size-profile unit", main_cmake_text.replace(
-                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"mcp_server.cpp"', '"syslog.cpp"'))),
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"mcp_server.cpp"', '"board.cpp"'))),
             ("wrong provisioning size-profile unit", main_cmake_text.replace(
-                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"provisioning.cpp"', '"syslog.cpp"'))),
+                OTA_SIZE_COMPILE_BLOCK, OTA_SIZE_COMPILE_BLOCK.replace('"provisioning.cpp"', '"board.cpp"'))),
             ("extra OTA source", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',
                 '"vehicle_ctrl.cpp"\n    PROPERTIES COMPILE_OPTIONS "-Os"')),
             ("OTA override", main_cmake_text.replace('PROPERTIES COMPILE_OPTIONS "-Os"',
                 'PROPERTIES COMPILE_OPTIONS "-O3"')),
             ("additional source property", main_cmake_text +
-                '\nset_source_files_properties("net.cpp" PROPERTIES COMPILE_OPTIONS "-Os")\n'),
+                '\nset_source_files_properties("board.cpp" PROPERTIES COMPILE_OPTIONS "-Os")\n'),
         ):
             main_cmake.write_text(changed, encoding="utf-8")
             rejected(label, "main CMake", lambda: validate_main_cmake_build_surface(cmake_source))

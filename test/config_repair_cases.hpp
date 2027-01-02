@@ -102,7 +102,7 @@ inline void cases() {
         Owner owner;Store store(owner);Attempt once;
         switch(kind) {
             case 0:store.cfg=encoded(replacement());break; // valid ordinary config is not a repair case
-            case 1:store.cfg[4]=2;break;                  // unknown/newer schema, even with invalid CRC
+            case 1:store.cfg[4]=tk::kConfigBlobVersion+1;break; // unknown/newer schema, even with invalid CRC
             case 2:store.cfg[0]='X';break;
             case 3:store.cfg.resize(4);break;             // no recognized header authority
             case 4:store.cfg.resize(kMaxBlob+1);break;
@@ -113,7 +113,7 @@ inline void cases() {
     CHECK(classify_blob(Read::Present,original.replacement.data(),7)==BlobClass::RepairableCurrentCorruption);
     auto data=encoded(replacement());data.resize(data.size()-1);
     CHECK(classify_blob(Read::Present,data.data(),data.size())==BlobClass::RepairableCurrentCorruption);
-    for(unsigned field=0;field!=8;++field) {
+    for(unsigned field=0;field!=13;++field) {
         auto cfg=replacement();
         switch(field) {
             case 0:cfg.vin="5YJ3E1EA7KF000317";break;
@@ -123,9 +123,26 @@ inline void cases() {
             case 4:cfg.wifi_pass_backup="old-password";break;
             case 5:cfg.has_ota=false;break;
             case 6:cfg.ota_channel=2;break;
-            case 7:cfg.mqtt_uri="user:secret@invalid";break;
+            case 7:cfg.mqtt_uri="user:secret@broker.example:8883";break;
+            case 8:cfg.mqtt_uri="mqtt://broker.example:1883";cfg.mqtt_user="ha";cfg.mqtt_pass="secret";break;
+            case 9:cfg.mqtt_uri="mqtts://broker.example:8883";cfg.mqtt_pass="secret";break;
+            case 10:cfg.mqtt_user="ha";break;
+            case 11:cfg.mqtt_uri="mqtts://broker.example:8883";cfg.mqtt_user.assign(65,'u');break;
+            case 12:cfg.mqtt_uri="mqtts://broker.example:8883";cfg.mqtt_user="ha";cfg.mqtt_pass.assign(129,'p');break;
         }
         CHECK(!replacement_is_complete(cfg,"5YJ3E1EA7KF000316"));
+    }
+    {
+        auto v2_cfg=replacement();
+        v2_cfg.mqtt_uri="mqtts://broker.example:8883";
+        v2_cfg.mqtt_user="ha";
+        v2_cfg.mqtt_pass="secret pass";
+        CHECK(replacement_is_complete(v2_cfg,"5YJ3E1EA7KF000316"));
+        const auto v2_data=encoded(v2_cfg);
+        CHECK(v2_data[4]==2);
+        auto v2_bad=v2_data;
+        v2_bad.back()^=1;
+        CHECK(classify_blob(Read::Present,v2_bad.data(),v2_bad.size())==BlobClass::RepairableCurrentCorruption);
     }
     auto cfg=replacement();cfg.wifi_ssid.clear();cfg.wifi_pass.clear();
     CHECK(replacement_is_complete(cfg,"5YJ3E1EA7KF000316")); // intentionally unconfigured

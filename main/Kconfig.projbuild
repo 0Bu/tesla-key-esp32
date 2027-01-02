@@ -68,25 +68,29 @@ menu "Tesla Key Configuration"
         string "MQTT broker URI (Home Assistant)"
         default ""
         help
-            MQTT broker for the Home Assistant telemetry bridge, e.g.
+            Initial MQTT broker for the Home Assistant telemetry bridge, e.g.
             "mqtt://192.0.2.1:1883" or "mqtts://broker.example:8883". Bare
-            "host:port" is also accepted (`:8883` and credentialed brokers
-            default to `mqtts://`; explicit `mqtt://`/`mqtts://` schemes
-            default omitted ports to `1883`/`8883`). Leave empty to disable
-            MQTT. Can be set/changed at runtime in the web UI
-            (Connection → MQTT), which stores it in NVS and overrides this.
+            "host:port" is also accepted (`:8883` and credentials select
+            `mqtts://`; explicit `mqtt://` with credentials is rejected; explicit
+            `mqtt://`/`mqtts://` schemes default omitted ports to `1883`/`8883`).
+            Leave empty to disable MQTT. Used only before the first runtime
+            configuration is saved in NVS via the web UI or POST /set_mqtt.
 
     config TESLA_MQTT_USERNAME
         string "MQTT username (optional)"
         default ""
         help
-            Username for the MQTT broker. Leave empty for an anonymous broker.
+            Initial username for the MQTT broker (requires mqtts://). Leave
+            empty for an anonymous broker. Overridden once runtime configuration
+            is saved in NVS.
 
     config TESLA_MQTT_PASSWORD
         string "MQTT password (optional)"
         default ""
         help
-            Password for the MQTT broker. Leave empty for an anonymous broker.
+            Initial password for the MQTT broker (requires username and mqtts://).
+            Leave empty for an anonymous broker. Overridden once runtime
+            configuration is saved in NVS.
 
     config TESLA_MQTT_DISCOVERY_PREFIX
         string "Home Assistant MQTT discovery prefix"

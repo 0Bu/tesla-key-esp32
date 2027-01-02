@@ -130,6 +130,7 @@ static cJSON* build_status_object(bool redact) {
     in.mqtt_configured = mqtt_ha_configured();
     in.mqtt_connected  = mqtt_ha_connected();
     in.mqtt_tls        = mqtt_ha_tls();
+    in.mqtt_auth       = mqtt_ha_auth();
     in.mqtt_broker     = mqtt_ha_broker();
     in.mqtt_error      = mqtt_ha_last_error();
 

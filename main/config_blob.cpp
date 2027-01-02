@@ -57,6 +57,8 @@ static bool load_legacy(NvsStorageAdapter& cfg, ConfigBlob& out) {
     legacy.wifi_pass = CONFIG_TESLA_WIFI_PASSWORD;
     legacy.vin       = CONFIG_TESLA_VIN;
     legacy.mqtt_uri  = CONFIG_TESLA_MQTT_BROKER_URI;
+    legacy.mqtt_user = CONFIG_TESLA_MQTT_USERNAME;
+    legacy.mqtt_pass = CONFIG_TESLA_MQTT_PASSWORD;
     legacy.syslog_uri = CONFIG_TESLA_SYSLOG_SERVER;
     const auto read = [&cfg](const char* key, std::string& field) {
         std::string value;
@@ -103,14 +105,13 @@ bool cfg_load(NvsStorageAdapter& cfg, ConfigBlob& out) {
 }
 
 bool cfg_load_for_update(NvsStorageAdapter& cfg, ConfigBlob& out) {
-    ConfigBlob loaded;
-    const ConfigLoadState state = cfg_load_state(cfg, loaded);
-    if (state == ConfigLoadState::Error) {
+    // cfg_load_state() stages locally inside both load_legacy() and config_blob_decode(),
+    // leaving `out` untouched on Error without needing another ConfigBlob on the caller's stack.
+    if (cfg_load_state(cfg, out) == ConfigLoadState::Error) {
         ESP_LOGE(TAG, "config blob unreadable — refusing to build a configuration change on "
                       "legacy mirrors");
         return false;
     }
-    out = std::move(loaded);
     return true;
 }
 

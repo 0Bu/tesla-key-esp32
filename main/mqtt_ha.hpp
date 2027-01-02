@@ -41,5 +41,6 @@ void mqtt_ha_resume_after_ota() noexcept;
 bool        mqtt_ha_configured();  // a broker URI is set (bridge enabled)
 bool        mqtt_ha_connected();   // a live MQTT session is up
 bool        mqtt_ha_tls();         // the connection uses mqtts:// (TLS)
+bool        mqtt_ha_auth();        // credentials (runtime fields or legacy userinfo) are configured
 std::string mqtt_ha_broker();      // "host:port" shown in /status ("" if unconfigured)
 std::string mqtt_ha_last_error();  // last connection error ("" when none / connected)

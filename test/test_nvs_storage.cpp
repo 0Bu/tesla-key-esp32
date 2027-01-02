@@ -854,6 +854,20 @@ static void test_config_encode_lease(NvsStorageAdapter& storage) {
     CHECK(tk::config_blob_decode(last_blob_written.data(),last_blob_written.size(),decoded));
     CHECK(decoded.mqtt_uri==config.mqtt_uri && decoded.syslog_uri==config.syslog_uri);
 
+    // v2 max-size blob with runtime MQTT credentials (64 B user + 128 B pass) encodes to 669 B
+    // and still wipes the shared scratch buffer on exit.
+    tk::ConfigBlob v2_config = config;
+    v2_config.mqtt_user.assign(tk::kConfigMaxMqttUserLen, 'u');
+    v2_config.mqtt_pass.assign(tk::kConfigMaxMqttPassLen, 'k');
+    observe_config_blob_save=[](const uint8_t* bytes,size_t size) { CHECK(size==669 && bytes[4]==2); };
+    clear_call_log(); CHECK(tk::cfg_save(storage,v2_config)); CHECK(last_blob_written.size()==669);
+    check_config_buffer_wiped();
+    tk::ConfigBlob v2_decoded;
+    CHECK(tk::config_blob_decode(last_blob_written.data(),last_blob_written.size(),v2_decoded));
+    CHECK(v2_decoded.mqtt_user==v2_config.mqtt_user && v2_decoded.mqtt_pass==v2_config.mqtt_pass);
+    v2_config.mqtt_pass.assign(tk::kConfigMaxMqttPassLen+1, 'k'); clear_call_log();
+    CHECK(!tk::cfg_save(storage,v2_config) && nvs_call_log.empty()); check_config_buffer_wiped();
+
     for (int fault : {1,2,3}) {
         next_set_blob_error=next_commit_error=ESP_OK;
         observe_config_blob_save=[&](const uint8_t*,size_t) {

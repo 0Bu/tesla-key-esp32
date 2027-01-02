@@ -100,12 +100,34 @@ inline bool mqtt_ipv6_literal(std::string_view host) {
 }
 
 // Is this a broker value we are willing to store? Empty is fine (it DISABLES MQTT); otherwise it
-// must be host:port (or mqtt[s]://[userinfo@]host[:port]). An optional "mqtt://" or "mqtts://"
-// scheme prefix (case-insensitive) is tolerated, and so is "user:pass@host:port" userinfo and
-// bracketed IPv6. Only the authority can contain the port.
+// must be host:port (or mqtt[s]://host[:port]). An optional "mqtt://" or "mqtts://" scheme
+// prefix (case-insensitive) is tolerated, as are bracketed IPv6 literals. Embedded userinfo
+// ("user:pass@") is rejected on new saves (use separate username/password fields instead).
 inline constexpr uint16_t kMqttDefaultPlainPort = 1883u;
 inline constexpr uint16_t kMqttDefaultTlsPort   = 8883u;
 inline constexpr int      kMqttTlsTaskStackBytes = 8192;
+inline constexpr size_t   kMqttUsernameMaxBytes = 64u;
+inline constexpr size_t   kMqttPasswordMaxBytes = 128u;
+
+inline bool mqtt_credential_text_valid(std::string_view value, size_t max_bytes) noexcept {
+    if (value.size() > max_bytes) return false;
+    for (unsigned char c : value) {
+        if (c < 0x20u || c == 0x7fu) return false;
+    }
+    return true;
+}
+
+inline bool mqtt_uri_has_userinfo(std::string_view uri) noexcept {
+    const size_t s = uri.find_first_not_of(" \t\r\n");
+    if (s == std::string_view::npos) return false;
+    const size_t e = uri.find_last_not_of(" \t\r\n");
+    std::string_view authority = uri.substr(s, e - s + 1);
+    const size_t scheme = authority.find("://");
+    if (scheme != std::string_view::npos) authority.remove_prefix(scheme + 3);
+    const size_t end = authority.find_first_of("/?#");
+    if (end != std::string_view::npos) authority = authority.substr(0, end);
+    return authority.find('@') != std::string_view::npos;
+}
 
 // esp-mqtt defaults to 6144 B (MQTT_TASK_STACK), which is tight for TLS 1.2 + multi-CA chain
 // verification; raise only TLS sessions to 8192 B (matching ota_net) while keeping plaintext at 0
@@ -139,18 +161,7 @@ inline bool mqtt_broker_is_plausible(const std::string& broker) {
         }
         authority.remove_prefix(scheme + 3);
     }
-    const auto at = authority.find('@');
-    if (at != authority.npos) {
-        const auto userinfo = authority.substr(0, at);
-        if (!mqtt_authority_chars(userinfo, "-_.!~*'();:&=+$,%")) return false;
-        for (auto i = userinfo.find('%'); i != userinfo.npos; i = userinfo.find('%', i + 3)) {
-            if (i + 2 >= userinfo.size() || !mqtt_ascii_hex(userinfo[i + 1]) ||
-                !mqtt_ascii_hex(userinfo[i + 2])) return false;
-            // esp-mqtt decodes before strdup; a decoded NUL would shorten the credentials.
-            if (userinfo[i + 1] == '0' && userinfo[i + 2] == '0') return false;
-        }
-        authority.remove_prefix(at + 1);
-    }
+    if (authority.find('@') != authority.npos) return false;
     if (authority.empty()) return false;
     const size_t colon = mqtt_port_colon(authority);
     if (colon == 0 || (colon == authority.npos && !has_scheme)) return false;
@@ -232,6 +243,93 @@ inline bool mqtt_uri_is_tls(const std::string& uri) {
         if (mqtt_ascii_lower(uri[i]) != tls[i]) return false;
     }
     return true;
+}
+
+enum class MqttConfigError : uint8_t {
+    None,
+    InvalidBroker,
+    EmbeddedCredentialsNotAllowed,
+    CredentialsWithoutBroker,
+    PasswordWithoutUsername,
+    UsernameTooLong,
+    PasswordTooLong,
+    InvalidCredentialChars,
+    AuthRequiresTls,
+};
+
+// Validates a new MQTT configuration submission (HTTP /set_mqtt and offline config-repair).
+// `trimmed_broker` must already be trimmed with mqtt_trim(). Credentials are NOT trimmed so
+// passphrases containing spaces work verbatim; ASCII control chars and DEL are rejected.
+inline MqttConfigError mqtt_validate_config(const std::string& trimmed_broker,
+                                            std::string_view username,
+                                            std::string_view password) {
+    const bool has_user = !username.empty();
+    const bool has_pass = !password.empty();
+    const bool has_auth = has_user || has_pass;
+    if (trimmed_broker.empty()) {
+        return has_auth ? MqttConfigError::CredentialsWithoutBroker : MqttConfigError::None;
+    }
+    if (mqtt_uri_has_userinfo(trimmed_broker)) {
+        return MqttConfigError::EmbeddedCredentialsNotAllowed;
+    }
+    if (!mqtt_broker_is_plausible(trimmed_broker)) {
+        return MqttConfigError::InvalidBroker;
+    }
+    if (!has_user && has_pass) {
+        return MqttConfigError::PasswordWithoutUsername;
+    }
+    if (username.size() > kMqttUsernameMaxBytes) {
+        return MqttConfigError::UsernameTooLong;
+    }
+    if (password.size() > kMqttPasswordMaxBytes) {
+        return MqttConfigError::PasswordTooLong;
+    }
+    if (!mqtt_credential_text_valid(username, kMqttUsernameMaxBytes) ||
+        !mqtt_credential_text_valid(password, kMqttPasswordMaxBytes)) {
+        return MqttConfigError::InvalidCredentialChars;
+    }
+    if (has_auth && !mqtt_uri_is_tls(mqtt_effective_uri(trimmed_broker, true))) {
+        return MqttConfigError::AuthRequiresTls;
+    }
+    return MqttConfigError::None;
+}
+
+// Runtime/boot policy for already-persisted (or Kconfig-seeded) MQTT settings. Preserves legacy
+// stored mqtts:// (or schemeless) URIs containing user:pass@ across OTA upgrades, while still
+// failing closed on plaintext mqtt:// with any credentials or password-without-username.
+inline MqttConfigError mqtt_validate_runtime_config(const std::string& trimmed_broker,
+                                                    std::string_view username,
+                                                    std::string_view password) {
+    if (trimmed_broker.empty()) return MqttConfigError::None;
+    const bool has_user = !username.empty();
+    const bool has_pass = !password.empty();
+    if (!has_user && has_pass) return MqttConfigError::PasswordWithoutUsername;
+    if (username.size() > kMqttUsernameMaxBytes) return MqttConfigError::UsernameTooLong;
+    if (password.size() > kMqttPasswordMaxBytes) return MqttConfigError::PasswordTooLong;
+    if (!mqtt_credential_text_valid(username, kMqttUsernameMaxBytes) ||
+        !mqtt_credential_text_valid(password, kMqttPasswordMaxBytes)) {
+        return MqttConfigError::InvalidCredentialChars;
+    }
+    const bool has_auth = has_user || has_pass || mqtt_uri_has_userinfo(trimmed_broker);
+    if (has_auth && !mqtt_uri_is_tls(mqtt_effective_uri(trimmed_broker, has_auth))) {
+        return MqttConfigError::AuthRequiresTls;
+    }
+    return MqttConfigError::None;
+}
+
+inline const char* mqtt_config_error_reason(MqttConfigError error) noexcept {
+    switch (error) {
+        case MqttConfigError::None:                          return "";
+        case MqttConfigError::InvalidBroker:                 return "invalid broker (use host:port)";
+        case MqttConfigError::EmbeddedCredentialsNotAllowed: return "embedded credentials in broker URI are not allowed; use username and password fields";
+        case MqttConfigError::CredentialsWithoutBroker:      return "MQTT username/password require a broker";
+        case MqttConfigError::PasswordWithoutUsername:       return "MQTT password requires a username";
+        case MqttConfigError::UsernameTooLong:               return "MQTT username too long (max 64 bytes)";
+        case MqttConfigError::PasswordTooLong:               return "MQTT password too long (max 128 bytes)";
+        case MqttConfigError::InvalidCredentialChars:        return "MQTT credentials contain unsupported control characters";
+        case MqttConfigError::AuthRequiresTls:               return "MQTT authentication requires TLS (mqtts://)";
+    }
+    return "invalid MQTT configuration";
 }
 
 // ── save-time pre-flight ────────────────────────────────────────────────────────────────────────
