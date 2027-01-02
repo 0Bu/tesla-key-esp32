@@ -2545,23 +2545,23 @@ test("the bootstrap loads the standalone flasher, honours ?trace and reconnects 
   assert.match(bootstrap, /controller\.ready\.then\(\(\) => controller\.reconnectPaired\(\)\);/);
   assert.deepEqual(CHIP_DEFINITIONS.map((chip) => chip.chipName).sort(), ["ESP32", "ESP32-C3", "ESP32-C6", "ESP32-S3"]);
   for (const name of [
-    "esp-flasher-stub-1.5.0-esp32.json", "esp-flasher-stub-1.5.0-esp32c3.json",
-    "esp-flasher-stub-1.5.0-esp32c6.json", "esp-flasher-stub-1.5.0-esp32s3.json",
-    "esp-flasher-stub-1.5.0.LICENSE-APACHE", "esp-flasher-stub-1.5.0.LICENSE-MIT"
+    "esp-flasher-stub-2.2.0-esp32.json", "esp-flasher-stub-2.2.0-esp32c3.json",
+    "esp-flasher-stub-2.2.0-esp32c6.json", "esp-flasher-stub-2.2.0-esp32s3.json",
+    "esp-flasher-stub-2.2.0.LICENSE-APACHE", "esp-flasher-stub-2.2.0.LICENSE-MIT"
   ]) {
     assert.ok(fs.existsSync(new URL(`../docs/vendor/${name}`, import.meta.url)), name);
   }
   assert.deepEqual(fs.readdirSync(new URL("../docs/vendor/", import.meta.url)).sort(),
     [
-      "esp-flasher-stub-1.5.0-esp32.json", "esp-flasher-stub-1.5.0-esp32c3.json",
-      "esp-flasher-stub-1.5.0-esp32c6.json", "esp-flasher-stub-1.5.0-esp32s3.json",
-      "esp-flasher-stub-1.5.0.LICENSE-APACHE", "esp-flasher-stub-1.5.0.LICENSE-MIT"
+      "esp-flasher-stub-2.2.0-esp32.json", "esp-flasher-stub-2.2.0-esp32c3.json",
+      "esp-flasher-stub-2.2.0-esp32c6.json", "esp-flasher-stub-2.2.0-esp32s3.json",
+      "esp-flasher-stub-2.2.0.LICENSE-APACHE", "esp-flasher-stub-2.2.0.LICENSE-MIT"
     ],
     "only the pinned stubs and their notices are served");
   const notices = fs.readFileSync(new URL("../docs/THIRD_PARTY.md", import.meta.url), "utf8");
-  assert.match(notices, /esp-flasher-stub 1\.5\.0/);
-  assert.match(notices, /\[Apache-2\.0\]\(vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-APACHE\)/);
-  assert.match(notices, /\[MIT\]\(vendor\/esp-flasher-stub-1\.5\.0\.LICENSE-MIT\)/);
+  assert.match(notices, /esp-flasher-stub 2\.2\.0/);
+  assert.match(notices, /\[Apache-2\.0\]\(vendor\/esp-flasher-stub-2\.2\.0\.LICENSE-APACHE\)/);
+  assert.match(notices, /\[MIT\]\(vendor\/esp-flasher-stub-2\.2\.0\.LICENSE-MIT\)/);
   assert.doesNotMatch(notices, /esptool-js|pako/);
 });
 

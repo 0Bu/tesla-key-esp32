@@ -26,7 +26,7 @@ class ChangeScope(unittest.TestCase):
             (["main/www/app.js", "docs/API.md"], "browser"),
             (["docs/esp-serial-flasher.mjs"], "browser"),
             (["docs/improv-serial.mjs"], "browser"),
-            (["docs/vendor/esp-flasher-stub-1.5.0-esp32.json"], "browser"),
+            (["docs/vendor/esp-flasher-stub-2.2.0-esp32.json"], "browser"),
             (["test/esp_serial_flasher.test.mjs"], "browser"),
             (["test/improv_serial.test.mjs"], "browser"),
             (["tools/browser/Dockerfile"], "browser"),
