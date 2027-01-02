@@ -1,8 +1,8 @@
 {
   "name": "tesla-key-esp32",
   "layoutVersion": 2,
-  "sourceSha": "cd131547582c5cafafbc70643a5362546207a9ec",
-  "version": "1.6.18-dev.15",
+  "sourceSha": "88651811a22f7a99a66fea48d54ac2094e0879ad",
+  "version": "1.6.18-dev.16",
   "new_install_prompt_erase": true,
   "builds": [
     {
@@ -10,7 +10,7 @@
       "parts": [
         { "path": "bootloader-esp32.bin", "offset": 4096, "size": 24576, "sha256": "aa57f1a10e23362b3246434976bc1ba5e74943546e15dfea92aeac558139aa63" },
         { "path": "partition-table-esp32.bin", "offset": 32768, "size": 3072, "sha256": "521bd6bd48a9c47269fd713a319645f9d9147038d4243282677aef35f92ba05c" },
-        { "path": "tesla-key-esp32.bin", "offset": 131072, "size": 1642496, "sha256": "7f07a9f136758eec26f89ac5621311b6decd979ec5bc027b279b9526cdbb87ae", "elf_sha256": "d40cde082d2104861c4a85540163e9fb121bda371c37e89ec08070ebf0fd059b" },
+        { "path": "tesla-key-esp32.bin", "offset": 131072, "size": 1642496, "sha256": "c263eba646bdd6bcf397cba9872cc16b9162844160725474ad8d66a158f96447", "elf_sha256": "cfd1b224f19dd69df361abbd074fbd4885e45646c90ca5b5546e6b6931a73601" },
         { "path": "ota_data_initial-esp32.bin", "offset": 61440, "size": 8192, "sha256": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f" }
       ]
     },
@@ -19,7 +19,7 @@
       "parts": [
         { "path": "bootloader-esp32s3.bin", "offset": 0, "size": 19776, "sha256": "ee47a619126ee9dfd314ea4246da7ed95697151205b0ea5451961bbfa5bd5ca7" },
         { "path": "partition-table-esp32s3.bin", "offset": 32768, "size": 3072, "sha256": "521bd6bd48a9c47269fd713a319645f9d9147038d4243282677aef35f92ba05c" },
-        { "path": "tesla-key-esp32-s3.bin", "offset": 131072, "size": 1708032, "sha256": "2417ee1b44de952709ae7a6e51f2cac29e78673924570eaa42e7367ca30e8c18", "elf_sha256": "d5698fe4811d156acf13877a1536579a6db65754c57a77dd2c31261099bdb84c" },
+        { "path": "tesla-key-esp32-s3.bin", "offset": 131072, "size": 1708032, "sha256": "66625ad74b63f126422c81b78c6b93c53edfbcc56c285b95aecf5f4548e9e5cd", "elf_sha256": "149e61d39eab54da21fd7d72f92f583cf9f53519a45ef511c3d5a8e77fa5a392" },
         { "path": "ota_data_initial-esp32s3.bin", "offset": 61440, "size": 8192, "sha256": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f" }
       ]
     },
@@ -28,7 +28,7 @@
       "parts": [
         { "path": "bootloader-esp32c3.bin", "offset": 0, "size": 19952, "sha256": "770ccde121f294d0c377115e75a3fef2cc483bdc54364c5e393ea83a2a21265b" },
         { "path": "partition-table-esp32c3.bin", "offset": 32768, "size": 3072, "sha256": "521bd6bd48a9c47269fd713a319645f9d9147038d4243282677aef35f92ba05c" },
-        { "path": "tesla-key-esp32-c3.bin", "offset": 131072, "size": 1773568, "sha256": "58743e6d1a3527e42fd349214f9e1d1411f266143671ddb128ca6b52715b2fb8", "elf_sha256": "9acbd59fd872c3319cb6cb0dd70ea45e4de104425490a149dc2aa07c1e45a118" },
+        { "path": "tesla-key-esp32-c3.bin", "offset": 131072, "size": 1773568, "sha256": "1260bce2523917f035536246ffd3a2ea4497c6e09295cac4c8ab649ad91c3bd8", "elf_sha256": "48bf88709407c3c1b998e683e40ac95872d670dc10223ad061ffaa9acb4abde2" },
         { "path": "ota_data_initial-esp32c3.bin", "offset": 61440, "size": 8192, "sha256": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f" }
       ]
     },
@@ -37,7 +37,7 @@
       "parts": [
         { "path": "bootloader-esp32c6.bin", "offset": 0, "size": 20528, "sha256": "bdc3adb61843a7fab8a8c538c2f80d56f8262c8f3781da006ebedaf51e56fbbb" },
         { "path": "partition-table-esp32c6.bin", "offset": 32768, "size": 3072, "sha256": "521bd6bd48a9c47269fd713a319645f9d9147038d4243282677aef35f92ba05c" },
-        { "path": "tesla-key-esp32-c6.bin", "offset": 131072, "size": 1970176, "sha256": "f361d4a06cd1f290dd2243d6a076b12bb146abd6aa9126d7048e47341a3457a2", "elf_sha256": "0f75fb871df94c0d304db9b9f69bd8a9abf7efb03d3f57011fd87c437582bf86" },
+        { "path": "tesla-key-esp32-c6.bin", "offset": 131072, "size": 1970176, "sha256": "3e1f9bcdf1de59b8305573886544463240414f4e9434e4a85935ec008d35d6f3", "elf_sha256": "3cd1fc758ad40af6ff90c6686d0e826f7ad305f3ac04429f1bcc2b24341a7c3d" },
         { "path": "ota_data_initial-esp32c6.bin", "offset": 61440, "size": 8192, "sha256": "7d2c7ac4888bfd75cd5f56e8d61f69595121183afc81556c876732fd3782c62f" }
       ]
     }
